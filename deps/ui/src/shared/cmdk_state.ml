@@ -222,6 +222,7 @@ type t =
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
   ; pending_enter : pending_enter option ref
+  ; files_cache : (string * string list Ui_task.t) option ref
   }
 
 let initial_view =
@@ -268,7 +269,7 @@ let make ?(register = true) scheduler svs : t =
     ; recents_req = Ui_effect.request ()
     ; svs; source_rows = ref []; source_total = ref 0; source_query = ref ""
     ; composing = ref false; searching = ref None; next_search = ref None
-    ; pending_enter = ref None }
+    ; pending_enter = ref None; files_cache = ref None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
      other instances must not steal the refs *)
@@ -392,43 +393,36 @@ let dev_mode () =
 (* cljs command-palette/history: localStorage "commands-history" is a
    JSON array of {id,timestamp}; top-commands sorts by invoke count
    descending, ties keep the :id sort order *)
-let invoke_counts () : (string, int) Hashtbl.t =
-  let h = Hashtbl.create 16 in
-  (match Ui_services.storage_get "commands-history" with
-   | None -> ()
-   | Some s -> (
-       try
-         match Json.get_arr (Json.decode s) with
-         | Some entries ->
-             List.iter
-               (fun e ->
-                 match Json.member "id" e with
-                 | Some (Json.Str id) ->
-                     Hashtbl.replace h id
-                       (Option.value (Hashtbl.find_opt h id)
-                          ~default:0
-                       + 1)
-                 | _ -> ())
-               entries
-         | None -> ()
-       with _ -> ()));
-  h
+let history_entries = function
+  | None -> []
+  | Some raw ->
+      try Option.value (Json.get_arr (Json.decode raw)) ~default:[]
+      with _ -> []
+
+(* Command matching runs several times per input. Reuse only the tally
+   for the exact stored value, including changes made by another window. *)
+let invoke_counts =
+  let cached = ref None in
+  fun () ->
+    let raw = Ui_services.storage_get "commands-history" in
+    match !cached with
+    | Some (previous, counts) when previous = raw -> counts
+    | _ ->
+        let counts = Hashtbl.create 16 in
+        List.iter (fun entry ->
+          match Json.member "id" entry with
+          | Some (Json.Str id) ->
+              Hashtbl.replace counts id (1 + Option.value (Hashtbl.find_opt counts id) ~default:0)
+          | _ -> ()) (history_entries raw);
+        cached := Some (raw, counts);
+        counts
 
 let record_invoke (svs : Svs.t) (c : Svs.cmd) =
   let ts = int_of_float (svs.Svs.now_ms ()) in
   let entry =
     Json.Obj [ "id", Json.Str c.Svs.id; "timestamp", Json.Num (float_of_int ts) ]
   in
-  let hist =
-    match Ui_services.storage_get "commands-history" with
-    | Some s -> (
-        try
-          match Json.get_arr (Json.decode s) with
-          | Some a -> a
-          | None -> []
-        with _ -> [])
-    | None -> []
-  in
+  let hist = history_entries (Ui_services.storage_get "commands-history") in
   Ui_services.storage_set "commands-history"
     (Json.encode (Json.Arr (entry :: hist)))
 
@@ -547,15 +541,16 @@ let filter_items () : item list =
     ; row G_files (svs.Svs.i18n "cmdk.filter/files") "file"
     ; row G_themes (svs.Svs.i18n "cmdk.filter/themes") "palette" ]
 
-let file_items paths q : item list =
+let non_markdown_paths paths =
+  List.filter (fun path ->
+      match String.lowercase_ascii (Filename.extension path) with
+      | ".md" | ".markdown" -> false
+      | _ -> true) paths
+
+let file_items_filtered paths q : item list =
   let svs = services () in
   if svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then []
   else
-    let paths = List.filter (fun path ->
-        match String.lowercase_ascii (Filename.extension path) with
-        | ".md" | ".markdown" -> false
-        | _ -> true) paths
-    in
     svs.Svs.fuzzy_search ~extract:(fun path -> path) ~limit:99 paths q
     |> List.map (fun path ->
            { ikey = "file-" ^ path; idx = -1; gid = G_files; ititle = path
@@ -563,19 +558,40 @@ let file_items paths q : item list =
            ; ibadge = No_badge; act = Open_file path
            ; ihl = false; imouse = false; iq = "" })
 
-let search_files (svs : Svs.t) repo q : item list Ui_task.t =
-  if svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then
+let file_items paths q : item list =
+  file_items_filtered (non_markdown_paths paths) q
+
+let file_paths st repo =
+  match !(st.files_cache) with
+  | Some (cached_repo, paths) when cached_repo = repo -> paths
+  | _ ->
+      let paths =
+        let* result =
+          st.svs.Svs.invoke "thread-api/q"
+            [ Wire.String repo
+            ; Wire.Array
+                [ Wire.String "[:find [?path ...] :where [?file :file/path ?path]]" ]
+            ]
+        in
+        Ui_task.resolve
+          (Wire.elems result |> List.rev |> List.filter_map Wire.as_string
+           |> non_markdown_paths)
+      in
+      st.files_cache := Some (repo, paths);
+      paths
+
+let search_files (st : t) repo q : item list Ui_task.t =
+  if st.svs.Svs.publishing () || String.trim (Fuzzy.clean_str (Fuzzy.utf8_bytes q)) = "" then
     Ui_task.resolve []
   else
-    let* result =
-      svs.Svs.invoke "thread-api/q"
-        [ Wire.String repo
-        ; Wire.Array
-            [ Wire.String "[:find [?path ...] :where [?file :file/path ?path]]" ]
-        ]
+    let request = file_paths st repo in
+    let* paths = Ui_task.catch request (fun error ->
+        (match !(st.files_cache) with
+         | Some (_, current) when current == request -> st.files_cache := None
+         | _ -> ());
+        Ui_task.reject error)
     in
-    let paths = Wire.elems result |> List.rev |> List.filter_map Wire.as_string in
-    Ui_task.resolve (file_items paths q)
+    Ui_task.resolve (file_items_filtered paths q)
 
 let str_field w k = Wire.map_get_string w k
 
@@ -1213,8 +1229,8 @@ let refresh ?(clear = true) ?(coalesce = false) st =
       let body () =
         let files =
           match v.filter with
-          | (None | Some G_files) when not blank ->
-              Ui_task.catch (search_files st.svs repo v.input) (fun e ->
+          | (None | Some G_files) when (not blank) && (not v.move_mode) ->
+              Ui_task.catch (search_files st repo v.input) (fun e ->
                   st.svs.Svs.console_error "cmdk file search failed" e;
                   Ui_task.resolve [])
           | _ -> Ui_task.resolve []
@@ -1226,6 +1242,8 @@ let refresh ?(clear = true) ?(coalesce = false) st =
           | Some G_current_page ->
               (match st.svs.Svs.route_page_uuid () with
                | None -> Ui_task.resolve ([], 0)
+               | Some page when not (st.svs.Svs.route_is_block_zoom ()) ->
+                   search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
                | Some uuid ->
                    let* node = st.svs.Svs.invoke "thread-api/pull"
                      [Wire.String repo;
@@ -1343,6 +1361,7 @@ let cancel_requests st =
   st.composing := false;
   st.next_search := None;
   st.pending_enter := None;
+  st.files_cache := None;
   ignore (Ui_effect.issue st.req);
   ignore (Ui_effect.issue st.reveal_req);
   ignore (Ui_effect.issue st.recents_req)
@@ -1962,6 +1981,9 @@ and run_command st repo (cid : string) =
         ignore (st.svs.Svs.invoke
           "thread-api/search-build-blocks-indice-in-worker"
           [Wire.String repo; Wire.Bool true])) repo
+  | "ui/view-logs" ->
+      close st;
+      st.svs.Svs.dialogs_open "view-logs"
   | "ui/clear-all-notifications" -> close st; st.svs.Svs.clear_notifications ()
   | "misc/export-block-data" ->
       close st;

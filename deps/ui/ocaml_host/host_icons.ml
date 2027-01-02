@@ -17,6 +17,25 @@ let cache :
     Hashtbl.t =
   Hashtbl.create 256
 
+(* Zoom and palette changes create new variants. Bound both retained
+   pixels and keys (including negative results) without flushing all icons. *)
+let variants = Queue.create ()
+let pixel_bytes = ref 0
+
+let remember key rendered =
+  let budget = 8 * 1024 * 1024 in
+  let cost = Option.fold ~none:0 ~some:(fun image -> Bytes.length image.Lui_scene.ipix) rendered in
+  if cost <= budget then begin
+    while Queue.length variants >= 1024 || !pixel_bytes + cost > budget do
+      let oldest, size = Queue.take variants in
+      Hashtbl.remove cache oldest;
+      pixel_bytes := !pixel_bytes - size
+    done;
+    Queue.add (key, cost) variants;
+    pixel_bytes := !pixel_bytes + cost;
+    Hashtbl.add cache key rendered
+  end
+
 (* the app pushes data URIs ("data:image/svg+xml,<percent-encoded>");
    Lui_svg.parse wants the raw document *)
 let svg_payload (s : string) =
@@ -51,7 +70,9 @@ let install (payload : string) =
          | `String s -> Hashtbl.replace svgs ("app:" ^ name) (svg_payload s)
          | _ -> ())
       kvs;
-    Hashtbl.reset cache
+    Hashtbl.reset cache;
+    Queue.clear variants;
+    pixel_bytes := 0
   | _ -> ()
 
 let count () = Hashtbl.length svgs
@@ -158,7 +179,7 @@ let svg_image_of ~hooks store scale id r : Lui_scene.image option =
             | Ok img -> Some img
             | Error _ -> None
           in
-          Hashtbl.replace cache key rendered;
+          remember key rendered;
           rendered)
 
 (* Mounted nodes retain their image. A separately bounded resource cache

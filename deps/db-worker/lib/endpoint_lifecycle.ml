@@ -338,7 +338,7 @@ let handle_migrate_result_local_txs repo (result : Db_migrate.migrate_result) =
 (* A registered conn is also needed by initialization's sync bookkeeping.
    Only Ready admits the open fast path; Opening callers share its outcome. *)
 type open_state =
-  | Opening of Wire.t Db_worker_effect.t * Wire.t Db_worker_effect.resolver
+  | Opening of Datascript.schema Db_worker_effect.t * Datascript.schema Db_worker_effect.resolver
   | Ready
   | Failed
 
@@ -476,7 +476,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
               enable-sqlite-wal-mode! pragmas run inside open_search_db
               before its tables are created. *)
            if preserve = [] then ignore (Endpoint_search.get_search_db repo);
-           let finish () : Wire.t Db_worker_effect.t =
+           let finish () =
              Graph_store.create_kvs_table db;
              let verified_checksum = Option.bind before_restore (fun install -> install db) in
              (match Sync_journal_store.pending_snapshot_install db with
@@ -657,13 +657,7 @@ let initialize_db ~ensure_open ~before_restore ~fresh_creation args =
                     Endpoint_transaction.maybe_run_recycle_gc repo
                   end);
                  Db_listener.listen_db_changes repo conn;
-                 Db_worker_effect.pure
-                   (Wire.Map
-                      [
-                        ( Wire.Keyword "schema",
-                          Ds_wire.transit_of_schema
-                            (Datascript.schema (Datascript.db conn)) );
-                      ])
+                 Db_worker_effect.pure (Datascript.schema (Datascript.db conn))
              | None ->
                  Db_worker_effect.error
                    (Dispatcher.Exn_info
@@ -800,11 +794,6 @@ let close_db_aux repo =
             (String.concat "; "
                (List.map Printexc.to_string (List.rev es)))))
 
-let schema_result conn =
-  Wire.Map
-    [ Wire.Keyword "schema",
-      Ds_wire.transit_of_schema (Datascript.schema (Datascript.db conn)) ]
-
 let graph_ready repo =
   match Hashtbl.find_opt open_states repo with
   | Some Ready -> Option.is_some (Worker_state.datascript_conn repo)
@@ -832,11 +821,16 @@ let open_admitted_db ?before_restore args =
       if create_only && Hashtbl.mem open_states repo then
         Db_worker_effect.error (Failure "Import target is already in use")
       else
+      (* Concurrent opens share initialization, but each caller chooses its reply. *)
+      Db_worker_effect.map (fun schema ->
+        if opt_bool "return-schema?" true opts then
+          Wire.Map [ Wire.Keyword "schema", Ds_wire.transit_of_schema schema ]
+        else Wire.Map [])
       (match Hashtbl.find_opt open_states repo, Worker_state.datascript_conn repo with
        | Some (Opening _), _ when Option.is_some before_restore ->
            Db_worker_effect.error (Failure "Graph is already opening")
        | Some (Opening (task, _)), _ -> task
-       | Some Ready, Some conn -> Db_worker_effect.pure (schema_result conn)
+       | Some Ready, Some conn -> Db_worker_effect.pure (Datascript.schema (Datascript.db conn))
        | Some Failed, _ ->
            Db_worker_effect.error (Failure "Graph resources are closing")
        | (Some Ready | None), _ ->

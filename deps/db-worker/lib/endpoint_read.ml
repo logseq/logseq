@@ -608,6 +608,7 @@ let get_page_route_info args =
                     | Some title -> Unicode.trim title = ""
                     | None -> true
                   in
+                  let parent = Ldb.ref_ent page "block/page" in
                   let base =
                     [ ( Wire.keyword "page-id", Wire.Int page.id )
                     ; ( Wire.keyword "page-uuid",
@@ -621,6 +622,10 @@ let get_page_route_info args =
                              (match Ldb.raw_title db page with
                               | Some _ as t -> t
                               | None -> Ldb.value page "block/title")
+                             ~default:Nil) )
+                    ; ( Wire.keyword "block-page-uuid",
+                        Ds_wire.transit_of_value
+                          (Option.value (Option.bind parent (fun p -> Ldb.value p "block/uuid"))
                              ~default:Nil) )
                     ; ( Wire.keyword "route/eligible-for-recent?",
                         Wire.Bool
@@ -662,12 +667,25 @@ let get_page_route_info args =
                     ]
                   in
                   let base =
+                    match Ldb.value page "logseq.property.pdf/hl-value" with
+                    | None -> base
+                    | Some _ ->
+                        let selector =
+                          "[:block/uuid :db/id :logseq.property/ls-type \
+                           :logseq.property.pdf/hl-value {:logseq.property/asset [:db/id]} \
+                           {:block/tags [:db/ident]}]"
+                        in
+                        let annotation =
+                          Ds_timed.pull_string ~caller:__FUNCTION__ db selector (Entity_id page.id)
+                          |> Option.get |> Ds_wire.transit_of_pulled
+                        in
+                        (Wire.keyword "route/pdf-annotation", annotation) :: base
+                  in
+                  let base =
                     if Option.is_some (Ldb.value page "logseq.property/heading")
                     then begin
                       let page_name =
-                        match Ldb.ref_ent page "block/page" with
-                        | Some p -> Ldb.value p "block/name"
-                        | None -> None
+                        Option.bind parent (fun p -> Ldb.value p "block/name")
                       in
                       let route_name =
                         match Ldb.string_value page "block/title" with

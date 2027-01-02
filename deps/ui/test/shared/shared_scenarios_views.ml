@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Shared view scenarios for the query/table implementations — the real
    Views_view mount driven through a scripted worker. Everything app-typed
    (Wire, Worker_client, Views_view, Runtime) stays at the entry; this
@@ -137,25 +139,25 @@ let qu n = Printf.sprintf "bb000000-0000-4000-8000-00000000%04d" n
 (* mount -> initial view-data paints; switching tabs re-fetches and paints
    the other view's rows. Covers: results correctness, view config
    switch, per-view data isolation *)
-let table_rows_and_switch (h : ('m, 'a) host) ~finish =
+let table_rows_and_switch (a, b, c, d) (h : ('m, 'a) host) ~finish =
   h.set_views
     [ (v1, "All", "logseq.property.view/type.table")
     ; (v2, "List", "logseq.property.view/type.table") ];
-  h.set_rows ~view:v1 [ (ru 1, "Alpha"); (ru 2, "Beta") ];
-  h.set_rows ~view:v2 [ (ru 3, "Gamma"); (ru 4, "Delta") ];
+  h.set_rows ~view:v1 [ (ru 1, a); (ru 2, b) ];
+  h.set_rows ~view:v2 [ (ru 3, c); (ru 4, d) ];
   let s = h.mount_table () in
   h.after 40 (fun () ->
       h.check "views: table rendered" (find_tok s "ls-table" <> []);
       h.check "views: header cells" (find_tok s "ls-table-header-cell" <> []);
       h.check "views: rows painted in order"
-        (row_titles s = [ "Alpha"; "Beta" ]);
+        (row_titles s = [ a; b ]);
       h.check "views: two tabs" (find_tab s v1 <> None && find_tab s v2 <> None);
       let snaps0 = List.length (requests_named h "thread-api/get-render-snapshots") in
       click_tab h s v2;
       h.after 40 (fun () ->
           h.check "views: switched rows painted in order"
-            (row_titles s = [ "Gamma"; "Delta" ]);
-          h.check "views: old rows gone" (not (has s "text:Alpha"));
+            (row_titles s = [ c; d ]);
+          h.check "views: old rows gone" (not (has s ("text:" ^ a)));
           h.check "views: switch re-fetched"
             (List.length (requests_named h "thread-api/get-render-snapshots")
              > snaps0);
@@ -240,8 +242,10 @@ let query_error (h : ('m, 'a) host) ~finish =
       finish ())
 
 let run (h : ('m, 'a) host) ~finish =
-  table_rows_and_switch h ~finish:(fun () ->
+  let unicode = U.rare_nfd_emoji, U.rtl_spaced, U.indic_thai, (U.jamo ^ U.un_flag) in
+  table_rows_and_switch ("Alpha", "Beta", "Gamma", "Delta") h ~finish:(fun () ->
+    table_rows_and_switch unicode h ~finish:(fun () ->
       table_ctx_from_entity h ~finish:(fun () ->
           stale_view_data h ~finish:(fun () ->
               query_results h ~finish:(fun () ->
-                  query_error h ~finish))))
+                  query_error h ~finish)))))

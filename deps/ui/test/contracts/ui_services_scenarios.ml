@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let check label condition = if not condition then failwith label
 let invalid f = try f (); false with Invalid_argument _ -> true
 
@@ -488,6 +490,20 @@ let run () =
   check "session roundtrip"
     (Ui_services.session_get "k" = Some "sv"
      && Ui_services.storage_get "k" = None);
+
+  List.iter (fun text ->
+    Ui_services.storage_set text text;
+    Ui_services.session_set text ("session:" ^ text);
+    check "Unicode storage keys and values remain distinct across stores"
+      (Ui_services.storage_get text = Some text
+       && Ui_services.session_get text = Some ("session:" ^ text));
+    Ui_services.doc_set_title text;
+    check "Unicode document title" (!last_title = text);
+    Ui_services.clipboard_copy text;
+    check "Unicode clipboard copy" (!copied = text);
+    ignore (Ui_services.clipboard_write_text ("paste:" ^ text));
+    check "Unicode clipboard write" (!copied = "paste:" ^ text))
+    [(U.chinese ^ U.e_nfd ^ U.woman_technologist_medium); (U.arabic ^ " " ^ U.hebrew ^ " " ^ U.un_flag); (U.jamo ^ " " ^ U.devanagari ^ " " ^ U.yosh)];
 
   (* env facts *)
   check "env publishing" (Ui_services.env_publishing ());

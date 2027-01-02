@@ -61,6 +61,12 @@ let () =
     (try ignore (Transit.of_string {|["^]"]|}); false with Transit.Decode_error _ -> true);
   check "Transit rejects flat maps with a missing value"
     (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true);
+  List.iter (fun text ->
+    let item = Wire.Map [Wire.String text, Wire.String ("~" ^ text)] in
+    let payload = Wire.Array [item; item; Wire.String ("^" ^ text)] in
+    check ("Transit preserves repeated Unicode keys and escaped values: " ^ text)
+      (Transit.of_string (Transit.to_string payload) = payload))
+    [(U.e_nfc ^ " " ^ U.e_nfd ^ " " ^ U.jamo); U.rtl_spaced; (U.yosh ^ U.woman_technologist_medium ^ U.un_flag); (U.devanagari ^ "\000" ^ U.thai)];
   let rich_payload =
     Wire.Map
       [ Wire.Keyword "text", Wire.String "中😀\n^caret ~tilde `tick"
@@ -407,10 +413,35 @@ let legacy_auth_test_phase phase =
       (Platform.has_saved_auth_recovery () = (phase <> "migrated")
        && Queue.is_empty requests);
     match phase with
-    | "edit" -> Platform.local_storage_set "theme" "dark"
+    | "clear" ->
+        Platform.local_storage_set "comments-fixture-draft" "";
+        Platform.local_storage_set "pdf-last-visit-scale/repo/doc" "2"
+    | "edit" ->
+        let scale_key = "pdf-last-visit-scale/repo/doc" in
+        Platform.local_storage_set "comments-fixture-draft" "old";
+        Platform.local_storage_set scale_key "1.25";
+        let path = Filename.concat (Platform.app_support_dir ()) "ui-preferences.json" in
+        Unix.utimes path 1000000000. 1000000000.;
+        Platform.local_storage_set scale_key "1.25";
+        Platform.local_storage_set "comments-fixture-draft" "old";
+        Platform.local_storage_remove "missing";
+        check "Repeated draft and scale saves leave the snapshot untouched"
+          ((Unix.stat path).st_mtime = 1000000000.);
+        let exe = Sys.executable_name in
+        let child = Unix.create_process exe [|exe; "--legacy-auth-test"; "clear"|]
+            Unix.stdin Unix.stdout Unix.stderr in
+        check "A second window can submit the draft"
+          (snd (Unix.waitpid [] child) = Unix.WEXITED 0);
+        Platform.local_storage_set scale_key "1.25";
+        check "A stale window can explicitly restore the previous scale"
+          (Platform.local_storage_get scale_key = Some "1.25");
+        Platform.local_storage_set "theme" "dark";
+        check "Later preference writes must not resurrect a submitted draft"
+          (Platform.local_storage_get "comments-fixture-draft" = Some "")
     | "recover" ->
         check "Preferences must persist before opening Login"
-          (Platform.local_storage_get "theme" = Some "dark");
+          (Platform.local_storage_get "theme" = Some "dark"
+           && Platform.local_storage_get "pdf-last-visit-scale/repo/doc" = Some "1.25");
         ignore (Platform.restore_saved_auth ());
         replies "add" "ok";
         check "Recovery must preserve preferences and install the legacy session"
@@ -534,7 +565,10 @@ let () =
            InsertChild (7, 8, 0); InsertChild (6, 7, 1)];
   let next = Text_engine.text_flow engine 7 160. in
   check "A new styled sibling participates in flow layout on its first frame"
-    (Option.is_some next && next = Text_engine.text_flow (create ()) 7 160.)
+    (Option.is_some next && next = Text_engine.text_flow (create ()) 7 160.);
+  apply 10 [CreateNode (9, Column); RemoveChild (6, 7); InsertChild (9, 7, 0); DetachSubtree 6];
+  check "A retained property preview keeps its inline layout when the old table is dropped"
+    (Text_engine.text_flow engine 7 160. = next)
 
 let () =
   let verify label patch =
@@ -1808,7 +1842,7 @@ let () =
   let asset = Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf" in
   let bounds = { top = 48; width = 420; height = 640 } in
   let finder = { empty_finder with draft = "ridge"; match_case = true } in
-  let view = { asset; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
+  let view = { asset; path = asset.pdf_url; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
     page_request = 0; pager_layout = None; toolbar_layout = None; scale = "auto";
     ref_hl = None; panel = Finder (bounds, finder); command = None; rev = 0 } in
   let pending = search_view view ~previous:false ~toggle_case:false in
@@ -1890,8 +1924,31 @@ let () =
       cases)
 
 let () =
+  if Host_platform.is_macos then begin
+    let path = Filename.temp_file "pdf-raster" ".pdf" in
+    Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      let module Writer = Host_pdf_writer in
+      let ctx = Writer.create path 16. 12. in
+      Writer.begin_page ctx;
+      let red = Lui_scene.color 255 0 0 255 in
+      Writer.fill_box ctx ~x:0. ~y:0. ~w:8. ~h:12. ~radius:0. ~fill:red ~stroke:red ~stroke_width:0.;
+      Writer.end_page ctx;
+      Writer.close ctx;
+      let image = Host_pdf.render_image path 1 2. in
+      let channel x c = Bytes.get_uint8 image.ipix (4 * (image.iw * 12 + x) + c) in
+      check "PDF raster keeps scale, RGBA channel order and opaque white background"
+        (image.iw = 32 && image.ih = 24
+         && channel 8 0 > 200 && channel 8 1 < 50 && channel 8 2 < 50 && channel 8 3 = 255
+         && List.for_all (fun c -> channel 24 c = 255) [0; 1; 2; 3]))
+  end
+
+let () =
   let module Pdf = Host_pdf_viewer in
   let store = Lui_store.create () in
+  let pixels = Bytes.of_string "\x00\x20\xff\xff\xf1\x8a\x45\xff" in
+  Pdf.invert_rgb pixels;
+  check "Dark PDF pages invert each RGB channel and keep alpha"
+    (Bytes.to_string pixels = "\xff\xdf\x00\xff\x0e\x75\xba\xff");
   let path = "shared-raster-fixture.pdf" in
   let mount id =
     Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
@@ -1965,10 +2022,7 @@ let () =
 
 let () =
   let image =
-    match Host_math.png_bytes ~dark:false ~tex:"x" ~display:false () with
-    | Some bytes ->
-        Result.fold ~ok:Fun.id ~error:failwith (Host_image.decode bytes)
-    | None -> failwith "Native inline math should produce PNG bytes"
+    Result.get_ok (Host_math.prepare ~dark:false ~tex:"x" ~display:false ()) ()
   in
   let pixels = image.Lui_scene.ipix in
   let rec has_ink offset =
@@ -2100,7 +2154,7 @@ let () =
       expect ("Native paste must not mislabel plain text as " ^ mime)
         (event.Ui_services.clipboard_get mime=""))
       ["text/html";"text/rtf";"application/x-logseq-blocks"])
-    ["";"plain text";"<b>café 中文 😀</b>"];
+    ["";"plain text";"<b>" ^ U.cafe_chinese_grin ^ "</b>";(U.jamo ^ " " ^ U.e_nfd ^ " " ^ U.yosh ^ " " ^ U.woman_technologist_medium ^ " " ^ U.un_flag);(U.hebrew ^ "\n" ^ U.arabic ^ " " ^ U.devanagari)];
   let no_clipboard=Ui_dom_native.ev_of (Js.Json.JObject []) in
   expect "Non-clipboard events must not expose clipboard text"
     (no_clipboard.Ui_services.clipboard_get "text/plain"="");
@@ -2109,7 +2163,7 @@ let () =
   print_endline "native clipboard MIME isolation and Unicode preservation: OK"
 
 let () =
-  let value="<b>café 中文 😀</b>" in
+  let value="<b>" ^ U.cafe_chinese_grin ^ "</b>" in
   let event=Ui_dom_native.ev_of (Js.Json.JObject ["clipboardData",Js.Json.JObject
     ["text",Js.Json.JString value;
      "types",Js.Json.JArray [|Js.Json.JString "text/plain"|];
@@ -3423,6 +3477,20 @@ let () =
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label);
   check "No-wrap painting reuses the measured display layout"
     (Lui_text.Cache.stats engine.layouts = (hits + 1, misses));
+  let check_range () =
+    let first = List.length scene.glyphs in
+    let ops = Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label in
+    check "Text ranges cover exactly the glyphs appended to the current scene"
+      (match ops with
+       | [Lui_scene.Glyphs span] ->
+           span.gstart = first && span.gend > first && span.gend = List.length scene.glyphs
+       | _ -> false)
+  in
+  check_range ();
+  scene.glyphs <- List.hd scene.glyphs :: scene.glyphs;
+  check_range ();
+  scene.glyphs <- [];
+  check_range ();
   Lui_store.apply_op store (SetProp (1, TextOverflow, StringValue "ellipsis"));
   scene.glyphs <- [];
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) text);
@@ -3867,11 +3935,23 @@ let test_pdf_asset_link () =
             (!windows = 1 && current_uuid () = None
              && Runtime.signal_get layout.layout = original);
           let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
-          Platform.emit_event "auxclick"
-            (Js.Json.JObject
-               [ "nodeId", Js.Json.JNumber (float_of_int id)
-               ; "target", target
-               ; "button", Js.Json.JNumber 1. ]);
+          let middle_click () =
+            Platform.emit_event "auxclick"
+              (Js.Json.JObject
+                 [ "nodeId", Js.Json.JNumber (float_of_int id)
+                 ; "target", target
+                 ; "button", Js.Json.JNumber 1. ]) in
+          layout.enabled <- false;
+          middle_click ();
+          check "Without Layout the PDF replaces the only pane"
+            (match (Layout_model.active (Runtime.signal_get layout.layout)).root with
+             | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+             | Split _ -> false);
+          Pdf.close_viewer ();
+          check "Closing a failed PDF restores the source pane without closing its window"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original);
+          layout.enabled <- true;
+          middle_click ();
           let after = Runtime.signal_get layout.layout in
           check "Middle-click opens a dedicated PDF tab without a new window"
             (!windows = 1 && after.active_ws <> original.active_ws
@@ -5146,6 +5226,22 @@ let () = with_test_entry (fun () ->
       check ("Native application image must rasterize the canonical asset: " ^ name)
         (image.Lui_scene.ipix=expected.Lui_scene.ipix)) [true;false])
     ["search";"check";"settings";"plus";"chevron-right"];
+  Host_icons.install payload;
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (1,Icon); SetProp (1,IconName,StringValue "app:search")];
+  let icon () = Option.get (Host_icons.image_of ~hooks:icon_hooks store 1. 1
+    (Lui_scene.rect 0. 0. 6. 6.)) in
+  let variant n =
+    Lui_store.apply_op store (SetProp (1,ForegroundValue,StringValue (Printf.sprintf "#%06x" n)));
+    icon () in
+  let first = variant 0 in
+  for n = 1 to 1024 do ignore (variant n) done;
+  let recent = icon () in
+  let again = variant 0 in
+  check "Icon variants stay bounded and an evicted icon redraws identically"
+    (Hashtbl.length Host_icons.cache <= 1024 && first != again && first.ipix = again.ipix
+     && recent == variant 1024);
   let replacement_search="<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0h8\"/></svg>" in
   Host_icons.install (Yojson.Safe.to_string (`Assoc ["search",`String replacement_search]));
   check "An application override must not replace a framework glyph"
@@ -8433,9 +8529,9 @@ let () =
     app) in
   let editor_id () = List.find (fun id -> Lui_store.kind store id = "extension:logseq-editor")
     (Lui_store.preorder store) in
-  let key id = Native_embed.keyboard_event id
-      (Printf.sprintf "{\"nodeId\":%d,\"key\":\"Enter\"}" id)
-      "{\"key\":\"Enter\"}" in
+  let key ?(name = "Enter") id = Native_embed.keyboard_event id
+      (Printf.sprintf "{\"nodeId\":%d,\"key\":\"%s\"}" id name)
+      (Printf.sprintf "{\"key\":\"%s\"}" name) in
   Fun.protect ~finally:(fun () ->
     Native_embed.with_entry_lock (fun () -> ignore (Lui_app.dispose app));
     Native_embed.current_app := old_app;
@@ -8509,7 +8605,28 @@ let () =
           | _ -> None in
         check "Pointer JSON must preserve integer and fractional movement"
           (field "movementX"=Some dx && field "movementY"=Some dy))
-        [216.,342.,0.,-8.; 216.123456789,342.5,0.25,-1.5; 0.,0.,1e-8,0.]);
+        [216.,342.,0.,-8.; 216.123456789,342.5,0.25,-1.5; 0.,0.,1e-8,0.];
+      let old_editor_state = !Editor_state.st in
+      Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+      let previous_editing = Editor_state.editing () in
+      Fun.protect
+        ~finally:(fun () ->
+          Editor_state.set_silent (fun state -> {state with editing = previous_editing});
+          Editor_state.st := old_editor_state)
+        (fun () ->
+          Editor_state.set_silent (fun state ->
+            { state with editing = Some
+                (Editor_state.mk_editing ~caret:3 ~uuid:"key-owner-2"
+                   ~buffer:"abcdef" ~scope:"main" ~base:"abcdef" ()) });
+          Hashtbl.replace Platform.capture_listeners "keydown" [fun _ ->
+            Signal.set (Option.get !branches) []; ignore (Lui_app.flush app)];
+          ignore (key ~name:"ArrowLeft" next);
+          let caret = match Editor_state.editing () with
+            | Some editing -> editing.Editor_state.model.Edit_model.caret
+            | None -> -1
+          in
+          check "A key targeted at an unmounted editor conduit was lost"
+            (caret = 2)));
   print_endline "native atomic editor key delivery and pointer JSON: OK"
 
 let () =
@@ -11868,9 +11985,10 @@ let () = with_test_entry (fun () ->
         match method_,args with
         | "thread-api/pull",[_;_;Wire.Keyword "logseq.property/empty-placeholder"] ->
             incr placeholder_reads;Js.Promise.resolve (map ["db/id",Wire.Int 99])
-        | "thread-api/pull",[_;_;Wire.Array [Wire.Keyword "block/uuid";Wire.Uuid uuid]] ->
-            Js.Promise.resolve (if uuid="new-property-owner" then property
-              else map ["block/uuid",Wire.Uuid uuid;"block/page",Wire.Int 10])
+        | "thread-api/pull",[_;_;Wire.Array [Wire.Keyword "block/uuid";Wire.Uuid "new-property-owner"]] ->
+            Js.Promise.resolve property
+        | "thread-api/get-page-route-info",[_;Wire.Uuid uuid] when Some uuid = !inserted ->
+            Js.Promise.resolve (map ["page-uuid",Wire.Uuid uuid;"block-page-uuid",Wire.Uuid "new-property-owner"])
         | "thread-api/apply-outliner-ops",[_;Wire.Array [Wire.Array
             [Wire.Keyword "insert-blocks";Wire.Array [Wire.List [block];Wire.Uuid owner;_]]];_] ->
             writes:=(owner,block)::!writes;
@@ -17495,6 +17613,11 @@ let () = with_test_entry (fun () ->
   Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
     Js.Promise.resolve (match name with
       | "thread-api/pull" | "thread-api/entity" -> !owner
+      | "thread-api/pull-many" ->
+          (match args with
+           | [_; _; Wire.Array [Wire.List [Wire.Keyword "block/uuid"; Wire.Uuid "empty-property-owner"]]] ->
+               Wire.Array [!owner]
+           | _ -> failwith "Unexpected checkbox owner")
       | "thread-api/get-property-values" -> Wire.Array [low]
       | "thread-api/get-latest-journals" -> Wire.Array []
       | "thread-api/apply-outliner-ops" ->
@@ -20849,6 +20972,78 @@ let () = with_test_entry (fun () ->
   check "A newline in inline text is still a single newline"
     ((enter ~shift:true inline).source = "prefix ```\n```");
   print_endline "native typed fence newline: OK")
+
+let () =
+  let expect text html expected =
+    let actual = Editor_actions.paste_source_text ~text ~html in
+    if actual <> expected then
+      failwith (Printf.sprintf "Paste %S with %S: expected %S, got %S" text html expected actual)
+  in
+  let reference = "[[changelog]]" in
+  let titles =
+    [ "**What is a [[changelog]]?**"; "[[changelog]]"; "See [[changelog]]"
+    ; "[[changelog]] first"; "*Read [[changelog]]!*"; "~~Old [[changelog]]~~"
+    ; "==New [[changelog]]=="; "**[[changelog]]**"; "更新：[[changelog]]。"
+    ; "[[changelog]] and [[changelog]]"; "[[Release]]: [[changelog]]"; "#[[changelog]]" ]
+  in
+  List.iter (fun title ->
+    let text = "- Content\n    - " ^ title in
+    let rich child = "<ul><li><b>Content</b><ul><li>" ^ child ^ "</li></ul></li></ul>" in
+    let replace rep = Str_util.replace_all title ~pat:reference ~rep in
+    expect text "" text;
+    expect ("- Content\r\n    - " ^ title) "" text;
+    expect text (rich title) ("- **Content**\n\t- " ^ title);
+    expect text (rich (replace "<strong>[[changelog</strong>]]")) text;
+    expect text (rich (replace "changelog")) text)
+    titles;
+  (* Every nonempty formatting span strictly inside or splitting a reference
+     must leave its target intact. A span around the entire link is safe. *)
+  let n = String.length reference in
+  let text = "- " ^ reference in
+  for start = 0 to n - 1 do
+    for stop = start + 1 to n do
+      let html = Printf.sprintf "<p>- %s<em>%s</em>%s</p>"
+        (String.sub reference 0 start) (String.sub reference start (stop - start))
+        (String.sub reference stop (n - stop)) in
+      expect text html (if start = 0 && stop = n then "- *" ^ reference ^ "*" else text)
+    done
+  done;
+  expect "- [[a]] [[b]] [[a]]" "<p>- [[a]] [[b]]</p>" "- [[a]] [[b]] [[a]]";
+  expect "- [[a]] [[b]]" "<p>- [[b]] [[a]]</p>" "- [[a]] [[b]]";
+  expect text "<pre>- [[<b>changelog</b>]]</pre>" "```\n- [[**changelog**]]\n```";
+  expect text "<p>- <code>[[<b>changelog</b>]]</code></p>" "- `[[**changelog**]]`";
+  expect "- [[changelog]]\n[[sample]]"
+    "<p>- [[<b>changelog</b>]]</p><pre>[[sample]]</pre>"
+    "- [[changelog]]\n\n```\n[[sample]]\n```";
+  expect "- See [[changelog]] [[sample]]"
+    "<p>- <b>See [[changelog</b>]] <code>[[sample]]</code></p>"
+    "- See [[changelog]] `[[sample]]`";
+  expect text "<pre>- <b>[</b>[changelog]]</pre>" "```\n- [[changelog]]\n```";
+  expect "- See [[changelog]] [[two  spaces]]"
+    "<p>- <b>See [[changelog</b>]] <code>[[two  spaces]]</code></p>"
+    "- See [[changelog]] `[[two spaces]]`";
+  expect text "<p>- <code>[[</code>changelog]]</p>" text;
+  let incomplete = "- unfinished [[\n- [[changelog]]" in
+  expect incomplete "<ul><li>unfinished [[</li><li>[[<b>changelog</b>]]</li></ul>" incomplete;
+  for seed = 1 to 128 do
+    let rng = Random.State.make [|seed|] in
+    let pick = Random.State.int rng in
+    let rec outline depth remaining =
+      let name = [|"changelog"; "更新"; "release notes"; "outer [[nested]]"|].(pick 4) in
+      let tag = [|"b"; "em"; "del"; "mark"|].(pick 4) in
+      let indent = String.make depth '\t' ^ "- " in
+      let plain = indent ^ "[[" ^ name ^ "]] [[sample]]" in
+      let rich = Printf.sprintf "[[<%s>%s</%s>]] <code>[[sample]]</code>" tag name tag in
+      let expected = indent ^ "[[" ^ name ^ "]] `[[sample]]`" in
+      let p, h, e = if remaining = 0 then "", "", ""
+        else outline (depth + 1) (remaining - 1) in
+      let join a b = if b = "" then a else a ^ "\n" ^ b in
+      join plain p, "<ul><li>" ^ rich ^ h ^ "</li></ul>", join expected e
+    in
+    let plain, html, expected = outline 0 (2 + pick 4) in
+    expect plain html expected
+  done;
+  print_endline "native outline paste references: OK"
 
 let () =
   List.iter (fun (url, name) ->

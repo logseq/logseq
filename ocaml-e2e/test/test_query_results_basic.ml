@@ -308,8 +308,8 @@ let () =
   Fest.Promise.test "simple-query-builder-views-and-live-results-test"
     (fun () ->
     let* env = env in
-    let reference = "simple-query-ux-reference" in
-    let empty_reference = "simple-query-ux-empty-reference" in
+    let reference = Const.name "simple-query-ux-reference" in
+    let empty_reference = Const.name "simple-query-ux-empty-reference" in
     let* _ =
       Api.ls_api_call env "editor.createPage"
         [| Api.str empty_reference |]
@@ -317,7 +317,7 @@ let () =
     let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:empty_reference "[data-testid='page title']") in
     let* () = Fixtures.new_logseq_page env in
     let seed_title = "[[" ^ reference ^ "]] query seed" in
-    let candidate_title = "Simple query candidate" in
+    let candidate_title = Const.name "Simple query candidate" in
     let* () =
       Block.new_blocks env [ seed_title; candidate_title; "" ]
     in

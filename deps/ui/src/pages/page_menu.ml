@@ -262,58 +262,56 @@ let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
   let maskedv = (Signal.value masked) in
   (* e2e requires div[role='menuitem'] — role/tabindex ride data_attrs;
      data-menu-tail keeps it out of the open-time initial highlight *)
-  (box ~key:"acct-user" ~style_class:"ui__dropdown-menu-item group"
+  (column ~key:"acct-user" ~style_class:"ui__dropdown-menu-item ls-menu-account"
+    ~cross:`stretch ~padding_horizontal:8 ~padding_vertical:0 ~gap:0
     ~on_pointer_enter:(fun _ -> Signal.set hovered true)
     ~on_pointer_leave:(fun _ -> Signal.set hovered false)
     ~data_attrs:
-      [ ("style", "width:100%")
-      ; ("role", "menuitem"); ("tabindex", "-1"); ("data-menu-tail", "") ]
-    [ Ui_components.with_props
-        [ Ui_components.Prop.position `relative ]
-        (column ~key:"u-span"
-        [ (* cljs: bold username + logout icon on the same row
-             (hover-reveal via .group) *)
-          row ~key:"u-top" ~main:`space_between ~cross:`center ~grow:1.
-            [ text ~key:"u-name" ~font_weight:700 ~value:username []
-            ; Ui_parts.float_prop Lui_protocol.Opacity
-                ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered))
-                (Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon
-                   ~style_class:"ui__button as-ghost"
-                   ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
-                   ~on_press:(fun _ ->
-                     (let* () = Rtc_flows.sign_out () in
-                      on_sign_out ();
-                      Runtime.send (Action.Page_menu_set None);
-                      Runtime.flush ();
+      [ ("role", "menuitem"); ("tabindex", "-1"); ("data-menu-tail", "") ]
+    [ row ~key:"u-top" ~gap:4 ~cross:`center
+        [ Icons.icon "user"
+        ; text ~key:"u-name" ~grow:1. ~min_width:0 ~white_space:`normal
+            ~font_weight:600 ~value:username []
+        ; Ui_parts.float_prop Lui_protocol.Opacity
+            ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered))
+            (Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon ~min_width:32
+               ~style_class:"ui__button as-ghost"
+               ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
+               ~on_press:(fun _ ->
+                 (let* () = Rtc_flows.sign_out () in
+                  on_sign_out ();
+                  Runtime.send (Action.Page_menu_set None);
+                  Runtime.flush ();
+                  Js.Promise.resolve ())
+                 |> Js.Promise.catch (fun _ ->
+                      Toast.error (I18n.t "account/sign-out-error");
                       Js.Promise.resolve ())
-                     |> Js.Promise.catch (fun _ ->
-                          Toast.error (I18n.t "account/sign-out-error");
-                          Js.Promise.resolve ())
-                     |> ignore)
-                   [])
-            ]
-        ; row ~key:"u-mail" ~cross:`center
-            [ text ~key:"u-addr-t"
-                ~value:(reactive (fun m -> if m then mask_email email else email) maskedv)
-                []
-            ; Ui_parts.prop_signal Lui_protocol.AccessibilityLabel maskedv
-                (fun m ->
-                  I18n.t
-                    (if m then "account/show-email-address"
-                     else "account/hide-email-address"))
-                (Ui_components.icon_button ~key:"u-eye" ~variant:`ghost ~size:`icon
-                   ~label:(I18n.t "account/show-email-address")
-                   ~style_class:"ui__button as-ghost"
-                   ~icon:
-                     (reactive
-                        (fun m -> if m then `app "eye" else `app "eye-off")
-                        maskedv)
-                   ~on_press:(fun _ ->
-                     Signal.set masked (not (Runtime.signal_get masked));
-                     Runtime.flush ())
-                   [])
-            ]
-        ])
+                 |> ignore)
+               [])
+        ]
+    ; row ~key:"u-mail" ~gap:4 ~cross:`center
+        [ Icons.icon "mail"
+        ; text ~key:"u-addr-t" ~grow:1. ~min_width:0 ~white_space:`normal
+            ~foreground:Ui_theme.Semantic.text_secondary
+            ~value:(reactive (fun m -> if m then mask_email email else email) maskedv)
+            []
+        ; Ui_parts.prop_signal Lui_protocol.AccessibilityLabel maskedv
+            (fun m ->
+              I18n.t
+                (if m then "account/show-email-address"
+                 else "account/hide-email-address"))
+            (Ui_components.icon_button ~key:"u-eye" ~variant:`ghost ~size:`icon ~min_width:32
+               ~label:(I18n.t "account/show-email-address")
+               ~style_class:"ui__button as-ghost"
+               ~icon:
+                 (reactive
+                    (fun m -> if m then `app "eye" else `app "eye-off")
+                    maskedv)
+               ~on_press:(fun _ ->
+                 Signal.set masked (not (Runtime.signal_get masked));
+                 Runtime.flush ())
+               [])
+        ]
     ]))
 
 (* app-wide entries mirror the cljs header dots menu

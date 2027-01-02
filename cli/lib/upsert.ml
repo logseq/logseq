@@ -3161,7 +3161,14 @@ let meta ?(examples = Vec.empty) id doc =
 let metadata () =
   Vec.of_array
     [|
-      meta ~examples:(Vec.singleton "logseq upsert batch --graph my-graph --file ops.json")
+      meta
+        ~examples:
+          (Vec.of_array
+             [|
+               "logseq upsert batch --graph my-graph --file ops.json";
+               "printf '%s\\n' '[{\"op\":\"page\",\"page\":\"Release\"}]' | \
+                logseq upsert batch --graph my-graph --stdin";
+             |])
         Command_id.Upsert_batch "Run ordered upserts, stopping on error. Earlier writes remain committed.";
       meta
         ~examples:
@@ -3175,9 +3182,9 @@ let metadata () =
                 '{:block/link 194}'";
                "logseq upsert block --graph my-graph --id 123 --target-page \
                 Home";
-               "logseq upsert block --graph my-graph --target-page Meeting \
-                Notes --content \"AI summary of the discussion\" --update-tags \
-                '[\"AI-GENERATED\"]'";
+               "logseq upsert block --graph my-graph --target-page \"Meeting \
+                Notes\" --content \"AI summary of the discussion\" \
+                --update-tags '[\"AI-GENERATED\"]'";
                "logseq upsert block --graph my-graph --target-page Home \
                 --blocks '- Parent'";
                "logseq upsert block --graph my-graph --target-page Home \
@@ -3191,6 +3198,8 @@ let metadata () =
                "logseq upsert page --graph my-graph --page Home --update-tags \
                 '[\"project\"]'";
                "logseq upsert page --graph my-graph --page Home --rename \"New \
+                Home\"";
+               "logseq upsert page --graph my-graph --id 999 --rename \"New \
                 Home\"";
                "logseq upsert page --graph my-graph --id 999 \
                 --update-properties '{:logseq.property/description \

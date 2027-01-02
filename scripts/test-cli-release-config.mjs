@@ -105,10 +105,38 @@ assert.match(buildWorkflow, /--graph schema-graph --timeout-ms 120000/, "db grap
 assertNotContains(buildWorkflow, "clojure -M:cljs compile logseq-cli", "db graph workflow");
 assertNotContains(buildWorkflow, "pnpm db-worker-node:compile:bundle", "db graph workflow");
 
+const workflowJob = (text, name) => {
+  const lines = text.split(/\r?\n/);
+  const start = lines.findIndex((line) => line === `  ${name}:`);
+  assert.notEqual(start, -1, `workflow should define the ${name} job`);
+  const end = lines.findIndex(
+    (line, index) => index > start && /^  [A-Za-z0-9_-]+:\s*$/.test(line),
+  );
+  return lines.slice(start, end === -1 ? undefined : end).join("\n");
+};
+
 const desktopReleaseWorkflow = readText(".github/workflows/build-desktop-release.yml");
-assert.match(desktopReleaseWorkflow, /uses: ocaml\/setup-ocaml@v3/);
-assert.match(desktopReleaseWorkflow, /python3 deps\/ui\/ocaml_host\/build\.py/);
-assert.match(desktopReleaseWorkflow, /--native-bin native\/logseq-native\/bin/);
+const cliRuntimeJob = workflowJob(desktopReleaseWorkflow, "cli-runtime");
+const nativeBuildJob = workflowJob(desktopReleaseWorkflow, "build");
+assert.match(desktopReleaseWorkflow, /uses: ocaml\/setup-ocaml@v\d+/);
+assert.match(cliRuntimeJob, /opam exec -- pnpm cli:release/, "cli-runtime job should build the portable CLI");
+assert.match(cliRuntimeJob, /dune build js_api/, "cli-runtime job should build the db-worker js_api");
+assert.match(cliRuntimeJob, /node scripts\/build-db-worker-node-bundle\.mjs/, "cli-runtime job should bundle db-worker-node");
+assert.match(cliRuntimeJob, /artifact-ids:\s*\$\{\{\s*needs\.prepare\.outputs\.query-sci-artifact\s*\}\}/, "cli-runtime job should download this run's prepared query evaluator");
+assert.match(cliRuntimeJob, /path:\s*deps\/db-worker\/sci(?:\s|$)/, "cli-runtime job should download the query evaluator into deps/db-worker/sci");
+assert.match(cliRuntimeJob, /merge-multiple:\s*true/, "cli-runtime job should flatten the downloaded query evaluator artifact");
+assert.match(cliRuntimeJob, /test -s deps\/db-worker\/sci\/desktop_query_sci\.js/, "cli-runtime job should verify the prepared query evaluator filename");
+assert.match(cliRuntimeJob, /LOGSEQ_SHARED_QUERY_SCI:\s*['"]?1['"]?/, "cli-runtime job should reuse the prepared query evaluator");
+assert.match(cliRuntimeJob, /cp static\/logseq-cli\.js dist\/db-worker-node\.js dist\/db-worker-node-assets\.json "\$stage\/"/, "cli-runtime job should stage the portable CLI runtime");
+assert.match(cliRuntimeJob, /uses: actions\/upload-artifact@v\d+/, "cli-runtime job should upload the portable CLI runtime");
+assert.match(cliRuntimeJob, /name:\s*logseq-cli-runtime/, "cli-runtime job should name the portable CLI runtime artifact");
+assert.match(cliRuntimeJob, /path:\s*\$\{\{\s*runner\.temp\s*\}\}\/cli-runtime/, "cli-runtime job should upload the staged CLI runtime");
+assert.match(nativeBuildJob, /needs:\s*\[prepare,\s*cli-runtime\]/, "native build should wait for cli-runtime");
+assert.match(nativeBuildJob, /uses: actions\/download-artifact@v\d+/, "native build should download artifacts");
+assert.match(nativeBuildJob, /name:\s*logseq-cli-runtime/, "native build should download the portable CLI runtime artifact");
+assert.match(nativeBuildJob, /path:\s*\$\{\{\s*runner\.temp\s*\}\}\/cli-runtime/, "native build should download the CLI runtime into runner.temp");
+assert.match(nativeBuildJob, /python3 deps\/ui\/ocaml_host\/build\.py/, "native build should invoke build.py");
+assert.match(nativeBuildJob, /--cli-runtime "\$RUNNER_TEMP\/cli-runtime"/, "native build should hand the CLI runtime to build.py");
 assert.match(desktopReleaseWorkflow, /sign_appcast\.py/);
 assertNotContains(desktopReleaseWorkflow, "desktop:prepare-runtime-js", "Native desktop release workflow");
 assertNotContains(desktopReleaseWorkflow, "electron-builder", "Native desktop release workflow");

@@ -39,17 +39,18 @@ let direct_child_blocks db (block_id : entity_id) ?(reverse = false)
     ?(include_property_block = false) () : entity list =
   let blocks =
     List.of_seq (datoms db Avet ~a:"block/parent" ~v:(Ref block_id) ())
-    |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
+    |> List.filter_map (fun (d : datom) ->
+           match Ldb.ent_of_id db d.e with
+           | Some c
+             when (include_property_block
+                   || Option.is_none
+                        (Ldb.value c "logseq.property/created-from-property"))
+                  && Option.is_none (Ldb.value c "block/closed-value-property") ->
+               Some c
+           | _ -> None)
     |> Ldb.sort_by_order
-    |> fun l -> if reverse then List.rev l else l
   in
-  List.filter
-    (fun (c : entity) ->
-      (include_property_block
-       || Option.is_none
-            (Ldb.value c "logseq.property/created-from-property"))
-      && Option.is_none (Ldb.value c "block/closed-value-property"))
-    blocks
+  if reverse then List.rev blocks else blocks
 
 (* (count result) >= limit -> [true result] means "large page" *)
 let get_block_children db (block : entity) ~(all : bool)
@@ -1171,14 +1172,7 @@ let open_block_tree db (root_uuid : string) : Wire.t =
     match canonical with
     | Wire.Map kvs -> (
         match Plain_value.map_get "blocks" kvs with
-        | Some (Wire.Map bm) ->
-            Wire.Map
-              (List.filter
-                 (fun (k, _) ->
-                   match k with
-                   | Wire.Uuid u -> List.mem u block_uuids
-                   | _ -> false)
-                 bm)
+        | Some (Wire.Map _ as blocks) -> blocks
         | _ -> Wire.Map [])
     | _ -> Wire.Map []
   in

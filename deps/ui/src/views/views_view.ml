@@ -413,7 +413,16 @@ let kick_page_extras inst =
         match p.M.page_uuid, inst.V.owner with
         | Some u, W.Uuid u' when u = u' ->
             Hashtbl.add extras_once inst.V.id ();
-            !Runtime.refresh_page_side p
+            (* Zoom defers the unlinked check until its references open. *)
+            (match Runtime.route () with
+             | M.Block_zoom _ -> !Runtime.refresh_page_side p
+             | _ ->
+                 let current = V.current_context () in
+                 Db.snapshots [Db.resource_ref_count u] ~f:(fun snap ->
+                   if current () then
+                     match Db.snapshot_value snap (Db.key_ref_count u) with
+                     | Some (W.Int count) -> Runtime.send (A.Ref_count_loaded count)
+                     | _ -> ()))
         | _ -> ())
     | None -> ()
 
@@ -973,7 +982,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
              let effective_visible_rows =
                match visible_rows, inst.V.kind, data with
                | Some limit, _, _ -> Some limit
-               | None, (V.KQuery _ | V.KTagPage _ | V.KPropertyPage _), Wr.VFlat _
+               | None, (V.KQuery _ | V.KTagPage _ | V.KPropertyPage _), _
                  when state.V.display_type = "table" && state.V.query_view = None
                       && List.length uuids > 24 ->
                    Some 24
@@ -985,6 +994,14 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                  when state.V.display_type = "table" && state.V.query_view = None ->
                    remaining_rows := List.drop limit uuids;
                    List.take limit uuids
+               | Some limit, (Wr.VGrouped _ | Wr.VGroupedList _)
+                 when limit > 0 && not (ref_kind inst) && state.V.display_type = "table"
+                      && state.V.query_view = None && List.length row_uuids > limit ->
+                   let first = Wr.row_window data ~start:0 ~stop:limit in
+                   let initial = first.rows @ first.headers in
+                   let loaded = V.Sset.of_list initial in
+                   remaining_rows := List.filter (fun id -> not (V.Sset.mem id loaded)) uuids;
+                   initial
                | _ -> uuids in
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
@@ -1350,7 +1367,10 @@ let configured_query ~(page : Model.page) query : t =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
       Views_query.run ~page_title:page.page_title ~built_in:true ~resume inst
-        (load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst)
+        (fun configure ->
+          if Runtime.signal_get collapsed then
+            V.update inst (fun s -> { (configure s) with V.loading = false; data = Wr.VEmpty })
+          else load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst configure)
     end in
   let refresh_now () =
     cancel_pending ();
@@ -1374,11 +1394,17 @@ let configured_query ~(page : Model.page) query : t =
           cancel_pending ();
           refresh ~resume:(fun task -> if Ui_effect.alive ctx.Lui_ui.ui_scope then task ()) ()
       | _ -> ())));
-  let sub = Runtime.on_sync (fun _ -> refresh_when_idle ()) in
+  let sub = Runtime.on_sync (fun affected ->
+    if not (Runtime.signal_get collapsed) || V.data_watch_hit inst affected then refresh_when_idle ()) in
   ignore (Signal.own ctx.Lui_ui.ui_scope
     (Signal.subscribe ~emit_initial:false (Runtime.model_signal ()) (fun model ->
       if model.Model.context_revision <> !(inst.V.data_context_revision) then
-        refresh_when_idle ())));
+        (* The same splice can notify sync subscribers later in this turn.
+           Their fetch already uses the new model. A standalone publication
+           must still replace a request invalidated by its context change. *)
+        ignore (Ui_effect.timeout ~scope:ctx.ui_scope 0 (fun () ->
+          if (Runtime.model ()).Model.context_revision <> !(inst.V.data_context_revision)
+          then refresh_when_idle ())))));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     clear_collapse_timer ();
     cancel_pending ();
@@ -1663,9 +1689,17 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
         load_view_data inst
     | None -> refresh inst
   in
+  let selected ~created =
+    if not persist_only || not created then load ()
+    else
+      let state = V.get inst in
+      match state.data with
+      | Wr.VFlat {rows; _} when state.fetch_limit > List.length rows -> load_view_data inst
+      | _ -> ()
+  in
   let select ?created v =
     V.update inst (fun s -> V.table_clear_selection (V.apply_view_entity s v));
-    if not persist_only || created <> Some v.Wr.vu then load ()
+    selected ~created:(created = Some v.Wr.vu)
   in
   match (V.get inst).V.views with
   | v :: _ -> select v
@@ -1691,7 +1725,7 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
                           | [] ->
                               V.update inst
                                 (fun s -> { s with V.view_uuid = uuid });
-                              if not persist_only then load ())) ()
+                              selected ~created:true)) ()
               | None ->
                   settle (fun s -> { s with V.loading = false }))
             in
@@ -1837,8 +1871,13 @@ let load_more_rows inst =
     | Wr.VFlat { rows; count; _ } when V.more_object_rows inst state.V.data ->
         let row_offset = List.length rows in
         let limit = min count (row_offset + min row_offset Wr.max_row_window) in
-        if state.V.view_uuid = "" then
-          load_view_data ~fetch_limit:limit inst
+        if state.V.view_uuid = "" && not (Ui_services.env_publishing ())
+           && (match inst.V.kind with V.KPropertyPage _ | V.KTagPage _ -> true | _ -> false)
+        then
+          (* Starting a fetch here cancels creation of the default view.
+             Keep the requested window until the view has been selected. *)
+          V.update inst (fun s -> {s with V.fetch_limit = limit})
+        else if state.V.view_uuid = "" then load_view_data ~fetch_limit:limit inst
         else load_view_data ~fetch_limit:limit ~row_offset inst
     | _ -> ()
 
@@ -2447,12 +2486,12 @@ let refresh_live_insts affected =
       pending_refresh_keys := [];
       pending_refresh_unknown := false;
       Hashtbl.iter (fun _ inst ->
-        if V.resource_watch_hit inst affected then
-          let data_hit = V.data_watch_hit inst affected in
+        let catalog_hit = V.catalog_watch_hit inst affected in
+        let data_hit = V.data_watch_hit inst affected in
+        if catalog_hit || data_hit then
           match inst.V.kind with
-          | V.KQuery _ ->
-              (* Query settings live on the query block, which refresh already reads. *)
-              refresh inst
+          | V.KQuery _ -> refresh inst
+          | _ when not catalog_hit && (V.get inst).V.view_uuid <> "" -> refresh inst
           | _ ->
               load_views inst ~on_done:(fun () ->
                 if Hashtbl.mem live inst.V.id then begin

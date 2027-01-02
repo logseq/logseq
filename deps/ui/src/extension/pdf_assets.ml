@@ -139,6 +139,7 @@ let inflate_asset ~original_path ~href ~block_uuid ~block_db_id
       ; pdf_block_uuid = block_uuid
       ; pdf_block_db_id = block_db_id
       ; pdf_block_external_url = block_external_url
+      ; pdf_fallback_in_split = false
       ; pdf_identity = identity
       ; pdf_filename = filename
       ; pdf_url = Platform.media_url url

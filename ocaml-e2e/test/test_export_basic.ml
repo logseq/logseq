@@ -218,7 +218,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* () =
-      Block.new_blocks env [ "export root"; "export child" ]
+      Block.new_blocks env [ (Const.text "export root"); (Const.text "export child") ]
     in
     let* _ = Util.set_tag env "export-tag" in
     let* () = Block.indent env in

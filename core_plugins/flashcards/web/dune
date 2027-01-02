@@ -1,8 +1,0 @@
-(copy_files ../ui/*.ml*)
-
-(library
- (name core_flashcards_web)
- (wrapped false)
- (modes melange)
- (libraries moji-melange melange.js logseq_plugin_api_web)
- (preprocess (pps melange.ppx lui.ppx)))

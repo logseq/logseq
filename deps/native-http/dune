@@ -3,3 +3,8 @@
  (public_name logseq-native-http)
  (modules http_server)
  (libraries unix threads.posix))
+
+(test
+ (name http_server_test)
+ (modules http_server_test)
+ (libraries logseq_native_http unix threads.posix))

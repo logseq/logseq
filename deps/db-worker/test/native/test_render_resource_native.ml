@@ -831,6 +831,18 @@ let test_property_choices_resource_tracks_choice_entity_updates () =
          slot_get (kw "block/title") choice = Some (Wire.String "High")
      | _ -> false)
 
+let test_recycle_roots_same_timestamp () =
+  let conn = seeded_conn () in
+  let uuids = List.init 3 (fun _ -> next_uuid ()) in
+  tx conn
+    ("[" ^ String.concat " " (List.map (fun u ->
+         Printf.sprintf "{:block/uuid %s :block/title \"Deleted together\" :logseq.property/deleted-at 2000}" (quid u)) uuids) ^ "]");
+  let db = db_of conn in
+  let r = call_resource db (wkey [ kw "recycle-roots" ]) in
+  check "blocks deleted together keep their order"
+    (List.map (slot_get (kw "block/uuid")) (match r.value with Wire.Array xs -> xs | _ -> [])
+     = List.map (fun u -> Some (wu u)) uuids)
+
 (* recycle-roots-resource-returns-newest-first-canonical-blocks-test *)
 let test_recycle_roots_resource_returns_newest_first_canonical_blocks () =
   let conn = seeded_conn () in
@@ -3324,6 +3336,59 @@ let test_all_pages_pinned_window () =
   let first, _, _ = window 0 in
   check "release restores the normal order on the same snapshot" (List.hd first = edited)
 
+let test_class_view_updated_at_scope () =
+  let conn, u = render_resource_fixture () in
+  let watch () =
+    let key = wkey [ kw "view-data"; wu (u "view-a")
+                   ; Wire.Map [ kw "feature-type", kw "class-objects"
+                              ; kw "initial-row-count", Wire.Int 1 ] ] in
+    (call_resource (db_of conn) key).watch_keys in
+  let hit keys name stamp =
+    let id = entity_id (db_of conn) (u name) in
+    Datascript.transact_conn_string conn
+      (Printf.sprintf "[[:db/add %d :block/updated-at %d]]" id stamp)
+    |> Render_affected_keys.affected_keys
+    |> List.exists (wkey_has keys) in
+  let keys = watch () in
+  check "an unrelated page update leaves the class view alone" (not (hit keys "page" 10));
+  check "a member timestamp changes the default sort" (hit keys "view-row" 20);
+  let owner = entity_id (db_of conn) (u "view-owner") in
+  let page = entity_id (db_of conn) (u "page") in
+  tx conn (Printf.sprintf
+    "[{:db/id -1 :block/uuid %s :block/title \"Child\" :block/tags :logseq.class/Tag :logseq.property.class/extends %d}
+      [:db/add %d :block/tags -1]]" (quid (next_uuid ())) owner page);
+  check "a subclass member timestamp changes the sort" (hit (watch ()) "page" 30);
+  let property_id = entity_id (db_of conn) (u "property-page") in
+  tx conn (Printf.sprintf "[[:db/add %d :logseq.property.class/properties %d]]" owner property_id);
+  let scope feature view =
+    let key = wkey [ kw "view-data"; wu view; Wire.Map [kw "feature-type", kw feature] ] in
+    (call_resource (db_of conn) key).watch_keys in
+  let properties = scope "property-objects" (add_view ~owner:(u "property-page") conn "property-objects") in
+  check "an unrelated timestamp leaves the property view alone" (not (hit properties "property-visible-child" 40));
+  check "a direct property value changes the timestamp sort" (hit properties "property-filtered-child" 50);
+  check "the declaring class changes the property sort" (hit properties "view-row" 60);
+  check "an inherited property changes the sort" (hit properties "page" 70);
+  let pages = scope "all-pages" (add_view conn "all-pages") in
+  check "a block timestamp leaves the page view alone" (not (hit pages "property-visible-child" 80));
+  check "a page timestamp changes the page sort" (hit pages "page" 90);
+  let refs = scope "linked-references" (add_view ~owner:(u "page") conn "linked-references") in
+  check "a non-reference timestamp leaves linked references alone" (not (hit refs "property-visible-child" 100));
+  let reference = entity_id (db_of conn) (u "reference-block") in
+  tx conn (Printf.sprintf "[[:db/add %d :block/refs %d]]" reference page);
+  check "a referring row timestamp changes the sort" (hit refs "reference-block" 110);
+  let alias = entity_id (db_of conn) (u "class-page") in
+  tx conn (Printf.sprintf
+    "[[:db/add %d :block/alias %d] [:db/retract %d :block/refs %d] [:db/add %d :block/refs %d]]"
+    page alias reference page reference alias);
+  let aliases = scope "linked-references" (add_view ~owner:(u "page") conn "linked-references") in
+  check "a row referencing an alias changes the sort" (hit aliases "reference-block" 120);
+  let view = entity_id (db_of conn) (u "view-a") in
+  tx conn (Printf.sprintf
+    "[[:db/add %d :logseq.property.view/group-by-property :block/tags]
+      [:db/add %d :logseq.property.view/sort-groups-by-property :block/updated-at]]" view view);
+  check "timestamp-sorted group labels keep the global watch"
+    (hit (watch ()) "property-visible-child" 130)
+
 (* class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
 let test_class_objects_view_data_returns_first_window_ids () =
   let conn, u = render_resource_fixture () in
@@ -5038,6 +5103,7 @@ let cases : unit Alcotest.test_case list =
       test_query_macro_isolates_unserializable_result
   ; Alcotest.test_case "property-choices-resource-tracks-choice-entity-updates-test" `Quick
       test_property_choices_resource_tracks_choice_entity_updates
+  ; Alcotest.test_case "recycle-roots-same-timestamp" `Quick test_recycle_roots_same_timestamp
   ; Alcotest.test_case "recycle-roots-resource-returns-newest-first-canonical-blocks-test" `Quick
       test_recycle_roots_resource_returns_newest_first_canonical_blocks
   ; Alcotest.test_case "render-snapshots-validates-bounded-unique-requests-test" `Quick
@@ -5178,6 +5244,7 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "all-pages-table-has-cells-at-every-scroll-position-test" `Quick
       test_all_pages_table_has_cells_at_every_scroll_position
   ; Alcotest.test_case "all-pages-pinned-window" `Quick test_all_pages_pinned_window
+  ; Alcotest.test_case "class-view-updated-at-scope" `Quick test_class_view_updated_at_scope
   ; Alcotest.test_case "class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
       test_class_objects_view_data_returns_first_window_ids
   ; Alcotest.test_case "property-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick

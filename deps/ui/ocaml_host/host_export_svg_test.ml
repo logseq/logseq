@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Plugin_ui
 
 let failures = ref []
@@ -17,7 +19,7 @@ let contains needle haystack =
 let text_style ?(size = 16.) content color =
   Text { content; style = { size = Some size; weight = Some 300; line_height = Some 20.; color = Some color; mono = false; align = None } }
 
-let () =
+let test_canvas prefix =
   let canvas layout =
     Canvas
       { children =
@@ -29,14 +31,14 @@ let () =
                { key = "node"; x = 10.; y = 20.; measure = false;
                  child =
                    Button
-                     { label = "node"; on_press = 1; variant = Ghost; icon = None;
+                     { label = "node"; on_press = 1; on_navigate = None; navigation_target = false; variant = Ghost; icon = None;
                        children =
                          [| Column
                               { layout; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false;
                                 width = None; max_width = None; height = None; width_viewport = None; height_viewport = None; shrink = None;
-                                children = [| text_style "A&B<node>" "#112233" |] } |] } }
+                                children = [| text_style (prefix ^ "A&B<node>") "#112233" |] } |] } }
            |];
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;
         pan_enabled = false; zoom_enabled = false; cursor = None; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
@@ -55,7 +57,7 @@ let () =
       check "viewport transform" (contains "translate(14 26)" svg);
       check "scaled stroke" (contains "stroke-width=\"3\"" svg);
       check "scaled text font serialized" (contains "font-size=\"32\"" svg && contains "font-weight=\"300\"" svg);
-      check "text escaped" (contains "A&amp;B&lt;node&gt;" svg);
+      check "text escaped" (contains (prefix ^ "A&amp;B&lt;node&gt;") svg);
       check "svg clipped to viewport" (contains "clip-path=\"url(#viewport)\"" svg);
       if !failures <> [] then begin
         prerr_endline svg;
@@ -63,3 +65,5 @@ let () =
         exit 1
       end;
       print_endline "host export svg ok"
+
+let () = List.iter test_canvas [""; (U.chinese ^ U.e_nfd ^ U.woman_technologist_medium); (U.hebrew ^ " " ^ U.devanagari ^ " " ^ U.yosh)]

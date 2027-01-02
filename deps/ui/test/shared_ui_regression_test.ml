@@ -831,6 +831,16 @@ let table_resize_transaction () =
       not (V.Smap.mem "name" release.V.sized) &&
       V.Smap.find "name" release.V.table_flex_widths = 240 &&
       V.finish_table_resize release ~owner:7 ~commit:true = release);
+  let persisted = Option.get (Views_wire.decode_view_ent (Wire.Map
+    [Wire.kw "block/uuid", Wire.Uuid release.view_uuid;
+     Wire.kw "logseq.property.table/sized-columns", Wire.Map [Wire.kw "title", Wire.Int 213]])) in
+  let acknowledged = V.apply_view_entity release persisted in
+  check "Acknowledging a saved width keeps the next column's fit current"
+    (V.table_fit_current ~started:release acknowledged);
+  check "A changed width, an active drag or another view invalidates an outstanding fit"
+    (not (V.table_fit_current ~started:initial acknowledged)
+     && not (V.table_fit_current ~started:initial move)
+     && not (V.table_fit_current ~started:initial { initial with view_uuid = "table-b" }));
   let low = V.move_table_resize start ~owner:7 ~x:(-1000.) in
   let high = V.move_table_resize start ~owner:7 ~x:1000. in
   check "Resize previews clamp to the table's supported width range"
@@ -1962,10 +1972,12 @@ let mounted_property_value_refresh ~profile =
   let source = ref (rows "Prior value") in
   let owner = "00000000-0000-4000-8000-000000000030" in
   let states = ref [] in
+  let fetches = ref 0 in
   let session = S.mount ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
     ~view:(fun context _ _ ->
       let subscribe key =
         Properties_state.area_state context ~key ~fetch:(fun publish ->
+          incr fetches;
           publish {Properties_state.empty_area_data with rows= !source};
           Js.Promise.resolve ())
       in
@@ -1986,14 +1998,42 @@ let mounted_property_value_refresh ~profile =
     ignore (Lui_app.dispose session.S.app)) (fun () ->
     Stub_dom.set_field window "setTimeout" (fun callback _ ->
       Queue.add callback timers; Queue.length timers);
+    let drain_timers () =
+      while not (Queue.is_empty timers) do Queue.take timers () done
+    in
     check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]; ["Prior value"]]);
-    source := rows "Committed value";
-    let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
-    Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
-    Properties_state.refresh_affected (changed value_uuid);
-    while not (Queue.is_empty timers) do Queue.take timers () done;
-    check "Mounted property areas refresh when a displayed value block changes"
-      (titles () = [["Committed value"]; ["Committed value"]; ["Committed value"]]))
+    let lookup target =
+      let initial = !fetches in
+      Properties_state.refresh_affected [Wire.Array [Wire.kw "page-lookup"; target]];
+      drain_timers ();
+      !fetches - initial in
+    check "Unrelated UUID lookups preserve mounted property areas"
+      (lookup (Wire.Uuid "00000000-0000-4000-8000-000000000034") = 0);
+    check "Owner UUID changes refresh each property area" (lookup (Wire.Uuid owner) = 3);
+    check "Displayed UUID changes refresh each property area" (lookup (Wire.Uuid value_uuid) = 3);
+    check "Page renames can change references by name" (lookup (Wire.String "page") = 3);
+    let child = "00000000-0000-4000-8000-000000000035" in
+    let inserted ?(extra=[]) parent =
+      let initial = !fetches in
+      Properties_state.refresh_affected
+        (Wire.Array [Wire.kw "page-lookup"; Wire.Uuid child] ::
+         Wire.Array [Wire.kw "entity"; Wire.Uuid child] ::
+         Wire.Array [Wire.kw "children"; Wire.Uuid parent] :: extra);
+      drain_timers ();
+      !fetches - initial in
+    check "A new child of the page itself does not affect its properties" (inserted owner = 0);
+    check "The first child of a displayed text value refreshes its outline" (inserted value_uuid = 3);
+    check "The same paste refreshes once per area with a page membership change"
+      (inserted ~extra:[Wire.Array [Wire.kw "page-membership"]] value_uuid = 3);
+    List.iter (fun title ->
+      source := rows title;
+      let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
+      Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
+      Properties_state.refresh_affected (changed value_uuid);
+      drain_timers ();
+      check "Mounted property areas refresh when a displayed value block changes"
+        (titles () = [[title]; [title]; [title]]))
+      ("Committed value" :: unicode_texts))
 
 let bottom_pills ~profile =
   let previous_flush = !Runtime.app_flush in
@@ -2452,6 +2492,10 @@ let run_views ~registry ~profile ~finish =
   check "Gallery fits landscape and portrait images without upscaling tiny assets"
     (fit 800 600 = (220,165) && fit 400 800 = (143,286) && fit 32 32 = (32,32));
   let file title ext = Views_wire.asset_file_label ~title ~uuid:"id" ~ext in
+  List.iter (fun title ->
+    eqs "Unicode video filename" (title ^ ".mp4") (file title "mp4");
+    eqs "Unicode video extension" (title ^ ".MP4") (file (title ^ ".MP4") "mp4");
+    eqs "Unicode document title" title (file title "pdf")) unicode_texts;
   check "File cells preserve the human title and avoid duplicate extensions"
     (file "Screen Recording" "mp4" = "Screen Recording.mp4"
      && file "clip.MP4" "mp4" = "clip.MP4"
@@ -2628,10 +2672,22 @@ let run_views ~registry ~profile ~finish =
     (try ignore (Views_wire.decode_ref_counts_resource
       (Wire.Map [Wire.kw "ref-pages-count", Wire.Array [Wire.Array [Wire.Int 1; Wire.String "Page"; Wire.Int (-1)]]]));
       false with Invalid_argument _ -> true);
+  let list_packages = !Package_host.list_hook in
+  Fun.protect ~finally:(fun () -> Package_host.list_hook := list_packages) (fun () ->
+    let scans = ref 0 in
+    Package_host.list_hook := (fun () -> incr scans; []);
+    let installed = mount (fun _ -> Lui_elements.scoped (fun ctx ->
+      let search_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
+      let cat_st = Signal.state ctx.ui_scheduler "plugins" in
+      Plugins_view.installed_panel ~key:"installed" ~search_st ~cat_st)) in
+    let input = List.find (fun n -> n.M.kind = "search-field") (nodes installed) in
+    List.iter (S.text_changed installed input.M.id) ["b"; "br"; "browser"; ""];
+    check "Installed search reuses the package scan for both counts and cards" (!scans = 1);
+    ignore (Lui_app.dispose installed.S.app));
   let description = "Anki Sync keeps your Logseq flashcards synchronized with Anki across all of your decks and notes." in
   let card = mount (fun _ -> Lui_elements.scoped (fun context ->
     let search = Signal.state context.Lui_ui.ui_scheduler "" in
-    (Plugins_view.market_card ~stats:Js.Json.null ~search_st:search
+    (Plugins_view.market_card ~stat:None ~search_st:search
       (Js.Json.object_ (Js.Dict.fromList
         ["id", Js.Json.string "anki"; "repo", Js.Json.string "owner/anki";
          "title", Js.Json.string "Anki Sync"; "description", Js.Json.string description]))))) in

@@ -2,7 +2,10 @@
    sets a deadline. *)
 let measure db = Slow_query.measure ~source:(Slow_query.Snapshot db)
 
+let q_string_calls = Atomic.make 0
+
 let q_string ~caller ?inputs db query =
+  Atomic.incr q_string_calls;
   measure db ~operation:"q" ~caller ~expression:query (fun () ->
       Datascript.q_string ?inputs db query)
 

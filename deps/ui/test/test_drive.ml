@@ -370,13 +370,13 @@ let test_block_tree () =
   has "text:\"Child block\""
 
 (* editing state swaps content for the logseq-editor surface *)
-let test_block_edit () =
+let test_block_edit buffer =
   Editor_state.set (fun st ->
       { st with
         Editor_state.editing =
           Some
-            (Editor_state.mk_editing ~uuid:"b1" ~buffer:"editing b1"
-               ~scope:"main" ~base:"editing b1" ())
+            (Editor_state.mk_editing ~uuid:"b1" ~buffer
+               ~scope:"main" ~base:buffer ())
       });
   flush ();
   (match find_block "b1" with
@@ -530,12 +530,11 @@ let test_workspace_tab_active_style () =
     flush ();
     check_active inactive_id)
 
-let test_workspace_page_title () =
+let test_workspace_page_title title =
   let module L = Layout_model in
   let layout = (Layout_state.get ()).layout in
   let saved = Runtime.signal_get layout and model = !drive_model in
   let uuid = "ab000000-0000-4000-8000-000000000005" in
-  let title = "Current workspace page" in
   let current = { (page []) with page_uuid = Some uuid; page_title = title } in
   Fun.protect ~finally:(fun () ->
     drive_model := model;
@@ -3280,6 +3279,12 @@ let test_journal_reference_remount () =
     let* () = Properties_state.prime_tree_areas ~current:(fun () -> true) [embed] in
     check "Embedded journal children are primed before they first appear"
       (!areas = [W.Uuid sdk_u1]);
+    let background = {(block "pending-area") with block_db_collapsable=true} in
+    Properties_state.prime_tree_in_background [background];
+    Properties_state.refresh_affected [Subs_state.watch_key_uuid "entity" "other-note"];
+    let* () = (edit_flow_host ()).wait_ms 110 in
+    check "Unrelated edits preserve scheduled property prefetches"
+      (!areas = [W.Uuid "pending-area"]);
     let linked = W.Uuid sdk_u1 in
     let* unsaved = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~owner:linked ~kind in
     check "A journal prepares backlinks without starting default view creation"
@@ -3361,6 +3366,12 @@ let test_missing_name_refs () =
     let cached = resolve "missing" in
     check "a cached name supplies its UUID immediately on remount"
       (Signal.get_state cached = sdk_page_u && !pulls = 2);
+    Render_inline.invalidate_pull_uuids [sdk_page_u];
+    let state = resolve "Missing" in
+    let* () = Js.Promise.resolve () in
+    ignore (Lui_app.flush session.S.app);
+    check "invalidating a resolved name drops its cached UUID"
+      (!pulls = 3 && Signal.get (Signal.value state) = sdk_page_u);
     result := W.Nil;
     ignore (resolve "Late");
     Render_inline.invalidate_pull_uuids [];
@@ -3370,7 +3381,7 @@ let test_missing_name_refs () =
     let* () = Js.Promise.resolve () in
     ignore (Lui_app.flush session.S.app);
     check "a late miss cannot hide a new name after a graph change"
-      (!pulls = 4 && Signal.get (Signal.value state) = sdk_page_u);
+      (!pulls = 5 && Signal.get (Signal.value state) = sdk_page_u);
     Js.Promise.resolve ()
   in
   let cleanup () =
@@ -4033,14 +4044,14 @@ let run ~finish =
   test_left_menu_dispatch ();
   test_leading_toolbar_ownership ();
   test_block_tree ();
-  test_block_edit ();
+  List.iter test_block_edit ("editing b1" :: unicode_texts);
   let popup = Web_dom.create_element "div" in
   Web_dom.el_set_class popup "lui-popup-portal ls-editor-link-form";
   let target = Web_dom.create_element "input" in
   Web_dom.el_append_child popup target;
   Shared_ui_regression_test.popup_press
     (Ui_dom_web.ev_of (Js.Json.object_ (Js.Dict.fromList [ "target", target ])));
-  test_workspace_page_title ();
+  List.iter test_workspace_page_title ("Current workspace page" :: unicode_texts);
   test_link_new_window_gesture ();
   test_link_context_menu ();
   test_workspace_tab_active_style ();

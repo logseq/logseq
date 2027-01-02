@@ -36,19 +36,20 @@ jobs:
           ./elan-init -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Check standalone Lean models for both projects
-        if: matrix.target == 'db-sync'
-        run: bash deps/db-sync/formal/check.sh Lean
-
-      - name: Prepare Veil
+      - name: Prepare Veil alongside standalone Lean checks
         id: veil
         run: |
+          if [[ "${{ matrix.target }}" == db-sync ]]; then
+            bash deps/db-sync/formal/check.sh Lean &
+            lean_pid=$!
+          fi
           git clone --branch v4.35.0 --depth 1 https://github.com/verse-lab/veil.git "$RUNNER_TEMP/veil"
           revision=$(git -C "$RUNNER_TEMP/veil" rev-parse HEAD)
           test "$revision" = 00a1f980bd46bf3f039d355db141183d05797e9f
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang lld libc++-dev libc++abi-dev
+          if [[ -n "${lean_pid:-}" ]]; then wait "$lean_pid"; fi
 
       - name: Cache Veil dependencies and build
         uses: actions/cache@v4
@@ -57,4 +58,4 @@ jobs:
           key: veil-${{ runner.os }}-${{ runner.arch }}-${{ steps.veil.outputs.revision }}
 
       - name: Run Veil ${{ matrix.target }} checks
-        run: bash deps/db-sync/formal/check.sh Veil "$RUNNER_TEMP/veil" ${{ matrix.target }}
+        run: bash deps/db-sync/formal/check.sh Veil "$RUNNER_TEMP/veil" "ci-${{ matrix.target }}"

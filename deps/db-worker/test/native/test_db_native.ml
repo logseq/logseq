@@ -250,6 +250,69 @@ let create_order_list_delta_conn ?(other_list_size = 0) () =
                 let eid = 100 + i in
                 child eid 99 (Printf.sprintf "a%02d" i) (Some "number") eid))))
 
+let test_order_list_batch () =
+  let conn = create_order_list_delta_conn ~other_list_size:64 () in
+  let db = db_of conn in
+  let uuids = List.init 64 (fun i ->
+    Wire.Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" (100 + i))) in
+  let snapshot db ids =
+    Ldb.entity_lookups := 0;
+    let blocks = Wire.get_exn "blocks" (Render_snapshot.canonical_blocks db ids) in
+    blocks, !Ldb.entity_lookups
+  in
+  let verify db =
+    let blocks, lookups = snapshot db (List.rev uuids) in
+    let pairs = match blocks with Wire.Map pairs -> pairs | _ -> assert false in
+    List.iteri (fun i u ->
+      check "reverse-requested siblings keep their displayed position"
+        (Wire.get_exn "block.temp/order-list-index" (List.assoc u pairs) = Wire.Int (i + 1)))
+      uuids;
+    check "batch avoids a left chain per row" (lookups < 64 * 16)
+  in
+  verify db;
+  let crowded = List.init 70 (fun i ->
+    Add (Entity_id (200 + i), "block/order", String "a62V")) in
+  verify (Datascript.db_with crowded db)
+
+let test_stale_order_positions () =
+  let db = db_of (create_stale_sibling_conn ()) in
+  let uuid e = Printf.sprintf "00000000-0000-4000-8000-%012d" e in
+  let ids = [10; 11; 12; 13] in
+  let db = Datascript.db_with (List.concat_map (fun id ->
+    [ Add (Entity_id id, "block/uuid", Uuid (uuid id));
+      Add (Entity_id id, "logseq.property/order-list-type", String "number") ]) ids) db in
+  let verify db =
+    let requested = List.map (fun id -> Wire.Uuid (uuid id)) (List.rev ids) in
+    let blocks = Wire.get_exn "blocks" (Render_snapshot.canonical_blocks db requested) in
+    let pairs = match blocks with Wire.Map pairs -> pairs | _ -> assert false in
+    let parent = Option.get (Ldb.ent_of_id db 1) in
+    let markers = Render_delta.sibling_index_markers (Ldb.get_children parent) in
+    List.iteri (fun i id ->
+      let block = List.assoc (Wire.Uuid (uuid id)) pairs in
+      check "snapshots use live sibling positions"
+        (Wire.get_exn "block.temp/order-list-index" block = Wire.Int (i + 1));
+      check "delta markers use live sibling positions"
+        (Hashtbl.find markers id = Render_delta.Present (Wire.Int (i + 1)))) ids
+  in
+  verify db;
+  verify (Datascript.db_with (List.init 70 (fun i ->
+    Add (Entity_id (200 + i), "block/order", String "a4V"))) db)
+
+let test_linked_reference_descendants () =
+  let db = Datascript.conn_from_datoms ~schema:(Db_test_util.schema ())
+    (datom ~e:11 ~a:"block/refs" ~v:(Ref 99) () ::
+     datom ~e:13 ~a:"block/refs" ~v:(Ref 98) () ::
+     List.map (fun (e, parent) -> datom ~e ~a:"block/parent" ~v:(Ref parent) ())
+       [10, 11; 11, 12; 12, 10; 13, 12]) |> db_of in
+  check "overlapping and cyclic subtrees only contribute each descendant once"
+    (Db_view.descendant_ids db [10; 11] = [10; 11; 12; 13]);
+  List.iter (fun roots ->
+    check "an excluded ancestor applies to every entry into a cycle"
+      (Db_view.matched_ref_block_ids_under_top db roots [] [99] [] = []);
+    check "a descendant can satisfy includes from every entry into a cycle"
+      (Db_view.matched_ref_block_ids_under_top db roots [98] [] [] = [10; 11; 12; 13]))
+    [[10; 11; 12]; [12; 11; 10]]
+
 (* sibling_index_markers must agree with the per-child
    order_list_index/emitted value on every child *)
 let test_order_list_index_markers_match_per_child () =
@@ -4467,6 +4530,9 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "ordinary-sibling-skips-closed-value-property-children" `Quick test_ordinary_sibling_skips_closed_value_property_children;
     Alcotest.test_case "ordinary-sibling-ignores-stale-order-datoms" `Quick test_ordinary_sibling_ignores_stale_order_datoms;
     Alcotest.test_case "ordinary-sibling-preserves-parent-and-tie-order" `Quick test_ordinary_sibling_preserves_parent_and_tie_order;
+    Alcotest.test_case "linked-reference-descendants" `Quick test_linked_reference_descendants;
+    Alcotest.test_case "stale-order-positions" `Quick test_stale_order_positions;
+    Alcotest.test_case "order-list-batch" `Quick test_order_list_batch;
     Alcotest.test_case "order-list-index-markers-match-per-child" `Quick test_order_list_index_markers_match_per_child;
     Alcotest.test_case "order-list-shifted-uuids-reports-displaced-sibling" `Quick test_order_list_shifted_uuids_reports_displaced_sibling;
     Alcotest.test_case "order-list-shifted-uuids-covers-descendants" `Quick test_order_list_shifted_uuids_covers_descendants;
@@ -4583,11 +4649,245 @@ let test_migrate_repairs_journals ~minor () =
      = Some (Int64 1704100000000L));
   check "migration is idempotent" (Db_migrate.migrate conn = None)
 
+let test_perf_tx_ops_direct_parity () =
+  let conn = Db_test_util.create_conn () in
+  let db = db_of conn in
+  let sample_uuid = "6c353967-f79b-4785-b804-a39b81d72461" in
+  let items =
+    [ Wire.Array [ Wire.Keyword "db/add"; Wire.Int 42; Wire.Keyword "block/title"; Wire.String "hello \"world\"\nline2" ]
+    ; Wire.Array [ Wire.Keyword "db/add"; Wire.Int (-1); Wire.Keyword "block/uuid"; Wire.Uuid sample_uuid ]
+    ; Wire.Array [ Wire.Keyword "db/add"; Wire.String "tmp-a"; Wire.Keyword "block/created-at"; Wire.Date_ms 1704100000000L ]
+    ; Wire.Array [ Wire.Keyword "db/add"; Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid sample_uuid ]; Wire.Keyword "block/order"; Wire.String "a0" ]
+    ; Wire.Array [ Wire.Keyword "db/add"; Wire.Keyword "logseq.class/Page"; Wire.Keyword "block/title"; Wire.String "Page" ]
+    ; Wire.Array [ Wire.Keyword "db/add"; Wire.Int 42; Wire.Keyword "block/parent"; Wire.Array [ Wire.Keyword "db/id"; Wire.Int (-1) ] ]
+    ; Wire.Array [ Wire.Keyword "db/add"; Wire.Int 42; Wire.Keyword "block/meta"; Wire.Array [ Wire.Int 1; Wire.Bool true; Wire.Float 1.5 ] ]
+    ; Wire.Array [ Wire.Keyword "db/retract"; Wire.Int 42; Wire.Keyword "block/title"; Wire.String "old" ]
+    ; Wire.Array [ Wire.Keyword "db/retract"; Wire.Int 42; Wire.Keyword "block/title" ]
+    ; Wire.Array [ Wire.Keyword "db/retractAttribute"; Wire.Int 42; Wire.Keyword "block/title" ]
+    ; Wire.Array [ Wire.Keyword "db/retractEntity"; Wire.Int 42 ]
+    ; Wire.Array [ Wire.Keyword "db.fn/retractEntity"; Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid sample_uuid ] ]
+    ; Wire.Array [ Wire.Keyword "db/cas"; Wire.Int 42; Wire.Keyword "block/title"; Wire.Nil; Wire.String "fresh" ]
+    ; Wire.Array [ Wire.Keyword "db/cas"; Wire.Int 42; Wire.Keyword "block/title"; Wire.String "fresh"; Wire.String "next" ] ]
+  in
+  let before_fallbacks = Atomic.get Db_transact.edn_fallback_calls in
+  List.iteri
+    (fun i item ->
+       let direct = Db_transact.tx_ops_of_tx_data db [ item ] in
+       let via_edn = Datascript.parse_tx_data_string (Db_transact.tx_edn [ item ]) in
+       check (Printf.sprintf "direct tx_op parity #%d" i) (direct = via_edn))
+    items;
+  check "zero EDN fallback on standard vector tx ops"
+    (Atomic.get Db_transact.edn_fallback_calls = before_fallbacks);
+  let checksum = ref (Db_sync_checksum.recompute_checksum (db_of conn)) in
+  let page_uuid = "11111111-1111-4111-8111-111111111111" in
+  let before_batch_fallbacks = Atomic.get Db_transact.edn_fallback_calls in
+  let now = Wire.Int64 1704100000000L in
+  let orders =
+    let rec gen n prev acc =
+      if n <= 0 then List.rev acc
+      else
+        let next = Db_order.generate_key_between prev None in
+        gen (n - 1) (Some next) (next :: acc)
+    in
+    gen 40 None []
+  in
+  let batch_items =
+    Wire.Map
+      [ Wire.Keyword "db/id", Wire.Int (-1)
+      ; Wire.Keyword "block/uuid", Wire.Uuid page_uuid
+      ; Wire.Keyword "block/title", Wire.String "Perf Batch Page"
+      ; Wire.Keyword "block/name", Wire.String "perf batch page"
+      ; Wire.Keyword "block/created-at", now
+      ; Wire.Keyword "block/updated-at", now
+      ; Wire.Keyword "block/tags", Wire.Set [ Wire.Keyword "logseq.class/Page" ] ]
+    :: List.mapi
+         (fun i ord ->
+           let u = Printf.sprintf "22222222-2222-4222-8222-%012d" (i + 1) in
+           Wire.Map
+             [ Wire.Keyword "db/id", Wire.Int (-(i + 2))
+             ; Wire.Keyword "block/uuid", Wire.Uuid u
+             ; Wire.Keyword "block/title", Wire.String (Printf.sprintf "Block %03d" i)
+             ; Wire.Keyword "block/page", Wire.Int (-1)
+             ; Wire.Keyword "block/parent", Wire.Int (-1)
+             ; Wire.Keyword "block/created-at", now
+             ; Wire.Keyword "block/updated-at", now
+             ; Wire.Keyword "block/order", Wire.String ord ])
+         orders
+  in
+  let report =
+    Option.get
+      (Db_transact.batch_transact_with_temp_conn conn [] (fun temp_conn ->
+           ignore (Db_transact.transact temp_conn batch_items [])))
+  in
+  checksum :=
+    Db_sync_checksum.update_checksum !checksum
+      ~db_before:report.db_before ~db_after:report.db_after
+      ~tx_data:report.tx_data;
+  check "batch_transact_with_temp_conn uses zero EDN fallback"
+    (Atomic.get Db_transact.edn_fallback_calls = before_batch_fallbacks);
+  check "incremental sync checksum matches full recompute after batch tx"
+    (!checksum = Db_sync_checksum.recompute_checksum report.db_after)
+
+let test_perf_zero_q_string_hot_paths () =
+  let conn = Db_test_util.create_conn () in
+  let mk_uuid prefix i = Printf.sprintf "%s-4000-8000-%012d" prefix i in
+  let class_entity title u =
+    Entity
+      { db_id = None
+      ; attrs =
+          [ "block/tags", One_value (Ref_to (Ident "logseq.class/Tag"))
+          ; "block/title", One_value (String title)
+          ; "block/name", One_value (String (Ldb.page_name_sanity_lc title))
+          ; "block/uuid", One_value (Uuid u) ] }
+  in
+  ignore
+    (Datascript.transact_conn conn
+       [ class_entity "PerfClassRoot" (mk_uuid "aaaa0000-0001" 1)
+       ; class_entity "PerfClassMid" (mk_uuid "aaaa0000-0001" 2)
+       ; class_entity "PerfClassLeaf" (mk_uuid "aaaa0000-0001" 3) ]);
+  let db = db_of conn in
+  let root_c = Option.get (Ldb.get_page db (String "perfclassroot")) in
+  let mid_c = Option.get (Ldb.get_page db (String "perfclassmid")) in
+  let leaf_c = Option.get (Ldb.get_page db (String "perfclassleaf")) in
+  let p1_u = mk_uuid "bbbb0000-0001" 1
+  and p2_u = mk_uuid "bbbb0000-0001" 2
+  and p3_u = mk_uuid "bbbb0000-0001" 3 in
+  ignore
+    (Datascript.transact_conn conn
+       ([ Add (Entity_id mid_c.id, "logseq.property.class/extends", Ref root_c.id)
+        ; Add (Entity_id leaf_c.id, "logseq.property.class/extends", Ref mid_c.id)
+        ; Entity
+            { db_id = Some (Temp_id "p1")
+            ; attrs =
+                [ "block/uuid", One_value (Uuid p1_u)
+                ; "block/title", One_value (String "AliasPage1")
+                ; "block/name", One_value (String "aliaspage1")
+                ; "block/tags", One_value (Ref_to (Ident "logseq.class/Page")) ] }
+        ; Entity
+            { db_id = Some (Temp_id "p2")
+            ; attrs =
+                [ "block/uuid", One_value (Uuid p2_u)
+                ; "block/title", One_value (String "AliasPage2")
+                ; "block/name", One_value (String "aliaspage2")
+                ; "block/tags", One_value (Ref_to (Ident "logseq.class/Page"))
+                ; "block/alias", One_value (Ref_to (Temp_id "p1")) ] }
+        ; Entity
+            { db_id = Some (Temp_id "p3")
+            ; attrs =
+                [ "block/uuid", One_value (Uuid p3_u)
+                ; "block/title", One_value (String "AliasPage3")
+                ; "block/name", One_value (String "aliaspage3")
+                ; "block/tags", One_value (Ref_to (Ident "logseq.class/Page")) ] }
+        ; Add (Temp_id "p1", "block/alias", Ref_to (Temp_id "p3")) ]
+        @ List.init 25 (fun i ->
+              Entity
+                { db_id = None
+                ; attrs =
+                    [ "block/uuid", One_value (Uuid (mk_uuid "cccc0000-0001" (i + 1)))
+                    ; "block/title", One_value (String (Printf.sprintf "Recycled %02d" i))
+                    ; "logseq.property/deleted-at", One_value (Int64 (Int64.of_int (1000 + i))) ] })));
+  let db = db_of conn in
+  let p1 = Option.get (ent_uuid db p1_u) in
+  let p2 = Option.get (ent_uuid db p2_u) in
+  let p3 = Option.get (ent_uuid db p3_u) in
+  let q_before = Atomic.get Ds_timed.q_string_calls in
+  let aliases = List.sort compare (Db_reference.get_block_alias db p1.id) in
+  check "get_block_alias bidirectional parity"
+    (aliases = List.sort compare [ p2.id; p3.id ]);
+  let children = List.sort compare (Db_class.get_structured_children db root_c.id) in
+  check "get_structured_children transitive parity"
+    (children = List.sort compare [ mid_c.id; leaf_c.id ]);
+  let rep =
+    Datascript.transact_conn conn
+      [ Add (Entity_id p1.id, "block/title", String "AliasPage1 Updated")
+      ; Add (Entity_id p1.id, "block/tags", Ref leaf_c.id) ]
+  in
+  let keys = Render_affected_keys.affected_keys rep in
+  check "render_affected_keys produces non-empty keys" (keys <> []);
+  let _, recycle_wire =
+    Render_resource.render_recycle_roots (db_of conn) Wire.Nil ()
+  in
+  (match recycle_wire with
+   | Wire.Array xs -> check "render_recycle_roots returns 25 items" (List.length xs = 25)
+   | _ -> check "render_recycle_roots returns array" false);
+  check "zero Ds_timed.q_string calls across alias/class/affected-keys/recycle hot paths"
+    (Atomic.get Ds_timed.q_string_calls = q_before)
+
+let test_perf_sort_and_direct_children_parity () =
+  let conn = Db_test_util.create_conn () in
+  let page_u = "dddd0000-0001-4000-8000-000000000001" in
+  let page_rep =
+    Datascript.transact_conn conn
+      [ Entity
+          { db_id = Some (Temp_id "pg")
+          ; attrs =
+              [ "block/uuid", One_value (Uuid page_u)
+              ; "block/title", One_value (String "Sort Perf Page")
+              ; "block/name", One_value (String "sort perf page")
+              ; "block/tags", One_value (Ref_to (Ident "logseq.class/Page")) ] } ]
+  in
+  let page_id =
+    (Option.get (ent_uuid page_rep.db_after page_u)).id
+  in
+  let n_regular = 150 in
+  let regular_ops =
+    List.init n_regular (fun i ->
+        let rank = (i * 37) mod n_regular in
+        let u = Printf.sprintf "eeee0000-0001-4000-8000-%012d" (rank + 1) in
+        Entity
+          { db_id = None
+          ; attrs =
+              [ "block/uuid", One_value (Uuid u)
+              ; "block/title", One_value (String (Printf.sprintf "Item %03d" rank))
+              ; "block/page", One_value (Ref page_id)
+              ; "block/parent", One_value (Ref page_id)
+              ; "block/order", One_value (String (Printf.sprintf "k%03d" rank)) ] })
+  in
+  let prop_ops =
+    List.init 30 (fun i ->
+        let u = Printf.sprintf "ffff0000-0001-4000-8000-%012d" (i + 1) in
+        Entity
+          { db_id = None
+          ; attrs =
+              [ "block/uuid", One_value (Uuid u)
+              ; "block/title", One_value (String (Printf.sprintf "Prop %02d" i))
+              ; "block/page", One_value (Ref page_id)
+              ; "block/parent", One_value (Ref page_id)
+              ; "block/order", One_value (String (Printf.sprintf "p%02d" i))
+              ; "logseq.property/created-from-property", One_value (Ref page_id) ] })
+  in
+  ignore (Datascript.transact_conn conn (regular_ops @ prop_ops));
+  let db = db_of conn in
+  let children = Endpoint_block.direct_child_blocks db page_id () in
+  check "direct_child_blocks excludes property blocks"
+    (List.length children = n_regular);
+  let orders =
+    List.filter_map (fun e -> Ldb.string_value e "block/order") children
+  in
+  let expected_orders = List.init n_regular (fun i -> Printf.sprintf "k%03d" i) in
+  check "direct_child_blocks preserves exact sort_by_order"
+    (orders = expected_orders);
+  let rev_children =
+    Endpoint_block.direct_child_blocks db page_id ~reverse:true ()
+  in
+  check "direct_child_blocks reverse matches List.rev"
+    (List.map (fun (e : entity) -> e.id) rev_children
+     = List.rev (List.map (fun (e : entity) -> e.id) children))
+
+let perf_regression_cases =
+  [ Alcotest.test_case "tx-ops-direct-parity-and-sync-checksum" `Quick
+      test_perf_tx_ops_direct_parity
+  ; Alcotest.test_case "zero-q-string-hot-paths" `Quick
+      test_perf_zero_q_string_hot_paths
+  ; Alcotest.test_case "sort-and-direct-children-parity" `Quick
+      test_perf_sort_and_direct_children_parity ]
+
 let () =
   if Graph_corpus.write_graph_cli Sys.argv then ()
   else
     Alcotest.run "db-worker"
     [ "connection-lifetime", connection_lifetime_cases
+    ; "perf-regression", perf_regression_cases
     ; "db_test", db_test_cases
     ; "endpoint", endpoint_cases
     ; "common", Test_db_common_native.cases

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Views slice drive harness (Melange side): mounts the real
    Views_view.view against a scripted Worker_client and runs
    Shared_scenarios_views — the same scenarios a native drive harness
@@ -254,7 +256,13 @@ let snapshots_response req : W.t =
                    Option.map
                      (fun v ->
                        ( W.Array [ kw "resource"; rk ]
-                       , W.Map [ kw "value", v ] ))
+                       , W.Map ((kw "value", v) ::
+                           (match rk with
+                            | W.Array [W.Keyword "query"; _] ->
+                                [kw "watch", W.Map [kw "keys", W.Array [W.Array [kw "attr";kw "block/title"]]; kw "all?", W.Bool false]]
+                            | W.Array [W.Keyword "view-data"; W.Uuid "positive-query"; _] ->
+                                [kw "watch", W.Map [kw "keys", W.Array [W.Array [kw "attr";kw "block/order"]]; kw "all?", W.Bool false]]
+                            | _ -> [])) ))
                      (slot_value rk))
                  rks) ) ]
   | _ -> W.Map []
@@ -337,7 +345,7 @@ let registry () =
   Logseq_virt.register registry;
   registry
 
-let mount_view ~kind () =
+let mount_view ?(owner=W.String "$$$views") ~kind () =
   install_worker ();
   let vs =
     S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
@@ -359,7 +367,7 @@ let mount_view ~kind () =
             !mounted_static_rows
         in
         Logseq_el.el
-          ([ Views_view.view ~kind ~owner:(W.String "$$$views") ] @ extra_rows))
+          ([ Views_view.view ~kind ~owner ] @ extra_rows))
       ()
   in
   let flush0 = !Runtime.app_flush in
@@ -469,6 +477,32 @@ let grouped_view_data groups =
     ; kw "groups", W.Array groups
     ; kw "properties", W.List [ kw "block/title" ]
     ]
+
+let grouped_table_first_window (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let previous = !Runtime.worker and read = !Runtime.read_model in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "group-window" });
+  install_worker ();
+  let view_uuid = "group-window" in
+  let rows = List.init 48 (fun n -> "row-" ^ string_of_int n) in
+  let groups = List.mapi (fun i row -> grouped_entity_value ("group-" ^ string_of_int i), [row]) rows in
+  Hashtbl.replace view_data_overrides view_uuid (grouped_view_data groups);
+  let inst = Views_state.make_with_state ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KQuery {block_uuid=view_uuid}) ~owner:(W.Uuid view_uuid)
+      ~feature:"query-result" { (Views_state.empty_vstate ()) with
+        view_uuid; query_rows=rows; display_type="table" } in
+  let first = ref None in
+  Views_view.load_view_data inst ~after:(fun () ->
+    first := Some (Views_state.get inst).blocks);
+  h.after 100 (fun () ->
+    let loaded n blocks = Hashtbl.mem blocks ("row-" ^ n) && Hashtbl.mem blocks ("group-" ^ n) in
+    check "Grouped tables publish the first rows with their group labels before the tail"
+      (Option.exists (fun blocks -> loaded "0" blocks && not (Hashtbl.mem blocks "row-47")) !first);
+    check "Grouped tables finish hydrating the last row and label"
+      (loaded "47" (Views_state.get inst).blocks);
+    Hashtbl.remove view_data_overrides view_uuid;
+    Runtime.read_model := read;
+    Runtime.worker := previous;
+    finish ())
 
 let grouped_entity_headers (h : (_, _) Shared_scenarios_views.host) ~finish =
   let uuid n = Printf.sprintf "cc000000-0000-4000-8000-%012d" n in
@@ -886,8 +920,23 @@ let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
       && Views_head.count_of state=2
       && Views_wire.row_count state.Views_state.data=2) in
   let first = mount () in
+  let transformed = Views_state.make ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KQuery {block_uuid=uuid}) ~owner:(W.Uuid uuid) ~feature:"query-result" in
+  let ready = ref false in
+  Views_query.run ~built_in:true
+    ~source:"{:query [:find ?b :where [?b :block/title ?t]] :result-transform (fn [rows] (filter :block/created-at rows))}"
+    transformed (fun _ -> ready := true);
   h.after 40 (fun () ->
+    check "Query transforms can depend on attributes outside the query"
+      (!ready && Views_state.data_watch_hit transformed [W.Array [kw "attr"; kw "block/created-at"]]);
     check_rows first "Full-text Table queries retain parent and child rows";
+    let hit kind value = Views_state.resource_watch_hit (inst ()) [W.Array [kw kind; value]] in
+    check "Query membership and row dependencies both trigger a refresh"
+      (hit "attr" (kw "block/title") && hit "attr" (kw "block/order"));
+    check "Query settings and source edits trigger a refresh"
+      (hit "entity" (W.Uuid uuid) && hit "entity" (W.Uuid (uuid ^ "-v")));
+    check "Unrelated attributes leave a query with precise watches alone"
+      (not (hit "attr" (kw "block/created-at")));
     check "Positive query tables retain the Property type column"
       (List.exists (fun c -> c.Views_state.c_id="logseq.property/type")
         (Views_state.get (inst ())).Views_state.columns);
@@ -938,12 +987,78 @@ let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
               Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
               Runtime.app_flush:=previous_flush; finish ()))))))
 
+let gallery_asset_cover_batching (h : (_, _) Shared_scenarios_views.host) ~finish =
+  let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
+  and previous_flush = !Runtime.app_flush in
+  Runtime.read_model := (fun () -> { Model.initial with repo = Some "gallery-batch" });
+  install_worker ();
+  let batches = ref [] and worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn=(fun name args ->
+    (match name, args with
+    | "thread-api/get-blocks", [_; W.Array requests] -> batches := List.length requests :: !batches
+    | _ -> ());
+    worker.invoke_fn name args)};
+  let cover_ident = "user.property/cover" in
+  let asset_a = "gallery-asset-a" and asset_b = "gallery-asset-b" in
+  let rows = [ "gallery-row-a", "Card A", asset_a
+             ; "gallery-row-b", "Card B", asset_b
+             ; "gallery-row-c", "Card C", asset_a ] in
+  let mounted =
+    S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
+      ~initial:Model.initial ~reducer:Update.update
+      ~view:(fun ctx _ _ ->
+        let base =
+          Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+            ~kind:(Views_state.KQuery { block_uuid = "gallery-owner" })
+            ~feature:"query-result" ~owner:(W.Uuid "gallery-owner")
+        in
+        let inst = { base with Views_state.virtualize = false } in
+        Signal.set inst.Views_state.gallery_width 640;
+        let blocks = Hashtbl.create 8 in
+        List.iter
+          (fun (uuid, title, asset) ->
+            Hashtbl.replace blocks uuid
+              (W.Map
+                 [ kw "block/uuid", W.Uuid uuid
+                 ; kw "block/title", W.String title
+                 ; kw cover_ident, W.Map [ kw "block/uuid", W.Uuid asset ] ]))
+          rows;
+        let state =
+          { (Views_state.empty_vstate ()) with
+            Views_state.display_type = "gallery"
+          ; loading = false
+          ; data =
+              Views_wire.VFlat
+                { rows = List.map (fun (uuid, _, _) -> uuid) rows
+                ; count = List.length rows
+                ; previews = Hashtbl.create 0
+                ; qprops = [] }
+          ; columns =
+              [ Views_table.title_column ()
+              ; Views_table.builtin_column cover_ident "Cover" "asset" () ]
+          ; blocks }
+        in
+        Views_table.result_el inst state)
+      ()
+  in
+  Runtime.app_flush := (fun () -> S.flush mounted);
+  ignore (Ui_services.timers_timeout (fun () -> h.after 30 (fun () ->
+    check "Gallery asset cover lookups mount in one deduplicated batch"
+      (!batches = [ 2 ]);
+    ignore (Lui_app.dispose mounted.S.app);
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_model;
+    Runtime.app_flush := previous_flush;
+    finish ())) 0)
+
 let reference_filter_removal (h : (_, _) Shared_scenarios_views.host) ~finish =
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
   and previous_flush = !Runtime.app_flush in
   let uuid = "reference-filter-view" in
   let rows = ["reference-a","Ref A";"reference-b","Ref B"] in
-  Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-removal"});
+  let owner = {(Test_check.page []) with Model.page_uuid=Some "reference-owner"} in
+  Runtime.read_model := (fun () -> {Model.initial with repo=Some "reference-removal";
+    route=Model.Page "reference-owner"; route_page=Some owner});
   Hashtbl.replace view_flags uuid ["windowed-refs"];
   Hashtbl.replace view_rows uuid rows;
   List.iter (fun (u,title) -> Hashtbl.replace titles u title) rows;
@@ -970,6 +1085,10 @@ let reference_filter_removal (h : (_, _) Shared_scenarios_views.host) ~finish =
   Views_view.refresh inst;
   h.after 30 (fun () ->
     check_rows "Unfiltered references render both referring rows" rows;
+    check "Linked references request their count without repeating the unlinked scan for the page"
+      (List.mem "[:block-ref-count reference-owner]" !resources_log
+       && not (List.exists (fun request -> Str_util.contains request "block-unlinked-ref-exists reference-owner")
+                 !resources_log));
     Hashtbl.replace view_rows uuid [List.hd rows];
     Views_view.refresh inst;
     h.after 30 (fun () ->
@@ -1029,7 +1148,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
         Runtime.model_source:=Some source;
         Page.today_queries page) () in
     Runtime.app_flush:=(fun () -> S.flush mounted); mounted in
-  h.hold "thread-api/get-view-data";
+  h.hold "thread-api/get-render-snapshots";
   let after_idle f =
     ignore (Ui_services.timers_timeout (fun () -> h.after 30 f)
       (int_of_float Editor_state.edit_input_idle_ms + 100)) in
@@ -1048,12 +1167,14 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
     after_idle (fun () ->
     S.flush mounted;
     check "Idle resumes exactly one configured query" (List.length !specs = 1);
-    check "Initial configured query results wait for their view data"
-      (header mounted=None && List.mem "thread-api/get-view-data" (h.pending ()));
+    check "Initial configured query results wait for their snapshot"
+      (header mounted=None && List.mem "thread-api/get-render-snapshots" (h.pending ()));
     ignore (Lui_app.send mounted.S.app (Action.Journals_loaded [page]));
     S.flush mounted;
     Editor_state.note_ui_input ();
-    h.release "thread-api/get-view-data";
+    while List.mem "thread-api/get-render-snapshots" (h.pending ()) do
+      h.release "thread-api/get-render-snapshots"
+    done;
     h.after 30 (fun () ->
     S.flush mounted;
     check "Input during a running journal query defers result publication" (header mounted=None);
@@ -1068,7 +1189,32 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
         && W.get spec "current-page-title"=Some (W.String page.page_title)
         && W.get spec "today-day"=Some (W.Int (Dates.today_journal_day ()))
         && W.get spec "inputs"=Some (W.Array [kw "today"])) !specs);
+    check "The collapsed count needs no view data"
+      (!contexts = [] && List.exists (fun n -> M.string_prop n "text"=Some "1 result") (M.all_nodes mounted.S.tree));
+    let requests = List.length !specs in
+    subscription.Subs_state.run [W.Array [kw "attr"; kw "block/created-at"]];
+    h.after 30 (fun () ->
+    check "Unrelated updates preserve the collapsed count" (List.length !specs = requests);
+    let after_turn f = ignore (Ui_services.timers_timeout f 0) in
+    let publish () =
+      ignore (Lui_app.send mounted.S.app (Action.Journals_spliced [page]));
+      S.flush mounted in
+    let check_notifications next =
+      publish ();
+      h.after 2 (fun () ->
+        subscription.Subs_state.run [W.Array [kw "attr"; kw "block/title"]];
+        after_turn (fun () ->
+          check "Journal publication and its sync notification issue one query"
+            (List.length !specs = requests + 1);
+          publish ();
+          after_turn (fun () ->
+            check "A standalone journal publication still refreshes its query"
+              (List.length !specs = requests + 2);
+            next ()))) in
+    check_notifications (fun () ->
     S.press mounted (Option.get (header mounted)).M.id;
+    h.after 30 (fun () ->
+    S.flush mounted;
     check "Expanding a configured query renders its real result block and count"
       (marker mounted && List.exists (fun n -> M.string_prop n "text"=Some "1 result") (M.all_nodes mounted.S.tree));
     check "Built-in journal query results request no containing-page grouping"
@@ -1161,11 +1307,15 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
                     (header mounted<>None && not (List.mem "Untitled query" texts)
                      && List.for_all (fun text -> List.mem text texts) expected);
                   S.press mounted (Option.get (header mounted)).M.id;
+                  h.after 30 (fun () ->
+                  S.flush mounted;
                   check "Hiccup titled journal queries retain foldable results" (marker mounted);
                   ignore (Lui_app.dispose mounted.S.app);
-                  title_cases rest) in
+                  title_cases rest)) in
           title_cases [Edn.parse {|[:h3 "Hiccup journal default"]|},["Hiccup journal default"];
-                       W.Array [],[]])))))))))
+                       W.Array [kw "h3"; W.String (U.rare_nfd ^ U.jamo ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.hebrew)],
+                       [(U.rare_nfd ^ U.jamo ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.hebrew)];
+                       W.Array [],[]]))))))))))))
 
 let configured_journal_reload (h : (_, _) Shared_scenarios_views.host) ~mounted ~finish =
   let previous_model = Lui_app.model mounted.S.app in
@@ -1197,6 +1347,7 @@ let configured_journal_reload (h : (_, _) Shared_scenarios_views.host) ~mounted 
     check "Journal route queries start collapsed" (header ()<>None && visible_rows ()=[]);
     S.press mounted (Option.get (header ())).M.id;
     let header_id = (Option.get (header ())).M.id in
+    later (fun () ->
     check "Expanding the Journals default table renders both rows" (List.length (visible_rows ())=2);
     Hashtbl.replace titles (List.hd rows) "39";
     publish (List.filteri (fun i _ -> i<3) days);
@@ -1234,7 +1385,7 @@ let configured_journal_reload (h : (_, _) Shared_scenarios_views.host) ~mounted 
                 Option.iter (fun page -> send (Action.Page_loaded page)) previous_model.route_page;
                 List.iter (Hashtbl.remove titles) rows;
                 Hashtbl.remove query_rows "";
-                finish ())))))))
+                finish ()))))))))
 
 let short_page_spacing ~finish =
   let previous_flush = !Runtime.app_flush in
@@ -1428,13 +1579,30 @@ let transient_missing_catalog_view (h : (_, _) Shared_scenarios_views.host) ~fin
   h.set_views [ (view, "Recovered", "logseq.property.view/type.table") ];
   h.set_rows ~view [ (Shared_scenarios_views.ru 9, "Recovered Row") ];
   missing_entity_once := [ view ];
-  let s = h.mount_table () in
+  let owner = W.String "recovered-pages" in
+  let s = mount_view ~kind:Views_state.KAllPages ~owner () in
   h.after 60 (fun () ->
     check "A transiently missing catalog view reloads instead of failing"
       (Shared_scenarios_views.row_titles s = [ "Recovered Row" ]);
     missing_entity_once := List.filter (fun uuid -> uuid <> view) !missing_entity_once;
-    ignore (Lui_app.dispose s.S.app);
-    finish ())
+    let inst = Hashtbl.fold (fun _ inst found ->
+      if inst.Views_state.owner = owner then Some inst else found)
+      Views_view.live None |> Option.get in
+    let rows = [W.Array [kw "page-membership"]] in
+    Views_state.set_catalog_watch inst [W.Array [kw "entity"; W.Uuid view]] false;
+    Views_state.set_resource_watch inst rows false;
+    let catalog_reads () = List.length (List.filter
+      ((=) "[:views recovered-pages :all-pages]") !resources_log) in
+    let previous = catalog_reads () in
+    h.set_rows ~view [ (Shared_scenarios_views.ru 10, "New Row") ];
+    Subs_state.run_sync_subs rows;
+    ignore (Ui_services.timers_timeout (fun () ->
+      S.flush s;
+      check "A data-only change reloads rows without fetching the catalog"
+        (Shared_scenarios_views.row_titles s = [ "New Row" ]
+         && previous > 0 && catalog_reads () = previous);
+      ignore (Lui_app.dispose s.S.app);
+      finish ()) 220))
 
 (* Regression: a mounted linked-references view whose first fetch is still
    in flight when the main route's initial context commits (the reload
@@ -1487,8 +1655,10 @@ let run ~session ~finish =
   plain_text_queries h ~finish:(fun () -> positive_query_views h ~finish:(fun () -> reference_filter_removal h ~finish:(fun () -> linked_refs_outlive_context_bump h ~finish:(fun () -> configured_journal_queries h
     ~before_worker_restore:(fun finish -> configured_journal_reload h ~mounted:session ~finish)
     ~finish:(fun () -> short_page_spacing ~finish:(fun () ->
+    gallery_asset_cover_batching h ~finish:(fun () ->
+    grouped_table_first_window h ~finish:(fun () ->
     grouped_entity_headers h ~finish:(fun () ->
       Shared_scenarios_views.run h ~finish:(fun () ->
         transient_missing_catalog_view h ~finish:(fun () ->
           class_objects_beyond_worker_limit h ~finish:(fun () ->
-            view_tab_order h ~finish))))))))))
+            view_tab_order h ~finish))))))))))))

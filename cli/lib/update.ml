@@ -96,11 +96,11 @@ let invalid_options (opts : opts) =
           then Some "--pos sibling is only valid for block targets"
           else if Option.is_some opts.pos && not has_target then
             Some "--pos is only valid when a target option is provided"
-          else if (not has_target) && not has_updates then
-            Some "target or update/remove options are required"
           else if
             Option.is_some opts.blocks_markdown || Option.is_some opts.blocks_file
           then Some "--blocks and --blocks-file are only for create mode"
+          else if (not has_target) && not has_updates then
+            Some "target or update/remove options are required"
           else None)
 
 let command_id _ = Command_id.Upsert_block

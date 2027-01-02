@@ -350,15 +350,14 @@ let data_watch_hit inst affected =
       watch_hit resource affected || watch_entities_hit inst affected
   | None -> true
 
+let catalog_watch_hit inst affected =
+  affected = [] ||
+  match !(inst.catalog_watch) with
+  | Some catalog -> watch_hit catalog affected
+  | None -> true
+
 let resource_watch_hit inst affected =
-  affected = []
-  ||
-  match (!(inst.catalog_watch), !(inst.resource_watch)) with
-  | Some catalog, Some resource ->
-      watch_hit catalog affected
-      || watch_hit resource affected
-      || watch_entities_hit inst affected
-  | _ -> true
+  catalog_watch_hit inst affected || data_watch_hit inst affected
 
 let get inst : vstate = Runtime.signal_get inst.st
 
@@ -463,6 +462,10 @@ let finish_table_resize (s : vstate) ~owner ~commit =
         ; sized = Smap.add resize.resize_column resize.resize_preview s.sized }
       else { s with table_resize = None }
   | _ -> s
+
+let table_fit_current ~started live =
+  live.view_uuid = started.view_uuid && live.table_resize = None
+  && Smap.equal Int.equal live.sized started.sized
 
 (* -- wire encode/decode of persisted table state -- *)
 

@@ -1,6 +1,6 @@
 (rule
  (alias runtest)
- (action (run python3 %{dep:dict_gen_test.py} %{exe:dict_gen.exe})))
+ (action (run python3 %{dep:dict_gen_test.py} %{exe:dict_gen.exe} %{dep:../test/fixtures/unicode.json})))
 
 (executable
  (name dict_gen)
@@ -34,7 +34,8 @@
  (action
   (run python3 %{dep:icon_gen_test.py} %{exe:icon_gen.exe}
    %{ocamlc} %{dep:../src/contracts/json.ml} %{ocamlopt}
-   %{dep:../src/shared/icon_tabler_data.ml} %{dep:../assets/tabler-children.json})))
+   %{dep:../src/shared/icon_tabler_data.ml} %{dep:../assets/tabler-children.json}
+   %{dep:../test/fixtures/unicode.json})))
 
 (executable
  (name katex_gen)

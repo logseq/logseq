@@ -240,18 +240,28 @@ let test_empty_block_insertion_does_not_invalidate_page_reference_resources_test
            :block/title \"Page\" :block/updated-at 1000}]"
          page_uuid)
   in
-  let keys =
-    affected_keys db
-      (Printf.sprintf
-         "[[:db/add 10 :block/updated-at 2000]
-           {:db/id 11 :block/uuid #uuid \"%s\" :block/title \"\"
-            :block/parent 10 :block/page 10 :block/order \"a0\"
-            :block/created-at 2000 :block/updated-at 2000}]"
-         block_uuid)
+  let insert_tx =
+    Printf.sprintf
+      "[[:db/add 10 :block/updated-at 2000]
+        {:db/id 11 :block/uuid #uuid \"%s\" :block/title \"\"
+         :block/parent 10 :block/page 10 :block/order \"a0\"
+         :block/created-at 2000 :block/updated-at 2000}]"
+      block_uuid
   in
+  let keys = affected_keys db insert_tx in
   check
     "A parent timestamp update must not invalidate resources derived from page content."
-    (not (contains_key (entity_key page_uuid) keys))
+    (not (contains_key (entity_key page_uuid) keys));
+  check
+    "Ordinary block insertion keeps direct UUID watches without invalidating page membership."
+    (not (contains_key (key1 "page-membership") keys)
+     && contains_key (key2 "page-lookup" (Wire.Uuid block_uuid)) keys);
+  let db_after = (with_tx db (parse_tx_data_string insert_tx)).db_after in
+  let delete_keys = affected_keys db_after "[[:db/retractEntity 11]]" in
+  check
+    "Ordinary block deletion keeps direct UUID watches without invalidating page membership."
+    (not (contains_key (key1 "page-membership") delete_keys)
+     && contains_key (key2 "page-lookup" (Wire.Uuid block_uuid)) delete_keys)
 
 (* (deftest semantic-attributes-invalidate-the-entity-and-property-membership-test) *)
 let test_semantic_attributes_invalidate_the_entity_and_property_membership_test

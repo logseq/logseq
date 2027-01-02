@@ -1,3 +1,4 @@
+import u from "../../../test/fixtures/unicode.json" with {type: "json"};
 // Browser contract test for the lazy codemirror-ml editor chunk.
 // Run after `pnpm build:production` or another Vite build that emits static/js/ui-chunks.
 
@@ -165,19 +166,21 @@ try {
   assert(typed.selectionStart === typed.value.length, "selection must track the typed character in UTF-16 units");
   assert(typed.focused, "clicking the content must focus the editor");
 
-  const controlled = await page.evaluate(() => {
-    const {CM, editor, changes} = window.fixture;
-    const before = changes.length;
-    editor.setValue( "controlled\r\n😀");
-    return {
-      before,
-      after: changes.length,
-      value: editor.getValue(),
-      cursor: editor.selectionStart(),
-    };
-  });
-  assert(controlled.after === controlled.before, "controlled setValue must suppress onChange");
-  assert(controlled.value === "controlled\n😀", "controlled setValue must normalize CRLF");
+  for (const value of ["controlled\r\n😀", `${u.jamo}${u.e_nfd}${u.yosh}\r\n${u.woman_technologist_medium}${u.un_flag} ${u.hebrew} ${u.devanagari}`]) {
+    const controlled = await page.evaluate(value => {
+      const {CM, editor, changes} = window.fixture;
+      const before = changes.length;
+      editor.setValue(value);
+      return {
+        before,
+        after: changes.length,
+        value: editor.getValue(),
+        cursor: editor.selectionStart(),
+      };
+    }, value);
+    assert(controlled.after === controlled.before, "controlled setValue must suppress onChange");
+    assert(controlled.value === value.replace("\r\n", "\n"), "controlled setValue must normalize CRLF");
+  }
 
   await page.evaluate(() => {
     const {CM, editor} = window.fixture;

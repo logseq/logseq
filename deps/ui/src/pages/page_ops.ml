@@ -53,18 +53,21 @@ let after_title_edit navigate =
 (* cljs db-based-open-block-ref!: a page-ref to a Pdf-annotation opens
    the PDF viewer at that highlight instead of zooming the annotation
    block page. *)
-let try_open_pdf_annotation ?(open_pdf = Pdf_assets.open_block_ref) target : bool Js.Promise.t =
+let try_open_pdf_annotation ?annotation ?(open_pdf = Pdf_assets.open_block_ref) target : bool Js.Promise.t =
   if not (Wire.is_uuid_string target) then Js.Promise.resolve false
   else
     let* w =
-      Runtime.invoke3 "thread-api/pull" (Wire.String (Runtime.repo ()))
-        (Wire.String
-           "[:block/uuid :db/id :logseq.property/ls-type \
-             :logseq.property.pdf/hl-value :logseq.property.pdf/hl-page \
-             :logseq.property.pdf/hl-type :logseq.property.pdf/hl-image \
-             {:logseq.property/asset [:db/id]} \
-             {:block/tags [:db/ident]}]")
-        (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target ])
+      match annotation with
+      | Some w -> Js.Promise.resolve w
+      | None ->
+          Runtime.invoke3 "thread-api/pull" (Wire.String (Runtime.repo ()))
+            (Wire.String
+               "[:block/uuid :db/id :logseq.property/ls-type \
+                 :logseq.property.pdf/hl-value :logseq.property.pdf/hl-page \
+                 :logseq.property.pdf/hl-type :logseq.property.pdf/hl-image \
+                 {:logseq.property/asset [:db/id]} \
+                 {:block/tags [:db/ident]}]")
+            (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid target ])
     in
     let b = Decode.block_of_wire w in
     let is_annot =

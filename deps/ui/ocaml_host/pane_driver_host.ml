@@ -32,9 +32,12 @@ type genie = {
 
 type phase = Held | Flying of M.track * int | Landed of float | Fading of float
 
+type card_images =
+  | Painted of picture * picture
+  | Composited of Native_window.overlay * Native_window.overlay
+
 type card = {
-  paper : picture;
-  chip : picture;
+  images : card_images;
   width : float;
   height : float;
   grab : float * float;
@@ -75,6 +78,7 @@ type host = {
   rect_of : int -> Lui_scene.rect option;
   scale : unit -> float;
   color : string -> color;
+  composite : bool;
   request_frame : unit -> unit;
   now : unit -> float;
   (* Elements with their own layout transitions must not chase a pane. *)
@@ -90,6 +94,7 @@ let hidden : (int, unit) Hashtbl.t = Hashtbl.create 2
 let columns : (int, float) Hashtbl.t = Hashtbl.create 8
 let column id = Option.value (Hashtbl.find_opt columns id) ~default:M.reading_column
 let card : card option ref = ref None
+let overlays = ref [||]
 
 (* The last picture of each minimized pane. Its document is unmounted, so
    it would otherwise return while it still loads. *)
@@ -102,6 +107,13 @@ let settling = ref false
 let moving () = Hashtbl.length panes > 0 || Hashtbl.length genies > 0
   || Option.is_some !card || Option.is_some !pending
 let active () = moving () || !settling
+
+(* Landing unhides the live document after the scene has been assembled.
+   Start its first raster immediately, while the sheet is still opaque. *)
+let just_landed () =
+  match !card with
+  | Some { phase = Landed since; _ } -> since = !clock
+  | _ -> false
 
 let changing_layout () = Option.is_some !pending
 
@@ -239,7 +251,7 @@ let draw_pane ?(rise = 0.) out s ~column ~header:height ops (first, clip, last) 
 
 (* ---------- pictures ---------- *)
 
-let picture_of_ops scene ~w ~h draw =
+let raster_of_ops scene ~w ~h draw =
   let width = max 1 (int_of_float (ceil w)) and height = max 1 (int_of_float (ceil h)) in
   let part = Lui_scene.create ~mask_atlas:scene.mask_atlas ~color_atlas:scene.color_atlas in
   let out = { source = Array.of_list scene.glyphs; added = []; count = 0 } in
@@ -248,12 +260,23 @@ let picture_of_ops scene ~w ~h draw =
   let picture = { part with width; height; scale = scene.scale; clear = color 0 0 0 0;
     ops = List.rev !ops; glyphs = List.rev out.added; effects = scene.effects; wide = scene.wide;
     text = scene.text } in
-  let pixels = Lui_raster.Image.rgba (Lui_raster.render ~workers:4 ~scene:picture ()) in
+  Lui_raster.render ~workers:4 ~scene:picture ()
+
+let picture_of_raster (raster : Lui_raster.Image.t) =
+  let width = raster.w and height = raster.h in
+  let pixels = Lui_raster.Image.rgba raster in
   let rec levels acc pixels w h n =
     let acc = Lui_scene.new_image ~w ~h pixels :: acc in
     if n = 0 || w < 4 || h < 4 then Array.of_list (List.rev acc)
     else levels acc (halve pixels w h) (w / 2) (h / 2) (n - 1) in
   { levels = levels [] pixels width height 3; pw = float width; ph = float height }
+
+let next_overlay = Atomic.make 0
+
+let overlay_of_raster (raster : Lui_raster.Image.t) : Native_window.overlay =
+  { key = Atomic.fetch_and_add next_overlay 1; width = raster.w; height = raster.h; pixels = raster.pix;
+    x = 0.; y = 0.; w = float raster.w; h = float raster.h;
+    anchor_x = 0.; anchor_y = 0.; angle = 0.; opacity = 1. }
 
 let level picture scale =
   let n = Array.length picture.levels in
@@ -283,12 +306,13 @@ let capture h (r : M.rect) =
   let ops = Array.of_list scene.ops in
   let place = device s r in
   Option.map (fun (_, clip, last) ->
-    picture_of_ops scene ~w:(r.w *. s) ~h:(r.h *. s) (fun out emit ->
-      for i = clip to last do emit (shift out (-.place.x) (-.place.y) ops.(i)) done))
+    raster_of_ops scene ~w:(r.w *. s) ~h:(r.h *. s) (fun out emit ->
+      for i = clip to last do emit (shift out (-.place.x) (-.place.y) ops.(i)) done) |> picture_of_raster)
     (segment ops place)
 
 (* Room for the shadow around a card, which turns with it. *)
 let margin = 40.
+let chip_margin = 20.
 
 (* A card of width [w]. [top] leaves room for the header of a page. *)
 let capture_card h (r : M.rect) ~w ~top header =
@@ -299,7 +323,7 @@ let capture_card h (r : M.rect) ~w ~top header =
     let m = margin *. s in
     let sheet = rect m m (Float.round (w *. s)) place.h in
     let radius = 10. *. s in
-    picture_of_ops scene ~w:(sheet.w +. 2. *. m) ~h:(sheet.h +. 2. *. m) (fun out emit ->
+    raster_of_ops scene ~w:(sheet.w +. 2. *. m) ~h:(sheet.h +. 2. *. m) (fun out emit ->
       emit (shadow ~radius ~drop:(10. *. s) ~blur:(22. *. s) 0.22 sheet);
       emit (fill ~radius sheet (h.color "surface"));
       emit (Push_clip { crect = sheet; ccontinuous = false;
@@ -385,7 +409,7 @@ let place_card (c : card) =
               w = c.width *. scale; h = c.height *. scale }
 
 (* Rotate the paper about the pointer into a buffer just large enough. *)
-let draw_rotated s emit (c : card) opacity =
+let draw_rotated s emit paper (c : card) opacity =
   let angle = c.tilt.angle *. Float.pi /. 180. in
   let sin_a = sin angle and cos_a = cos angle in
   let scale = c.last.w /. c.width in
@@ -407,7 +431,7 @@ let draw_rotated s emit (c : card) opacity =
         let i = Lui_scene.new_image ~w ~h (Bytes.make (w * h * 4) '\000') in
         c.rotated <- Some i;
         i in
-  let source = level c.paper scale in
+  let source = level paper scale in
   let k = float source.iw /. (w +. 2. *. pad) in
   let gx = gx +. pad and gy = gy +. pad in
   let left = c.last.x *. s -. pad +. gx and top = c.last.y *. s -. pad +. gy in
@@ -425,21 +449,34 @@ let draw_card s emit (c : card) =
   let fade = match c.phase with
     | Fading since | Landed since -> M.clamp 0. 1. (1. -. (!clock -. since) /. fade_time)
     | _ -> 1. in
-  let opacity = (1. -. fold) *. fade in
+  let opacity = (1. -. fold) *. fade and chip_opacity = fold *. fade in
   let scale = c.last.w /. c.width in
-  if opacity > 0. then begin
-    if Float.abs c.tilt.angle < 0.05 then
-      let pad = margin *. scale in
-      emit (image ~opacity (level c.paper scale) (rect ((c.last.x -. pad) *. s)
-        ((c.last.y -. pad) *. s) ((c.last.w +. 2. *. pad) *. s) ((c.last.h +. 2. *. pad) *. s)))
-    else draw_rotated s emit c opacity
-  end;
-  let opacity = fold *. fade in
-  if opacity > 0. then begin
-    let r = rect_snap (rect ((c.px -. 24.) *. s) ((c.py -. 13.) *. s) c.chip.pw c.chip.ph) in
-    emit (shadow ~opacity ~radius:(13. *. s) ~drop:(4. *. s) ~blur:(7. *. s) 0.14 r);
-    emit (image ~opacity c.chip.levels.(0) r)
-  end
+  let pad = margin *. scale in
+  let r = rect ((c.last.x -. pad) *. s) ((c.last.y -. pad) *. s)
+      ((c.last.w +. 2. *. pad) *. s) ((c.last.h +. 2. *. pad) *. s) in
+  let chip_x = Float.round ((c.px -. 24.) *. s) and chip_y = Float.round ((c.py -. 13.) *. s) in
+  match c.images with
+  | Composited (paper, chip) ->
+      (* Keep both snapshots above the live panes. Rotate around the grip,
+         including the transparent shadow margin in the anchor. *)
+      let gx, gy = c.grab in
+      let paper = { paper with x = r.x; y = r.y; w = r.w; h = r.h;
+        anchor_x = (gx +. margin) /. (c.width +. 2. *. margin);
+        anchor_y = (gy +. margin) /. (c.height +. 2. *. margin);
+        angle = c.tilt.angle *. Float.pi /. 180.; opacity } in
+      overlays := if chip_opacity <= 0. then [| paper |] else
+        [| paper; { chip with x = chip_x -. chip_margin *. s; y = chip_y -. chip_margin *. s;
+                             opacity = chip_opacity } |]
+  | Painted (paper, chip) ->
+      if opacity > 0. then begin
+        if Float.abs c.tilt.angle < 0.05 then emit (image ~opacity (level paper scale) r)
+        else draw_rotated s emit paper c opacity
+      end;
+      if chip_opacity > 0. then begin
+        let r = rect chip_x chip_y chip.pw chip.ph in
+        emit (shadow ~opacity:chip_opacity ~radius:(13. *. s) ~drop:(4. *. s) ~blur:(7. *. s) 0.14 r);
+        emit (image ~opacity:chip_opacity chip.levels.(0) r)
+      end
 
 let finish_card (c : card) =
   (match c.phase with Flying (_, id) -> Hashtbl.remove hidden id | _ -> ());
@@ -540,6 +577,7 @@ let begin_pending h ~now =
 
 (* Redraw the scene for this instant. The caller restores the retained one. *)
 let decorate ~now (scene : Lui_scene.t) =
+  overlays := [||];
   match !host with
   | Some h when active () ->
       let dt = match !last_frame with
@@ -702,14 +740,20 @@ let lift h ~leaf ~tab ~x ~y =
       words h source ~x:((margin +. title_x) *. s) ~y:((margin +. header_height /. 2.) *. s) out emit in
     let chip =
       let w = Float.min 180. (24. +. words_width h source) in
-      picture_of_ops (h.scene ()) ~w:(w *. s) ~h:(26. *. s) (fun out emit ->
-        emit (fill ~radius:(13. *. s) ~border:(color 0 0 0 23)
-          (rect 0. 0. (w *. s) (26. *. s)) (h.color "surface"));
-        words h source ~x:(12. *. s) ~y:(13. *. s) out emit) in
+      let pad = if h.composite then chip_margin *. s else 0. in
+      let r = rect pad pad (w *. s) (26. *. s) in
+      raster_of_ops (h.scene ()) ~w:(r.w +. 2. *. pad) ~h:(r.h +. 2. *. pad) (fun out emit ->
+        if h.composite then
+          emit (shadow ~radius:(13. *. s) ~drop:(4. *. s) ~blur:(7. *. s) 0.14 r);
+        emit (fill ~radius:(13. *. s) ~border:(color 0 0 0 23) r (h.color "surface"));
+        words h source ~x:(pad +. 12. *. s) ~y:(pad +. 13. *. s) out emit) in
     Option.iter (fun paper ->
       let from_tab = tab <> None in
       let grab = if from_tab then 20., 20. else x -. r.x, y -. r.y in
-      let c = { paper; chip; width; height = r.h; grab;
+      let images =
+        if h.composite then Composited (overlay_of_raster paper, overlay_of_raster chip)
+        else Painted (picture_of_raster paper, picture_of_raster chip) in
+      let c = { images; width; height = r.h; grab;
                 zoom = M.track ~now:!clock M.carry (one (if from_tab then 0.3 else 1.)) (one M.card_scale);
                 fold = M.track ~now:!clock quick (one (if from_tab then 1. else 0.)) (one 0.);
                 tilt = M.tilt x; px = x; py = y; last = r; phase = Held; rotated = None } in

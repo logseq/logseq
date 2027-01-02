@@ -134,11 +134,9 @@ let debug_enabled () =
    trades latency for idle cost and stays coarse. *)
 let pump_backstop_ms = 25
 
-(* A runnable follow-up or a settled host reply must return to the native
-   mailbox instead of enqueueing inside the current drain: a zero-delay timer
-   is consumed by the same [Host.drain], and the native pump cannot publish a
-   frame until that drain empties. A positive delay goes through the timer
-   thread and comes back as a fresh wakeup, so each slice yields a turn. *)
+(* Keep the positive timer for a full engine slice. Synchronous host
+   replies can resume the same activation within a short time budget. *)
+let reply_budget_seconds = 0.002
 let pump_slice_ms = 1
 
 let json_number_field name = function
@@ -186,7 +184,7 @@ let trace_network_event runner args =
           trace.trace_bytes trace.trace_done trace.trace_error
     | _, _ -> ()
 
-let perform ?event_args runner ~read_only invocation callback =
+let perform ?event_args ?service_result runner ~read_only invocation callback =
   runner.busy <- true;
   let started_at = Unix.gettimeofday () in
   Option.iter (trace_network_event runner) event_args;
@@ -198,7 +196,7 @@ let perform ?event_args runner ~read_only invocation callback =
       (Quickjs_runtime.invoke_read_only runner.runtime invocation callback)
       (fun result -> Ui_task.resolve (Result.bind result (fun () -> program [])))
     else match event_args with
-    | Some args -> Quickjs_runtime.invoke_event runner.runtime invocation callback args
+    | Some args -> Quickjs_runtime.invoke_event ?service_result runner.runtime invocation callback args
     | None -> Quickjs_runtime.invoke_command runner.runtime invocation callback in
   let pending = ref true in
   Ui_task.create ~cancel:(fun () -> close runner)
@@ -229,26 +227,57 @@ let perform ?event_args runner ~read_only invocation callback =
         close runner;
         resolve (Error (match error with Ui_task.Cancelled -> Cancelled | _ -> Runtime_failure));
         Ui_task.resolve ()));
+      let deadline = ref (Host.timer_time () +. reply_budget_seconds) in
       let rec pump () =
         runner.timer <- None;
         if not runner.closed && !pending then begin
           let again = Quickjs_runtime.pump runner.runtime in
-          (* A wake scheduled during this turn already owns the next one. *)
           if not runner.closed && !pending && runner.timer = None then
-            runner.timer <-
-              Some (Host.set_timeout pump (if again then pump_slice_ms else pump_backstop_ms))
-        end in
-      (* The runtime only advances while the host drives it, and a settled host
-         reply is the one event it cannot observe itself. Pump on the reply
-         instead of waking every millisecond: an invocation parked on slow
-         worker work or a long network stream would otherwise spin the UI thread
-         at 1kHz for its whole lifetime. *)
+            schedule (if again then pump_slice_ms else pump_backstop_ms)
+        end
+      and schedule delay =
+        let resume () =
+          if delay > 0 then deadline := Host.timer_time () +. reply_budget_seconds;
+          pump () in
+        runner.timer <- Some (Host.set_timeout resume delay)
+      in
       Quickjs_runtime.set_wake runner.runtime (fun () ->
         if not runner.closed && !pending then begin
           stop_timer runner;
-          runner.timer <- Some (Host.set_timeout pump pump_slice_ms)
+          schedule (if Host.timer_time () < !deadline then 0 else pump_slice_ms)
         end);
       pump ())
+
+let install_services runner id grants =
+  let exports = Quickjs_runtime.service_exports runner.runtime in
+  let grant = List.find_map (function Local_services value -> Some value | _ -> None) grants in
+  let allowed name =
+    String.starts_with ~prefix:(runner.id ^ "/") name &&
+    not (List.mem runner.id ["chats"; "layout"; "sidebar"; "flashcards"; "browser"; "terminal"]) &&
+    Option.exists (fun grant -> Plugin_local.export_allowed runner.id grant name) grant in
+  let handle name callback input =
+    if not (current runner) then Ui_task.resolve (Error Cancelled)
+    else if not (allowed name) then Ui_task.resolve (Error Permission_denied)
+    else if runner.busy || not (Queue.is_empty runner.queued_events) then
+      Ui_task.resolve (Error Resource_limit)
+    else
+      let services, reads, writes = Plugin_read_services.capture_editor ~id in
+      let invocation = Plugin_broker.begin_invocation ~reads ~writes runner.broker runner.session services in
+      let output = ref None in
+      let args = Json.Array [|Json.String name; input|] in
+      let task = perform ~event_args:args ~service_result:output runner ~read_only:false invocation callback in
+      Ui_task.create ~cancel:(fun () -> Quickjs_runtime.retire_service runner.runtime invocation) (fun ~resolve ~reject:_ ->
+        ignore (Ui_task.bind task (fun result ->
+          resolve (Result.bind result (fun _ ->
+            if not (current runner) then Error Cancelled
+            else if not (allowed name) then Error Permission_denied
+            else Option.to_result ~none:Runtime_failure !output));
+          Ui_task.resolve ()))) in
+  if not (List.for_all (fun (name, _) -> allowed name) exports) then Error Permission_denied
+  else if not (List.for_all (fun (name, _) -> Plugin_local.service_available name) exports) then
+    Error Invalid_request
+  else Ok (List.map (fun (name, callback) ->
+    Plugin_local.register_service name (handle name callback)) exports)
 
 let start ~commands ~renderers ~id ~grants ~source =
   (Ui_services.get ()).assert_owner ();
@@ -274,9 +303,10 @@ let start ~commands ~renderers ~id ~grants ~source =
           owned runner (Ui_task.bind (perform runner ~read_only:true invocation callback) (fun result ->
             let result = Result.bind result (fun _ ->
               if commands then Plugin_broker.activate_commands broker session else Ok ()) in
+            let result = Result.bind result (fun () -> install_services runner id grants) in
             (match result with
              | Error error -> crash runner error; discard runner
-             | Ok () ->
+             | Ok services ->
                  let providers = Plugin_broker.providers broker session
                    |> List.map (fun (kind, (key, callback)) ->
                      match kind with
@@ -290,8 +320,8 @@ let start ~commands ~renderers ~id ~grants ~source =
                    else
                      let key = id_string ^ "/" ^ surface_key descriptor in
                      Workspace_providers.Sidebar.install key `Surface :: removers)
-                   providers (surfaces runner));
-            Ui_task.resolve (Result.map (fun () -> runner) result)))
+                   (services @ providers) (surfaces runner));
+            Ui_task.resolve (Result.map (fun _ -> runner) result)))
 
 let start_read ~id ~grants ~source =
   if List.mem Editor_command grants || List.mem Graph_write grants then Ui_task.resolve (Error Permission_denied)

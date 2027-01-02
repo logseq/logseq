@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Lui_protocol
 
 let check name condition=if not condition then failwith name
@@ -22,6 +24,47 @@ let () =
   | Lui_resource_loaders.Fetch request ->
       check "remote images follow master private-network behavior" request.allow_private
   | _ -> failwith "remote image URLs should use the fetch loader"
+
+let () =
+  let execute, pump = Lui_resource.executor_queued () in
+  let images = Host_images.create ~executor:execute ~on_change:ignore () in
+  let store = Lui_store.create () in
+  let initial = Theme_vars.current_dark () in
+  Fun.protect ~finally:(fun () -> Host_images.dispose images; Theme_vars.set_dark initial) (fun () ->
+    Theme_vars.set_dark false;
+    let tex = "\\frac{x}{2}+\\sqrt{y}" in
+    let url = Native_katex.resource_url ~tex ~display:true ~dark:false () in
+    let run ops =
+      let batch = batch ops in
+      Lui_store.apply_batch store batch;
+      Host_images.sync_batch images store batch in
+    run (add 1 url @ add 2 url);
+    Theme_vars.set_dark true;
+    let run_worker () = Domain.join (Domain.spawn pump) in
+    check "Two equal formulas share one job" (run_worker () = 1);
+    Host.drain ();
+    let image id = Option.get (Host_images.image_of images id) in
+    let light = image 1 in
+    check "Formula owners share the bitmap" (light == image 2);
+    Host_images.refresh_math images store;
+    check "Refreshing the captured theme queues one new raster" (run_worker () = 1);
+    Host.drain ();
+    let dark = image 1 in
+    check "A theme switch during a pending load cannot recolor the original formula"
+      (light.ipix <> dark.ipix && light.iw = dark.iw && light.ih = dark.ih);
+    let red = Native_katex.resource_url ~ink:"#ff0000" ~tex ~display:true ~dark:true () in
+    run (add 3 red);
+    ignore (run_worker ());
+    Host.drain ();
+    let pixels = (image 3).ipix in
+    let visible = ref false in
+    for i = 0 to Bytes.length pixels / 4 - 1 do
+      let channel n = Bytes.get_uint8 pixels (4 * i + n) in
+      if channel 3 > 0 then visible := true;
+      check "Direct math pixels are premultiplied RGBA"
+        (channel 0 = channel 3 && channel 1 = 0 && channel 2 = 0)
+    done;
+    check "Explicit formula ink survives theme changes" !visible)
 
 let () =
   let execute,pump=Lui_resource.executor_queued () in
@@ -136,6 +179,8 @@ let () =
       "file:///C:/Graphs/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
     ; false, "/tmp/" ^ escaped ^ "/assets",
       "file:///tmp/caf%C3%A9%20%E4%B8%AD%E6%96%87%20%23%20%2520/assets"
+    ; false, ("/tmp/" ^ U.e_nfd ^ U.yosh ^ U.woman_technologist_medium), "file:///tmp/e%CC%81%F0%A0%AE%B7%F0%9F%91%A9%F0%9F%8F%BD%E2%80%8D%F0%9F%92%BB"
+    ; true, ({|C:\Graphs\|} ^ U.jamo ^ U.un_flag), "file:///C:/Graphs/%E1%84%80%E1%85%A1%F0%9F%87%BA%F0%9F%87%B3"
     ; false, "//server/share/assets", "file:////server/share/assets" ];
   let asset_dir = "//server/share (1)/" ^ escaped ^ "/assets" in
   let file = "10000000-0000-4000-8000-000000000015.png" in

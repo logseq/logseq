@@ -19,27 +19,14 @@ let guides ~library (row : P.block_row) =
   List.rev reversed
 
 let threading_active_chain projection target =
-  (* uuids on the path from the root to the editing block — the active
-     thread. Rows scan once per projection/editing-target change; the cutoff
-     below keeps repaint traffic bounded to actual chain changes. *)
-  (* uuid-only match: editing is a single global state, but its scope is the
-     surface the edit happens in (sidebar, main) while projection rows carry
-     their own scope — requiring both to agree emptied the chain for any
-     edit originating outside the main view *)
   match target with
   | None -> []
-  | Some (editing_uuid, _) ->
-      let rec scan = function
-        | [] -> []
-        | P.Block row :: rest ->
-            (match row.block.Model.block_uuid with
-             | Some uuid when uuid = editing_uuid ->
-                 List.filter_map (fun a -> a.P.ancestor_block.Model.block_uuid) row.ancestors
-                 @ [uuid]
-             | _ -> scan rest)
-        | _ :: rest -> scan rest
-      in
-      scan (P.rows projection)
+  | Some (uuid, _) ->
+      match P.first_block_for_uuid projection uuid with
+      | None -> []
+      | Some row ->
+          List.filter_map (fun a -> a.P.ancestor_block.Model.block_uuid) row.ancestors
+          @ [uuid]
 
 let block_of_row = function
   | P.Block block -> block
@@ -679,6 +666,10 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
   let threading =
     own (Signal.cutoff (fun (a : Plugin_protocol.bullet_threading_config) b ->
       a = b) (Plugin_host.bullet_threading_value ctx.Lui_ui.ui_scheduler)) in
+  let threading_target =
+    own (Signal.map2 (fun (config : Plugin_protocol.bullet_threading_config) target ->
+      if config.threading_enabled then target else None)
+      threading (S.editing_target_sig ())) in
   let raw_active_chain =
     own (Signal.map2 (fun projection editing ->
       let chain = threading_active_chain projection editing in
@@ -687,20 +678,16 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
       let chain_state = Tree.threading_chain_state ctx.Lui_ui.ui_scheduler in
       if Runtime.signal_get chain_state <> chain then Runtime.signal_set chain_state chain;
       chain)
-      state.Outline_viewport_state.projection (S.editing_target_sig ())) in
-  let active_chain =
-    own (Signal.cutoff (fun a b -> a = b)
-      (own (Signal.map2 (fun (config : Plugin_protocol.bullet_threading_config) chain ->
-        if config.threading_enabled then chain else [])
-        threading raw_active_chain))) in
+      state.Outline_viewport_state.projection threading_target) in
+  let active_chain = own (Signal.cutoff ( = ) raw_active_chain) in
   (* A page with just one block can enforce the minimum in layout.
      Measuring its expanded query and adjusting the footer on a later
      frame makes linked references jump twice. *)
   let block_minimum = match single_block_min_height, state.native with
     | Some height, None ->
-        Some (own (Signal.cutoff Int.equal (own (Signal.map (function
-          | [P.Header _; P.Block _; P.Footer _] -> height
-          | _ -> 0) (Lazy.force state.rows)))))
+        (* Every section contributes one header and one footer. *)
+        Some (own (Signal.cutoff Int.equal (own (Signal.map (fun projection ->
+          if projection.P.row_count = 3 then height else 0) state.projection))))
     | _ -> None in
   let journals = Option.is_some section_minimum_height in
   let zoom_root = match (Signal.get state.projection).sections with

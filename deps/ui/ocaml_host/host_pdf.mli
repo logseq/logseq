@@ -1,6 +1,6 @@
 val page_count : string -> int
-val needs_password : string -> string option -> bool
-val forget_unlocked : string -> unit
+val prepare_document : string -> string option -> [ `Ready | `Password | `Unavailable ]
+val forget_unlocked : string -> on_release:(unit -> unit) -> unit
 
 type retained
 
@@ -9,7 +9,7 @@ val retain : string -> int * retained
 val release : retained -> unit
 
 val page_size : string -> int -> float * float
-val render_ppm : string -> int -> float -> Bytes.t
+val render_image : string -> int -> float -> Lui_scene.image
 val selection_json : string -> int -> float -> float -> float -> float -> string
 
 (** Text fragments in document order between points on different pages.

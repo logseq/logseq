@@ -542,7 +542,7 @@ let vector_embedding_batches (blocks : Search_index.index_item list) :
     Search_index.index_item list list =
   let rec loop remaining batch batch_chars result =
     match remaining with
-    | [] -> (match batch with [] -> result | _ -> result @ [ List.rev batch ])
+    | [] -> (match batch with [] -> List.rev result | _ -> List.rev (List.rev batch :: result))
     | b :: rest ->
         let text = vector_embedding_title b in
         let text_chars = Array.length (Search_fuzzy.utf16_units text) in
@@ -551,7 +551,7 @@ let vector_embedding_batches (blocks : Search_index.index_item list) :
           || (batch <> []
               && batch_chars + text_chars > vector_embedding_max_batch_chars)
         in
-        if full then loop rest [ b ] text_chars (result @ [ List.rev batch ])
+        if full then loop rest [ b ] text_chars (List.rev batch :: result)
         else loop rest (b :: batch) (batch_chars + text_chars) result
   in
   loop blocks [] 0 []

@@ -2725,12 +2725,44 @@ let encrypt_tx_entry repo graph_id aes_key
              if k = Wire.keyword "tx-data" then (k, Wire.Array tx_data'') else (k, v))
           (Wire.as_map entry)))
 
+let exact_float_of_int64 n =
+  let f = Int64.to_float n in
+  if Int64.equal (Int64.of_float f) n then Some f else None
+
+let upload_property_value_wire v =
+  let integral_float =
+    match v with
+    | Wire.Int n -> exact_float_of_int64 (Int64.of_int n)
+    | Wire.Int64 n -> exact_float_of_int64 n
+    | _ -> None
+  in
+  match integral_float with
+  | Some f when Float.abs f > 9007199254740991. -> Wire.Float f
+  | _ -> v
+
+(* db-sync validates property values as strings, doubles or booleans. Exactly
+   representable integral doubles must stay ordinary JS numbers here; less
+   precise integer wire objects are codec artifacts. Exact integers that a
+   double cannot represent are left intact rather than rounded. *)
+let sanitize_upload_property_value_item item =
+  let replace_value xs =
+    match xs with
+    | op :: e :: a :: v :: rest when a = Wire.keyword "logseq.property/value" ->
+        op :: e :: a :: upload_property_value_wire v :: rest
+    | _ -> xs
+  in
+  match item with
+  | Wire.Array xs -> Wire.Array (replace_value xs)
+  | Wire.List xs -> Wire.List (replace_value xs)
+  | _ -> item
+
 (* cljs tx-entry->upload-message *)
 let tx_entry_to_upload_message ~id (entry : Wire.t) : Wire.t =
   let tx_data =
     Option.value (Wire.get "tx-data" entry) ~default:(Wire.Array [])
     |> tx_items_of
     |> List.map upload_message_strip_refs_tx
+    |> List.map sanitize_upload_property_value_item
   in
   let tx_str = Transit_codec.to_string (Wire.Array tx_data) in
   let fields = [ Wire.keyword "tx", Wire.String tx_str; Wire.keyword "tx-id", Wire.String id ] in

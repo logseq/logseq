@@ -20,6 +20,7 @@ val read_text_file : string -> string
 val read_stdin_all : unit -> string
 val write_binary_file : string -> string -> unit
 val read_binary_file : string -> string
+val read_binary_prefix : string -> int -> string
 val copy_file : string -> string -> unit
 val remove_tree : string -> unit
 val rename : string -> string -> unit

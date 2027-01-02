@@ -311,66 +311,14 @@ let block_subtree_entities (root : entity) : entity list =
   in
   go [ root ] Int_set.empty []
 
-(* referrer title at datom level: only a journal-day-bearing referrer
-   pays an entity materialization for the is_journal tag check (the
-   cljs raw-title journal branch). *)
-let referrer_title db (eid : entity_id) : value option =
-  match
-    Seq.uncons (datoms db Eavt ~e:eid ~a:"block/journal-day" ())
-  with
-  | Some _ -> (
-      match Ldb.ent_of_id db eid with
-      | Some e -> Ldb.raw_title db e
-      | None -> None)
-  | None -> (
-      match Seq.uncons (datoms db Eavt ~e:eid ~a:"block/title" ()) with
-      | Some ({ v; _ }, _) -> Some v
-      | None -> None)
-
-(* delete-blocks/build-retracted-tx *)
 let build_retracted_tx ~title_db ?(extra_retract_ids : int list = [])
     (retracted_blocks : entity list) : Wire.t list =
-  let refs =
+  Delete_blocks.retracted_tx ~title_db ~extra_retract_ids:(Int_set.of_list extra_retract_ids)
+    ~retract:(fun id target ->
+      vec [ kw "db/retract"; Wire.Int id; kw "block/refs"; Wire.Int target ])
+    ~set_title:(fun id title ->
+      vec [ kw "db/add"; Wire.Int id; kw "block/title"; Wire.String title ])
     retracted_blocks
-    |> List.map (fun b ->
-           Ldb.reverse_attr_values b.db b.id "block/_refs"
-           |> List.filter_map (function Ref e -> Some (b.db, e) | _ -> None))
-    |> List.concat
-    |> List.filter_map (fun (db, id) ->
-           (* keep the old ent_of_id existence filter at probe cost *)
-           match Seq.uncons (datoms db Eavt ~e:id ()) with
-           | Some _ -> Some (db, id)
-           | None -> None)
-    (* cljs (common-util/distinct-by :db/id refs) *)
-    |> Common_util.distinct_by (fun (_, id) -> id)
-  in
-  let retract_ids =
-    List.fold_left
-      (fun s id -> Int_set.add id s)
-      Int_set.empty
-      (List.map (fun b -> b.id) retracted_blocks @ extra_retract_ids)
-  in
-  List.concat_map
-    (fun (_, id) ->
-       let replaced_title =
-         if Int_set.mem id retract_ids then None
-         else
-           referrer_title (Lazy.force title_db) id
-           |> Delete_blocks.rewritten_title retracted_blocks
-       in
-       let tx =
-         List.concat_map
-           (fun block ->
-              [ vec
-                  [ kw "db/retract"; Wire.Int id; kw "block/refs";
-                    Wire.Int block.id ] ])
-           retracted_blocks
-       in
-       match replaced_title with
-       | Some t -> tx @ [ vec [ kw "db/add"; Wire.Int id; kw "block/title";
-                                Wire.String t ] ]
-       | None -> tx)
-    refs
 
 (* reverse-ref scans: entities whose [a] points at e *)
 let reverse_refs (db : db) (attr : string) (target : entity_id) : entity list =
@@ -635,6 +583,94 @@ let datom_form_tx_ops (op : Wire.t) (e : Wire.t) (a : Wire.t) (v : Wire.t)
                            (Datascript.datom ~tx ~added ~e:eid ~a:attr ~v:v' ()) ])) ])
   | _ -> None
 
+let rec tx_entity_ref_of_wire_opt = function
+  | Wire.Int i when i < 0 -> Some (Temp_id (string_of_int i))
+  | Wire.Int i -> Some (Entity_id i)
+  | Wire.Int64 n when Int64.compare n 0L < 0 -> Some (Temp_id (Int64.to_string n))
+  | Wire.Int64 n -> Option.map (fun i -> Entity_id i) (Datascript.Util.int64_to_int n)
+  | Wire.String s -> Some (Temp_id s)
+  | Wire.Keyword "db/current-tx" | Wire.Symbol "db/current-tx" -> Some CurrentTx
+  | Wire.Symbol ("datomic.tx" | "datascript.tx" as s) -> Some (Temp_id s)
+  | Wire.Keyword s -> Some (Ident s)
+  | Wire.Array [ Wire.Keyword a; v ] | Wire.List [ Wire.Keyword a; v ] ->
+      Option.map (fun v' -> Lookup_ref (a, v')) (tx_scalar_value_of_wire_opt v)
+  | _ -> None
+
+and query_value_of_wire_opt = function
+  | Wire.Nil -> Some Nil
+  | Wire.Bool b -> Some (Bool b)
+  | Wire.String s -> Some (String s)
+  | Wire.Int n -> Some (Int64 (Int64.of_int n))
+  | Wire.Int64 n -> Some (Int64 n)
+  | Wire.Float f when Float.is_finite f -> Some (Float f)
+  | Wire.Binary s -> Some (String s)
+  | Wire.Keyword s -> Some (Keyword s)
+  | Wire.Symbol s
+    when String.length s > 0 && s.[0] <> '$' && s <> "%" && s <> "_" ->
+      Some (Symbol s)
+  | Wire.Date_ms ms -> Some (Instant ms)
+  | Wire.Uuid s -> Some (Uuid s)
+  | Wire.Array xs ->
+      let rec map acc = function
+        | [] -> Some (Vector (List.rev acc))
+        | x :: rest -> (
+            match query_value_of_wire_opt x with
+            | Some v -> map (v :: acc) rest
+            | None -> None)
+      in
+      map [] xs
+  | Wire.List xs ->
+      let rec map acc = function
+        | [] -> Some (List (List.rev acc))
+        | x :: rest -> (
+            match query_value_of_wire_opt x with
+            | Some v -> map (v :: acc) rest
+            | None -> None)
+      in
+      map [] xs
+  | _ -> None
+
+and tx_scalar_value_of_wire_opt = function
+  | Wire.Array [ (Wire.Keyword "db/id" | Wire.Symbol "db/id"); ref_w ]
+  | Wire.List [ (Wire.Keyword "db/id" | Wire.Symbol "db/id"); ref_w ] ->
+      Option.map (fun r -> Ref_to r) (tx_entity_ref_of_wire_opt ref_w)
+  | v -> query_value_of_wire_opt v
+
+let direct_vector_tx_op = function
+  | [ Wire.Keyword ("db/add" | "add"); e; Wire.Keyword attr; v ] ->
+      (match tx_entity_ref_of_wire_opt e, tx_scalar_value_of_wire_opt v with
+       | Some e_ref, Some v' -> Some (Add (e_ref, attr, v'))
+       | _ -> None)
+  | [ Wire.Keyword ("db/retract" | "retract"); e; Wire.Keyword attr; v ] ->
+      (match tx_entity_ref_of_wire_opt e, tx_scalar_value_of_wire_opt v with
+       | Some e_ref, Some v' -> Some (Retract (e_ref, attr, Some v'))
+       | _ -> None)
+  | [ Wire.Keyword ("db/retract" | "retract"); e; Wire.Keyword attr ] ->
+      Option.map (fun e_ref -> Retract (e_ref, attr, None))
+        (tx_entity_ref_of_wire_opt e)
+  | [ Wire.Keyword ("db/retractAttribute" | "db.fn/retractAttribute"); e; Wire.Keyword attr ] ->
+      Option.map (fun e_ref -> RetractAttr (e_ref, attr))
+        (tx_entity_ref_of_wire_opt e)
+  | [ Wire.Keyword ("db/retractEntity" | "db.fn/retractEntity"); e ] ->
+      Option.map (fun e_ref -> RetractEntity e_ref)
+        (tx_entity_ref_of_wire_opt e)
+  | [ Wire.Keyword ("db/cas" | "db.fn/cas"); e; Wire.Keyword attr; expected; v ] ->
+      (match
+         tx_entity_ref_of_wire_opt e,
+         (match expected with Wire.Nil -> Some None | _ -> Option.map Option.some (tx_scalar_value_of_wire_opt expected)),
+         tx_scalar_value_of_wire_opt v
+       with
+       | Some e_ref, Some expected', Some v' ->
+           Some (CompareAndSet (e_ref, attr, expected', v'))
+       | _ -> None)
+  | _ -> None
+
+let edn_fallback_calls = Atomic.make 0
+
+let parse_tx_data_fallback (item : Wire.t) : tx_op list =
+  Atomic.incr edn_fallback_calls;
+  Datascript.parse_tx_data_string (tx_edn [ item ])
+
 let tx_ops_of_tx_data (db : db) (tx_data : Wire.t list) : tx_op list =
   List.concat_map
     (fun item ->
@@ -659,8 +695,15 @@ let tx_ops_of_tx_data (db : db) (tx_data : Wire.t list) : tx_op list =
        | Wire.Array [ op; e; a; v; t ] | Wire.List [ op; e; a; v; t ] -> (
            match datom_form_tx_ops op e a v t with
            | Some ops -> ops
-           | None -> Datascript.parse_tx_data_string (tx_edn [ item ]))
-       | _ -> Datascript.parse_tx_data_string (tx_edn [ item ]))
+           | None -> (
+               match direct_vector_tx_op [ op; e; a; v; t ] with
+               | Some op -> [ op ]
+               | None -> parse_tx_data_fallback item))
+       | Wire.Array xs | Wire.List xs -> (
+           match direct_vector_tx_op xs with
+           | Some op -> [ op ]
+           | None -> parse_tx_data_fallback item)
+       | _ -> parse_tx_data_fallback item)
     tx_data
 
 let update_refs_history db txs =

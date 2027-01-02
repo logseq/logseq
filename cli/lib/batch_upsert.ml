@@ -25,7 +25,8 @@ let option_text ids key value =
     | Some flag -> flag
     | None -> invalid (key ^ " must be a boolean") in
   match key with
-  | "restore" | "no-status" | "no-priority" | "no-scheduled" | "no-deadline" ->
+  | "restore" | "no-status" | "no-priority" | "no-scheduled" | "no-deadline"
+  | "no-repeat" | "no-assignee" ->
       if boolean () then Some "true" else None
   | "hide" | "public" -> Some (string_of_bool (boolean ()))
   | "id" | "target-id" ->
@@ -60,6 +61,24 @@ let build config globals ids item =
   let allowed = Cli_parse.allowed_options_for_path path in
   let fields = match Edn_util.as_map item with
     | Some fields -> fields | None -> invalid "Expected an object" in
+  let fields =
+    Vec.concat_map
+      (fun ((field, value) as pair) ->
+        match Edn_util.as_string_like field with
+        | Some "assignee" when kind = "task" -> (
+            match Edn_util.as_vector value with
+            | Some items ->
+                if Vec.is_empty items then invalid "Invalid value for assignee";
+                Vec.map
+                  (fun item ->
+                    match Edn_util.as_string_like item with
+                    | Some text -> (field, Edn_util.string text)
+                    | None -> invalid "Invalid value for assignee")
+                  items
+            | None -> Vec.singleton pair)
+        | _ -> Vec.singleton pair)
+      fields
+  in
   let options = Vec.filter_map (fun (field, value) ->
     match Edn_util.as_string_like field with
     | Some ("op" | "as") -> None

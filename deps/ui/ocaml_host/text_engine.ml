@@ -156,6 +156,7 @@ type t = {
   mutable vector_text_capture : bool;
   mutable vector_text_group : int;
   mutable vector_text_events : vector_text_event list;
+  mutable measured_glyphs : Lui_scene.glyph list * int;
 }
 
 let create_with_coverage ~coverage ~scene ~scale ~store =
@@ -175,7 +176,7 @@ let create_with_coverage ~coverage ~scene ~scale ~store =
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
     input_next = None; input_pan = 0.; input_pan_y = 0.; vector_text_capture = false;
-    vector_text_group = 0; vector_text_events = [] }
+    vector_text_group = 0; vector_text_events = []; measured_glyphs = ([], 0) }
 
 let create = create_with_coverage ~coverage:(fun () -> Host_platform.Grayscale)
 
@@ -316,7 +317,10 @@ let note_batch t store (batch : Lui_protocol.patch_batch) =
       Int_tbl.remove t.font_cache.line_heights id;
       Int_tbl.remove t.flow_placements id;
       Int_tbl.remove t.flow_bodies id;
-      Int_tbl.remove t.flow_candidates id;
+      (* A child can move out of a dropped subtree in this batch. Check
+         its final parentage and properties after applying all operations. *)
+      if Int_tbl.mem t.flow_candidates id then
+        t.flow_candidate_updates <- id :: t.flow_candidate_updates;
       Int_tbl.remove t.editing_layouts id
     in
     let drop_subtree id =
@@ -1033,6 +1037,18 @@ let slot_of t run_font gid sub shade scale scene =
     slot
 
 (* ---- paint hook ---- *)
+
+(* Painting prepends glyphs. Count only the new prefix when the old list
+   is still a tail. A reset or a different scene naturally starts at zero. *)
+let glyph_count t (scene : Lui_scene.t) =
+  let tail, count = t.measured_glyphs in
+  let rec length n glyphs =
+    if glyphs == tail then n + count
+    else match glyphs with [] -> n | _ :: rest -> length (n + 1) rest
+  in
+  let total = length 0 scene.glyphs in
+  if scene.glyphs != tail then t.measured_glyphs <- (scene.glyphs, total);
+  total
 
 (* Emit one positioned glyph; appends to [scene.glyphs] and returns
    whether one was added. *)
@@ -2032,7 +2048,7 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
             | "overline" -> Some (fill y)
             | _ -> None))
           (flow_node_rects t layout range)) body.flow_ranges in
-    let first=List.length scene.glyphs in
+    let first=glyph_count t scene in
     Array.iter (fun (line:Lui_text.line_layout) ->
       let baseline = Float.round (rect.y +. line.ll_baseline *. scale) in
       Array.iter (fun (run:Lui_text.run) -> if not run.rinline then begin
@@ -2049,7 +2065,7 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
               ~gid:glyph.id ~g_y:glyph.y ~fg)) run.glyphs
       end)
         line.ll_line.runs) layout.lay_lines;
-    let last=List.length scene.glyphs in
+    let last=glyph_count t scene in
     let ops =
       if first=last then begin
         rollback_vector_text_group t vector_checkpoint;
@@ -2079,7 +2095,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
             && not (Option.exists ((<>) "") (Lui_store.string_prop store id "text"))
             && Lui_store.string_prop store id "placeholder" = Some s))
   in
-  let gstart = List.length scene.glyphs in
+  let gstart = glyph_count t scene in
   let draw_line (l : Lui_text.line) line_baseline =
     let baseline = Float.round (y0 +. line_baseline *. scale) in
     let lx =
@@ -2116,7 +2132,7 @@ let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
   else
     Array.iter (fun (l : Lui_text.line_layout) -> draw_line l.ll_line l.ll_baseline)
       layout.lay_lines;
-  let gend = List.length scene.glyphs in
+  let gend = glyph_count t scene in
   if gend = gstart then begin
     rollback_vector_text_group t vector_checkpoint;
     []
@@ -2944,7 +2960,7 @@ let gutter_ops t ~color_of ~foreground ~folding region g source =
       (max 0. (right -. region.x -. scale)) (max 0. (region.h -. (2. *. scale))) in
   if rect_empty gutter then []
   else
-    let gstart = List.length scene.glyphs in
+    let gstart = glyph_count t scene in
     let displayed = g.shaped.lay_text in
     let number = ref 0 and source_byte = ref 0 in
     Array.iter (fun (line : Lui_text.line_layout) ->
@@ -2973,7 +2989,7 @@ let gutter_ops t ~color_of ~foreground ~folding region g source =
             digits.runs)
           (Lui_text.shape g.shaped.lay_base (string_of_int !number))
       end) g.shaped.lay_lines;
-    let gend = List.length scene.glyphs in
+    let gend = glyph_count t scene in
     [ input_fill face gutter;
       Glyphs { gstart; gend; gpaint = Solid; gcolor = ink; gcolor2 = ink;
                ggradient = (0., 0., 0., 0.); gwide2 = 0; gopacity = 1. } ]

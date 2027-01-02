@@ -621,10 +621,6 @@ let prime_tree_areas ~current:active blocks =
 
 let prime_tree_in_background ?(current = fun () -> true) blocks =
   let repo = Runtime.repo () in
-  let revision = !primed_revision in
-  let active () =
-    current () && Runtime.repo () = repo && !primed_revision = revision
-  in
   let rec collect rich (block : Model.block) =
     let rich = match block.block_uuid with
       | Some uuid when block_needs_area block && not (block_area_fresh uuid) -> uuid :: rich
@@ -634,6 +630,12 @@ let prime_tree_in_background ?(current = fun () -> true) blocks =
   let uuids = List.rev (List.fold_left collect [] blocks) in
   if uuids <> [] then
     let rec step remaining =
+      (* Each request reads the latest values. Only a change during the
+         request can make its result stale. *)
+      let revision = !primed_revision in
+      let active () =
+        current () && Runtime.repo () = repo && !primed_revision = revision
+      in
       if active () then
         match remaining with
         | [] -> ()
@@ -831,13 +833,14 @@ let area_hit affected key data =
   List.exists
     (fun k ->
       match W.elems k with
+      | W.Keyword "children" :: W.Uuid u :: _ -> area_displays_value data u
+      | W.Keyword ("page-lookup" | "entity") :: W.Uuid u :: _ ->
+          u = uuid || area_displays_value data u
       | W.Keyword ("property-config" | "class-tree" | "page-lookup")
         :: _ ->
           true
       | W.Keyword "display-properties" :: W.Uuid u :: _ -> u = uuid
       | W.Keyword "bidirectional" :: W.Uuid u :: _ -> u = uuid
-      | W.Keyword "entity" :: W.Uuid u :: _ ->
-          u = uuid || area_displays_value data u
       | _ -> false)
     affected
 

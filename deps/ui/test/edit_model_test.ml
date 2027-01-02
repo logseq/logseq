@@ -29,6 +29,10 @@ let check_runs name s =
        rs)
 
 let test_byte_exact () =
+  List.iter (fun (name, s) ->
+    check_runs (name ^ " with Unicode") ((U.Bytes.rare_nfd ^ " ") ^ s ^ (" " ^ U.Bytes.woman_technologist_medium ^ U.Bytes.arabic)))
+    [ "reference", ("[[" ^ U.Bytes.jamo ^ U.Bytes.un_flag ^ "]]"); "tag", ("#" ^ U.Bytes.hebrew); "emphasis", ("**" ^ U.Bytes.devanagari ^ "**")
+    ; "link", ("[" ^ U.Bytes.thai ^ "](https://example.org)"); "code", ("`" ^ U.Bytes.han ^ U.Bytes.airplane ^ "`") ];
   List.iter
     (fun (name, s) -> check_runs name s)
     [ "plain", "plain text"
@@ -61,6 +65,12 @@ let run_desc (r : R.run) =
 let show_runs rs = String.concat " " (List.map run_desc rs)
 
 let test_rendered_copy () =
+  List.iter (fun label ->
+    let link = "[" ^ label ^ "](https://example.org)" in
+    let source = "before " ^ link ^ " after" in
+    eqs "Unicode rendered link preserves destination" link
+      (R.rendered_copy ~source ~before:"before " ~selected:label ~after:" after"))
+    [U.Bytes.rare_nfd; (U.Bytes.arabic ^ " " ^ U.Bytes.hebrew); (U.Bytes.jamo ^ U.Bytes.woman_technologist_medium); U.Bytes.indic_thai];
   let link = "[site](https://example.org)" in
   let source = (U.Bytes.chinese_grin ^ " ") ^ link ^ " and **bold** with `code`" in
   let copy = R.rendered_copy ~source in
@@ -265,6 +275,17 @@ let test_caret_moves () =
 (* ---------- deletes ---------- *)
 
 let test_deletes () =
+  List.iter (fun label ->
+    let prefix = (U.Bytes.rare_nfd ^ " ") in
+    let reference = "[[" ^ label ^ "]]" in
+    let m = M.create (prefix ^ reference ^ (" " ^ U.Bytes.un_flag)) in
+    let pos = String.length prefix in
+    let back = M.delete_backward {m with M.caret = pos + String.length reference} in
+    let forward = M.delete_forward {m with M.caret = pos} in
+    eqs "Unicode atomic backward delete" (prefix ^ (" " ^ U.Bytes.un_flag)) back.source;
+    eqs "Unicode atomic forward delete" back.source forward.source;
+    eqi "Unicode atomic delete caret" pos back.caret)
+    [U.Bytes.rare_nfd; (U.Bytes.arabic ^ " " ^ U.Bytes.hebrew); (U.Bytes.jamo ^ U.Bytes.woman_technologist_medium); U.Bytes.indic_thai];
   (* atomic boundary: caret right after [[x]] removes the whole run *)
   let m = { (M.create "a [[x]] b") with M.caret = 7 } in
   let m = M.delete_backward m in
@@ -347,6 +368,15 @@ let test_insert_keymap () =
   check "alt-bs word" (a8 = M.Delete M.D_word_backward)
 
 let test_composition () =
+  List.iter (fun (units, text, width) ->
+    let started = M.composition_begin (M.create ~units "ac") 1 in
+    let pending = M.composition_update started ~text in
+    check "Unicode composition range" (M.composition_range pending = Some (1, 1 + width));
+    eqs "Unicode cancel" "ac" (M.composition_cancel pending).source;
+    let committed = M.composition_commit pending text in
+    eqs "Unicode commit" ("a" ^ text ^ "c") committed.source;
+    eqi "Unicode commit caret" (1 + width) committed.caret)
+    [ M.Bytes, U.Bytes.han_nfd_emoji, 21; M.U16, U.han_nfd_emoji, 10 ];
   let m = M.create "ac" in
   let m = M.composition_begin m 1 in
   check "composing" (M.composing m);
@@ -394,9 +424,9 @@ let test_set_markup_collapsed_caret () =
   check "markup conversion does not select the reference"
     (not (M.has_selection converted))
 
-let test_source_replacement () =
-  let before = "prefix short suffix" in
-  let after = "prefix canonical title suffix" in
+let test_source_replacement (original, replacement) =
+  let before = "prefix " ^ original ^ " suffix" in
+  let after = "prefix " ^ replacement ^ " suffix" in
   let m =
     M.select (M.create before) ~anchor:2
       ~focus:(String.length before - 3)
@@ -424,17 +454,19 @@ let test_double_click () =
     ; "one  two", 4, 2, Some (3, 5)
     ; "", 0, 2, None
     ; "中文 word", 7, 2, Some (7, 11)
+    ; (U.Bytes.rare_nfd_emoji ^ " word"), 23, 2, Some (23, 27)
+    ; (U.Bytes.rare_nfd_emoji ^ " word"), 23, 3, Some (0, 27)
     ; "one two", 4, 3, Some (0, 7)
     ]
 
 let test_unicode_sequences () =
   let open Unicode_edits in
-  let exercise units convert index seed =
+  let exercise alphabet units convert index seed =
     let model = ref (M.create ~units "") in
     let mode = match units with M.Bytes -> "bytes" | M.U16 -> "UTF-16" in
     let target = "Run node deps/ui/_build/default/test/ui_test/test/test_main.js (Edit_model "
                  ^ mode ^ "), failing prefix" in
-    run ~target ~seed ~steps:64 (fun first last replacement expected caret ->
+    run ~alphabet ~target ~seed ~steps:64 (fun first last replacement expected caret ->
         let lo = index first and hi = index last in
         let selected = M.select !model ~anchor:hi ~focus:lo in
         let range = if lo = hi then None else Some (lo, hi) in
@@ -443,15 +475,17 @@ let test_unicode_sequences () =
         if !model.source <> convert expected then failwith "source";
         if !model.caret <> index caret || M.has_selection !model then failwith "caret")
   in
-  for seed = 0 to 15 do
-    exercise M.Bytes Fun.id (fun p -> p.bytes) seed;
-    exercise M.U16 (fun s -> Ui_text.of_utf8 s |> Ui_text.to_string) (fun p -> p.units) seed
-  done
+  List.iter (fun chars ->
+    for seed = 0 to 15 do
+      exercise chars M.Bytes Fun.id (fun p -> p.bytes) seed;
+      exercise chars M.U16 (fun s -> Ui_text.of_utf8 s |> Ui_text.to_string) (fun p -> p.units) seed
+    done) [alphabet; extended_alphabet]
 
 let run () =
   test_unicode_sequences ();
   test_set_markup_collapsed_caret ();
-  test_source_replacement ();
+  List.iter test_source_replacement
+    ["short", "canonical title"; (U.Bytes.jamo ^ U.Bytes.e_nfd ^ U.Bytes.yosh), (U.Bytes.woman_technologist_medium ^ " " ^ U.Bytes.hebrew ^ " " ^ U.Bytes.un_flag)];
   test_double_click ();
   test_byte_exact ();
   test_run_kinds ();

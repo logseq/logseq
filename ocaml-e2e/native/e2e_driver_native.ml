@@ -3,6 +3,9 @@
 open Fest.Promise
 module Json = Js.Json
 
+(* The SDL host reports caret offsets in UTF-8 bytes, not JS code units. *)
+external utf8_length : string -> int = "byteLength" [@@mel.scope "Buffer"]
+
 external promise_error_code : Js.Promise.error -> string option = "code"
 [@@mel.get]
 
@@ -152,7 +155,7 @@ let click_node fixture description resolve =
   in
   loop ()
 
-let search_result_key ~nodes_only title nodes =
+let find_highlighted_title title nodes resolve =
   let by_id = Hashtbl.create (List.length nodes) in
   let children = Hashtbl.create 32 in
   List.iter (fun node ->
@@ -164,14 +167,6 @@ let search_result_key ~nodes_only title nodes =
     | _ -> ()) nodes;
   let parent node = Option.bind (parent_id node) (Hashtbl.find_opt by_id) in
   let visible node = optional node "rect" <> None in
-  let rec row_key node =
-    match Option.bind (optional node "cmdkItemKey") Json.decodeString with
-    | None -> Option.bind (parent node) row_key
-    (* A recently updated page can match before the query finishes. *)
-    | Some key when visible node && (not nodes_only || String.starts_with ~prefix:"node-" key) ->
-        Some key
-    | Some _ -> None
-  in
   let text node =
     Option.bind (optional node "text") Json.decodeString |> Option.value ~default:""
   in
@@ -185,7 +180,19 @@ let search_result_key ~nodes_only title nodes =
         && not (Option.exists (fun p -> string p "kind" = "text") (parent node))
   in
   List.find_map (fun node ->
-    if string node "kind" = "text" && matches node then row_key node else None) nodes
+    if string node "kind" = "text" && matches node then resolve parent visible node else None) nodes
+
+let search_result_key ~nodes_only title nodes =
+  find_highlighted_title title nodes (fun parent visible node ->
+    let rec row_key node =
+      match Option.bind (optional node "cmdkItemKey") Json.decodeString with
+      | None -> Option.bind (parent node) row_key
+      (* A recently updated page can match before the query finishes. *)
+      | Some key when visible node && (not nodes_only || String.starts_with ~prefix:"node-" key) ->
+          Some key
+      | Some _ -> None
+    in
+    row_key node)
 
 let of_fixture fixture =
   let booted = ref false in
@@ -320,7 +327,14 @@ let of_fixture fixture =
     let* () = type_text "[" in
     let* () = type_text block_text in
     click_node ("Node reference result " ^ block_text)
-      (scoped_node (has_text block_text) (identifier_starts_with "ac-"))
+      (fun () ->
+        let* nodes = tree ~visible:false [] in
+        Js.Promise.resolve (find_highlighted_title block_text nodes (fun parent visible node ->
+          let rec row node =
+            if visible node && identifier_starts_with "ac-" node then Some node
+            else Option.bind (parent node) row
+          in
+          row node)))
   in
   let wait_for_block_reference ~block_text =
     let* _ = find_scoped_node ("rendered block reference " ^ block_text)
@@ -458,7 +472,7 @@ let of_fixture fixture =
         booted := true;
         Js.Promise.resolve ()
     in
-    let title = "page " ^ Native_fixture.random_uuid () in
+    let title = Const.name ("page " ^ Native_fixture.random_uuid ()) in
     let* () = search title in
     let* () = click_search_result (Printf.sprintf "Create page called '%s'" title) in
     let* _ = await_page title in
@@ -473,7 +487,7 @@ let of_fixture fixture =
         match optional snapshot "editing" with
         | Some editor
           when string editor "uuid" = uuid
-               && int editor "caret" = String.length (string editor "text") ->
+               && int editor "caret" = utf8_length (string editor "text") ->
             Js.Promise.resolve (Some ())
         | _ -> Js.Promise.resolve None)
     in
@@ -549,17 +563,22 @@ let of_fixture fixture =
       Js.Promise.resolve (if optional current "editing" = None && saved then Some () else None))
   in
   let select_blocks count =
-    let rec extend remaining =
-      if remaining = 0 then Js.Promise.resolve ()
+    let rec extend size =
+      let* () = until "selected blocks" (fun () ->
+        let* snapshot = state () in
+        Js.Promise.resolve (if List.length (list snapshot "selected") = size then Some () else None))
+      in
+      if size = count then Js.Promise.resolve ()
       else
         let* () = press_key "Shift+ArrowUp" in
-        extend (remaining - 1)
+        extend (size + 1)
     in
     if count < 0 then invalid_arg "Negative native block selection count";
-    let* () = extend count in
-    until "selected blocks" (fun () ->
-      let* snapshot = state () in
-      Js.Promise.resolve (if List.length (list snapshot "selected") >= count then Some () else None))
+    if count = 0 then Js.Promise.resolve ()
+    else
+      (* Escape saves the active editor and selects its block before extension. *)
+      let* () = exit_edit () in
+      extend 1
   in
   { E2e_driver.new_page
   ; current_page_name = (fun () ->

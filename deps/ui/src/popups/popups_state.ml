@@ -263,7 +263,8 @@ type t =
   ; cm_epoch : int ref
   ; cm_space_epoch : int option ref
   ; cache_repo : string option ref
-  ; page_exact_titles : string list ref (* parentless internal pages/journals *)
+  ; mutable slash_values : Wire.t list * Wire.t list
+  ; page_exact_titles : (string, unit) Hashtbl.t (* parentless internal pages/journals *)
   ; tag_titles : tag_choice list ref
   ; tag_page_class : tag_choice list ref
     (* cljs get-matched-classes: Page is only a # candidate while a
@@ -289,7 +290,8 @@ let make scheduler : t =
   ; cm_epoch = ref 0
   ; cm_space_epoch = ref None
   ; cache_repo = ref None
-  ; page_exact_titles = ref []
+  ; slash_values = [], []
+  ; page_exact_titles = Hashtbl.create 32
     ; tag_titles = ref []
     ; tag_page_class = ref []
     ; tag_exact_titles = ref []
@@ -456,6 +458,7 @@ let invalidate_query t =
 
 let invalidate_ac t =
   invalidate_query t;
+  t.slash_values <- [], [];
   incr t.session
 
 let ac_keys = Keymap_data.chord ()
@@ -536,8 +539,8 @@ let () = Editor_state.on_edit_exit (fun ~scope uuid ->
 (* title + blocks of the page a .preview-ref-link points at — same bare
    uuid/name ref as sidebar_state.fetch_blocks *)
 
-let preview_ref_counts repo blocks =
-  (let* counts = Outliner_ops.tree_ref_counts repo blocks in
+let preview_ref_counts ~current repo blocks =
+  (let* counts = Outliner_ops.tree_ref_counts ~current repo blocks in
    let positive = Hashtbl.fold (fun uuid n acc ->
      if n > 0 then (uuid, n) :: acc else acc) counts [] in
    Js.Promise.resolve (Some positive))
@@ -545,41 +548,33 @@ let preview_ref_counts repo blocks =
       Ui_services.log_error ("preview reference counts failed",error);
       Js.Promise.resolve None)
 
-let fetch_preview repo name : preview_content Js.Promise.t =
-  let* info =
-    Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo)
-      (Wire.page_ref name)
-  in
-  Outliner_ops.check_loader_result info;
+let fetch_preview ~current repo name =
+  let target = Wire.page_ref name in
+  let route_info ref_v =
+    let* info = Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo) ref_v in
+    Outliner_ops.check_loader_result info;
+    Js.Promise.resolve info in
+  let* info = route_info target in
+  if not (current ()) then Js.Promise.resolve None else
   let root = Decode.page_of_summary info in
-  let* w =
-    Runtime.invoke3 "thread-api/get-page-blocks-tree"
-      (Wire.String repo) (Wire.page_ref name) Wire.Nil
-  in
-  Outliner_ops.check_loader_result w;
+  let* w = Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo) target Wire.Nil in
+  if not (current ()) then Js.Promise.resolve None else
+  let () = Outliner_ops.check_loader_result w in
   let blocks = Decode.blocks_of_wire w in
-  let* page = match Wire.page_ref name with
-    | Wire.Uuid uuid ->
-        let* parent = Runtime.invoke2 "thread-api/get-block-page-info"
-          (Wire.String repo) (Wire.Uuid uuid) in
-        Outliner_ops.check_loader_result parent;
-        (match Wire.map_get_uuid parent "block/uuid" with
-         | Some parent_uuid when parent_uuid <> uuid ->
-             let* parent_info = Runtime.invoke2 "thread-api/get-page-route-info"
-               (Wire.String repo) (Wire.Uuid parent_uuid) in
-             Outliner_ops.check_loader_result parent_info;
-             Js.Promise.resolve (Decode.page_of_summary parent_info)
-         | _ -> Js.Promise.resolve root)
-    | _ -> Js.Promise.resolve root
-  in
-  let* counts = preview_ref_counts repo blocks in
+  let* page = match target, Wire.map_get_uuid info "block-page-uuid" with
+    | Wire.Uuid uuid, Some parent when parent <> uuid ->
+        let* parent_info = route_info (Wire.Uuid parent) in
+        Js.Promise.resolve (Decode.page_of_summary parent_info)
+    | _ -> Js.Promise.resolve root in
+  if not (current ()) then Js.Promise.resolve None else
+  let* counts = preview_ref_counts ~current repo blocks in
   Js.Promise.resolve
-    { pc_title = (match page with Some page -> page.Model.page_title | None -> name)
-    ; pc_page = page
-    ; pc_root_uuid = Option.bind root (fun page -> page.Model.page_uuid)
-    ; pc_blocks = blocks
-    ; pc_ref_counts = counts
-    }
+    (if not (current ()) then None else
+     Some { pc_title = (match page with Some page -> page.Model.page_title | None -> name)
+          ; pc_page = page
+          ; pc_root_uuid = Option.bind root (fun page -> page.Model.page_uuid)
+          ; pc_blocks = blocks
+          ; pc_ref_counts = counts })
 
 let ac_class_of_kind = function
   | Slash -> "cp__commands-slash"
@@ -999,6 +994,8 @@ let node_search_text item =
   item.ai_label ^ " " ^
     (if Str_util.starts_with_ci item.ai_key "nlp:" then item.ai_english else "")
 
+let exact_title_key = S.lowercase_ascii
+
 let page_items_for t kind q =
   let q = String.trim q in
   let act_of title =
@@ -1053,17 +1050,15 @@ let page_items_for t kind q =
   in
   (* cljs <get-block by name is case-insensitive; suppress New page/tag
      when an exact parentless page/journal (or class/alias) exists. *)
-  let title_eq a b =
-    S.equal (S.lowercase_ascii a) (S.lowercase_ascii b)
-  in
+  let query_key = exact_title_key q in
   let exact =
     match kind with
     | Tag_search ->
         (* cljs search-pages db-tag?: the "New tag" row is suppressed when
            the query exactly names an existing class (internal ones like
            Page count) or a class alias *)
-        List.exists (fun ti -> title_eq ti q) !(t.tag_exact_titles)
-    | _ -> List.exists (fun ti -> title_eq ti q) !(t.page_exact_titles)
+        List.exists (fun ti -> exact_title_key ti = query_key) !(t.tag_exact_titles)
+    | _ -> Hashtbl.mem t.page_exact_titles query_key
   in
   (* Tag completion prefers reuse. Page completion retains its prefix rule. *)
   let with_new xs =
@@ -1203,32 +1198,31 @@ let wrapped_page_results ac items =
     | None -> None in
   { ac with items; chosen = Option.value chosen ~default:0; previous_results = None }
 
+let slash_results t query =
+  let statuses, priorities = t.slash_values in
+  filter_slash_result query (slash_items ~statuses ~priorities ~has_heading:(editing_has_heading ()))
+
+let update_slash t ac query =
+  match slash_results t query with
+  | Slash_close -> close_ac t
+  | Slash_items items -> set_ac t (Some { ac with query; items; chosen = 0 })
+
+let load_slash_values t =
+  let graph = repo () and session = !(t.session) in
+  ignore (let* values = Js.Promise.all [|
+    Properties_data.closed_values (Wire.Keyword "logseq.property/status");
+    Properties_data.closed_values (Wire.Keyword "logseq.property/priority") |] in
+    (match (get t).ac with
+     | Some current when session = !(t.session) && graph = repo () && current.kind = Slash ->
+         t.slash_values <- Wire.elems values.(0), Wire.elems values.(1);
+         update_slash t current current.query
+     | _ -> ());
+    Js.Promise.resolve ())
+
 let refresh_items t ac =
   match ac.kind with
   | Slash ->
-      let graph = repo () and session = !(t.session) in
-      let slash_pool ~statuses ~priorities =
-        slash_items ~statuses ~priorities ~has_heading:(editing_has_heading ())
-      in
-      let apply_slash_filter current query statuses priorities =
-        match filter_slash_result query (slash_pool ~statuses ~priorities) with
-        | Slash_close -> close_ac t
-        | Slash_items items ->
-            set_ac t (Some { current with query; items; chosen = 0 })
-      in
-      ignore (let* values = Js.Promise.all [|
-        Properties_data.closed_values (Wire.Keyword "logseq.property/status");
-        Properties_data.closed_values (Wire.Keyword "logseq.property/priority") |] in
-        (match (get t).ac with
-         | Some current when session = !(t.session) && graph = repo ()
-              && current.kind = Slash && current.auuid = ac.auuid
-              && current.query = ac.query ->
-             apply_slash_filter current current.query
-               (Wire.elems values.(0)) (Wire.elems values.(1))
-         | _ -> ());
-        Js.Promise.resolve ());
-      (match filter_slash_result ac.query
-               (slash_pool ~statuses:[] ~priorities:[]) with
+      (match slash_results t ac.query with
        | Slash_close -> { ac with items = []; chosen = 0 }
        | Slash_items items -> { ac with items })
   | Page_ref when wrapped_page ac ->
@@ -1337,20 +1331,18 @@ let load_page_titles t =
                 "[:find ?title :where (or [?page :block/tags :logseq.class/Page] [?page :block/tags :logseq.class/Journal]) [?page :block/title ?title] (not [?page :block/parent])]" ])
      in
      if session = !(t.session) && graph = repo () then (
-     t.page_exact_titles :=
-       List.filter_map
-         (fun row ->
-           match Wire.elems row with
-           | [ Wire.String title ] -> Some title
-           | _ -> None)
-         (Wire.elems exact);
+     Hashtbl.reset t.page_exact_titles;
+     List.iter (fun row ->
+       match Wire.elems row with
+       | [ Wire.String title ] -> Hashtbl.replace t.page_exact_titles (exact_title_key title) ()
+       | _ -> ()) (Wire.elems exact);
      (match (get t).ac with
       | Some ({ kind = Page_ref; query; _ } as ac) when String.trim query <> "" ->
           (* The title index only affects whether creation is offered.
              Its arrival must not restart or replace the node search. *)
-          let normalized = S.lowercase_ascii (String.trim query) in
+          let normalized = exact_title_key (String.trim query) in
           if not (wrapped_page ac) &&
-             List.exists (fun title -> S.lowercase_ascii title = normalized) !(t.page_exact_titles) then
+             Hashtbl.mem t.page_exact_titles normalized then
             let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
             set_ac t (Some { ac with items = renumber items; chosen = 0 })
       | Some ({ kind = Page_ref | Tag_search; _ } as ac) ->
@@ -1421,55 +1413,28 @@ let load_tag_titles t =
     | Some u -> not (Editor_actions.anchor_is_page_title u)
     | None -> false
   in
-  let wopts extra =
-    Wire.Map
-      (List.map
-         (fun (k, v) -> (Wire.kw k, v))
-         ([ ("except-root-class?", Wire.Bool true) ]
-          @ extra))
-  in
+  let ident row = Option.bind (Wire.get row "db/ident") Wire.as_keyword in
   ignore
     ((let* w =
-       Runtime.invoke2 "thread-api/get-all-classes"
-         (Wire.String graph)
-         (wopts [ ("except-private-tags?", Wire.Bool true) ])
+       Runtime.invoke2 "thread-api/get-all-classes" (Wire.String graph)
+         (Wire.Map [ Wire.kw "except-root-class?", Wire.Bool true
+                   ; Wire.kw "except-private-tags?", Wire.Bool false ])
      in
-     let rows = Wire.elems w in
-     let* () =
-       let titles = class_titles_of rows in
-       (* the full class list (private tags included) feeds only
-          tag_exact_titles; Page is kept separately and only joins the
-          fuzzy candidates for a non-empty query on a non-page block
-          (cljs get-matched-classes / empty search-pages). *)
-       let* w2 =
-         Runtime.invoke2 "thread-api/get-all-classes"
-           (Wire.String graph)
-           (wopts [ ("except-private-tags?", Wire.Bool false) ])
-       in
-       let rows2 = Wire.elems w2 in
-       if session = !(t.session) && graph = repo () then (
+     if session = !(t.session) && graph = repo () then (
+       let public, private_rows = List.partition (fun row ->
+         not (Option.exists Model.private_tag_ident (ident row))) (Wire.elems w) in
+       let titles = class_titles_of public in
        t.tag_titles := titles;
+       (* Private names and aliases suppress duplicate creation without
+          appearing among the public matches. *)
        t.tag_exact_titles :=
          List.concat_map
-           (fun choice ->
-              choice.title
-              :: (match choice.alias with Some alias -> [ alias ] | None -> []))
-           (class_titles_of rows2);
+           (fun choice -> choice.title :: Option.to_list choice.alias)
+           (titles @ class_titles_of private_rows);
        t.tag_page_class :=
          if editing_block then
-           let page_class =
-             List.filter
-               (fun r ->
-                 (* entity_map_wire emits db/ident as a keyword
-                    value, not a string *)
-                 Wire.get r "db/ident"
-                 = Some (Wire.Keyword "logseq.class/Page"))
-               rows2
-           in
-           class_titles_of page_class
+           class_titles_of (List.filter (fun row -> ident row = Some "logseq.class/Page") private_rows)
          else []);
-       Js.Promise.resolve ()
-     in
      (match (get t).ac with
       | _ when session <> !(t.session) || graph <> repo () -> ()
       | Some ({ kind = Tag_search; _ } as ac) ->
@@ -1612,17 +1577,7 @@ let ac_update t ac q =
           let items = emoji_items (List.map fst entries) in
           set_ac t (Some { current with items; previous_results = None })
       | _ -> ())
-  end else if ac.kind = Slash then
-    match
-      filter_slash_result q
-        (slash_items ~statuses:[] ~priorities:[]
-           ~has_heading:(editing_has_heading ()))
-    with
-    | Slash_close -> close_ac t
-    | Slash_items items ->
-        set_ac t (Some { ac with query = q; chosen = 0; items });
-        (* async refresh with status/priority closed values *)
-        ignore (refresh_items t { ac with query = q; chosen = 0; items })
+  end else if ac.kind = Slash then update_slash t ac q
   else if (ac.kind = Page_ref || ac.kind = Embed_ref) && String.trim q <> "" then begin
     let previous_results = Some (displayed_results ac) in
     let next = refresh_items t { ac with query = q; chosen = 0; previous_results } in
@@ -1652,7 +1607,7 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   let graph = repo () in
   if !(t.cache_repo) <> Some graph then (
     t.cache_repo := Some graph;
-    t.page_exact_titles := [];
+    Hashtbl.reset t.page_exact_titles;
     t.tag_titles := [];
     t.tag_page_class := [];
     t.tag_exact_titles := [];
@@ -1706,6 +1661,7 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
+  if kind = Slash then load_slash_values t;
   if kind = Template_search then load_templates t;
   position_ac t ac
   end
@@ -3150,8 +3106,8 @@ let move_chosen t dir =
 
 let set_chosen t i =
   match selectable_ac t with
-  | Some ac -> set_ac t (Some { ac with chosen = i })
-  | None -> ()
+  | Some ac when ac.chosen <> i -> set_ac t (Some { ac with chosen = i })
+  | _ -> ()
 ;;
 
 let defer_embed t ac complete =

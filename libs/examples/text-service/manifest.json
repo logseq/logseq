@@ -1,0 +1,9 @@
+{
+  "id": "text-service",
+  "name": "Text Service",
+  "version": "1.0.0",
+  "description": "Expose an echo method to approved plugins.",
+  "main": "main.mjs",
+  "capabilities": ["local-services"],
+  "localServices": { "exports": ["text-service/text/1/echo"] }
+}

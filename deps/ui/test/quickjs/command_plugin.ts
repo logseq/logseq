@@ -187,6 +187,106 @@ void logseq.ready(async () => {
         )
       if (!removeRejected) throw Error('structural built-in tag detach allowed: ' + structural)
     }
+    // Public built-in properties and user-defined properties are writable at instance level.
+    await editor.addBlockTag(block.uuid, taskTag.uuid)
+    await editor.upsertBlockProperty(block.uuid, ':logseq.property/status', 'Done')
+    await editor.upsertBlockProperty(block.uuid, ':logseq.property/priority', 'High')
+    const taskScheduledMs = 1735430400000
+    await editor.upsertBlockProperty(block.uuid, ':logseq.property/scheduled', taskScheduledMs)
+    const storedTaskSched = await logseq.DB.q(
+      `[:find ?v . :in $ ?b :where [?b :logseq.property/scheduled ?v]]`, blockId
+    )
+    if (storedTaskSched !== taskScheduledMs) throw Error('built-in scheduled write failed')
+    await editor.removeBlockProperty(block.uuid, ':logseq.property/scheduled')
+    const clearedTaskSched = await logseq.DB.q(
+      `[:find ?v . :in $ ?b :where [?b :logseq.property/scheduled ?v]]`, blockId
+    )
+    if (clearedTaskSched !== null && clearedTaskSched !== undefined)
+      throw Error('built-in scheduled removal failed')
+    await editor.patchBlockProperties(block.uuid, {
+      ':logseq.property/status': 'Todo',
+      ':logseq.property/deadline': taskScheduledMs + 86400000,
+    })
+    await editor.removeBlockProperty(block.uuid, ':logseq.property/deadline')
+    await editor.removeBlockTag(block.uuid, taskTag.uuid)
+
+    await editor.upsertBlockProperty(block.uuid, ':user.property/portable-note', 'hello')
+    const userNote = await logseq.DB.q(
+      `[:find ?v . :in $ ?b :where [?b :user.property/portable-note ?v]]`, blockId
+    )
+    if (userNote !== 'hello') throw Error('user property write failed')
+    await editor.removeBlockProperty(block.uuid, ':user.property/portable-note')
+
+    // Private built-in, schema-scoped built-in, and other plugins' properties stay protected.
+    for (const [deniedKey, deniedVal] of [
+      [':logseq.property.asset/checksum', 'tampered'],
+      [':logseq.property/enable-history?', true],
+      [':plugin.property.other-plugin/secret', 'leaked'],
+      [':block/tags', 'nope'],
+    ] as const) {
+      const writeDenied = await editor
+        .upsertBlockProperty(block.uuid, deniedKey, deniedVal)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Permission_denied'
+        )
+      if (!writeDenied) throw Error('protected property write allowed: ' + deniedKey)
+      const removeDenied = await editor
+        .removeBlockProperty(block.uuid, deniedKey)
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Permission_denied'
+        )
+      if (!removeDenied) throw Error('protected property removal allowed: ' + deniedKey)
+    }
+    const resetBlockTagsDenied = await editor
+      .upsertBlockProperty(block.uuid, ':block/tags', [], { reset: true })
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Permission_denied'
+      )
+    if (!resetBlockTagsDenied) throw Error('block/tags reset allowed')
+    for (const schemaTarget of [taskTag.uuid, '00000000-0000-0000-0000-000000000118'] as const) {
+      const targetWriteDenied = await editor
+        .upsertBlockProperty(schemaTarget, ':logseq.property/description', 'tampered')
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Permission_denied'
+        )
+      if (!targetWriteDenied) throw Error('schema target property write allowed: ' + schemaTarget)
+      const targetRemoveDenied = await editor
+        .removeBlockProperty(schemaTarget, ':logseq.property/description')
+        .then(
+          () => false,
+          (error) => error instanceof Error && error.message === 'Permission_denied'
+        )
+      if (!targetRemoveDenied) throw Error('schema target property removal allowed: ' + schemaTarget)
+    }
+    const dbIdRejected = await editor
+      .upsertBlockProperty(block.uuid, ':db/id', 3)
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Invalid_request'
+      )
+    if (!dbIdRejected) throw Error('db/id property write allowed')
+    const missingUserPropRejected = await editor
+      .upsertBlockProperty(block.uuid, ':user.property/does-not-exist', 'nope')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Invalid_request'
+      )
+    if (!missingUserPropRejected) throw Error('missing qualified property auto-created')
+    const invalidOwnSuffixRejected = await editor
+      .upsertBlockProperty(block.uuid, ':plugin.property.command-probe/release.v2', 'nope')
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Invalid_request'
+      )
+    if (!invalidOwnSuffixRejected) throw Error('invalid qualified plugin property suffix auto-created')
+    const journalPage = await editor.getBlock('00000000-0000-0000-0000-000000000113')
+    if (!journalPage?.id) throw Error('missing journal page fixture')
+    await editor.upsertBlockProperty(page.uuid, ':block/alias', [journalPage.id], { entityId: true })
+    await editor.upsertBlockProperty(page.uuid, ':block/alias', [], { reset: true })
     await editor.updateBlock(block.uuid, 'updated projection')
     return []
   })

@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Shared behavior scenarios for the merged editor command dispatcher
    (Editor_cmds). One implementation owns the ls:editor-command business
    dispatch on both runtimes; each entry installs the real host adapter
@@ -49,6 +51,9 @@ let run (h : host) =
   c "copy handled"
     (h.run ~command:"copy" ~block:(Some "c1") ~value:None = "handled");
   c "copy writes block title to clipboard" (has "Copy me" (h.clipboard ()));
+  c "Unicode copy handled"
+    (h.run ~command:"copy" ~block:(Some "c2") ~value:None = "handled");
+  c "copy preserves a Unicode block title" (has U.rare_nfd_emoji (h.clipboard ()));
   c "cut handled"
     (h.run ~command:"cut" ~block:(Some "c1") ~value:None = "handled");
   c "delete handled"

@@ -239,6 +239,7 @@ val set_catalog_watch : inst -> W.t list -> bool -> unit
 val clear_resource_watch : inst -> unit
 val set_resource_watch : inst -> W.t list -> bool -> unit
 val watch_entity : inst -> string -> unit
+val catalog_watch_hit : inst -> W.t list -> bool
 val data_watch_hit : inst -> W.t list -> bool
 val resource_watch_hit : inst -> W.t list -> bool
 val get : inst -> vstate
@@ -258,6 +259,7 @@ val start_table_resize :
   vstate -> owner:int -> column:string -> x:float -> width:int -> prefix:int Smap.t -> vstate
 val move_table_resize : vstate -> owner:int -> x:float -> vstate
 val finish_table_resize : vstate -> owner:int -> commit:bool -> vstate
+val table_fit_current : started:vstate -> vstate -> bool
 val sorting_to_wire : sort_item list -> W.t
 val sorting_of_wire : W.t -> sort_item list
 val filters_of_wire : W.t -> filter_clause list * bool

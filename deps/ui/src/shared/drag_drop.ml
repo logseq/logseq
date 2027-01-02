@@ -104,20 +104,21 @@ module Preview = struct
     List.fold_left replace label ['\n'; '\r'; '\t']
     |> String.split_on_char ' ' |> List.filter ((<>) "") |> String.concat " "
 
-  let bounds ~viewport ~measured ~pointer =
+  let bounds ~max_width ~viewport ~measured ~pointer =
     let available = max 0 (int_of_float viewport - 12) in
+    let limit = min available max_width in
     let width = match measured with
-      | Some w -> min available (int_of_float (Float.ceil w) + 2 * (padding + 1))
-      | None -> min available 200 in
+      | Some w -> min limit (int_of_float (Float.ceil w) + 2 * (padding + 1))
+      | None -> min limit 200 in
     width, Float.max 0. (Float.min (pointer +. 14.) (float (available - width)))
 
   let layer : (preview_frame Signal.state * (unit -> unit) * (string -> string * float option)) option ref =
     ref None
 
-  let show ~label:source ~x ~y =
+  let show ?(max_width = max_int) ~x ~y source =
     Option.iter (fun (state, flush, prepare) ->
       let label, measured = prepare source in
-      let width, x = bounds ~viewport:(Ui_services.dom_viewport_width ())
+      let width, x = bounds ~max_width ~viewport:(Ui_services.dom_viewport_width ())
         ~measured ~pointer:x in
       let y = Float.max 0. (Float.min (y +. 12.)
           (Ui_services.dom_viewport_height () -. 40.)) in
@@ -334,7 +335,7 @@ module Pointer = struct
       on_cancel ()
     in
     let preview (event : Ui_services.ev) =
-      if ghost then Preview.show ~label ~x:event.x ~y:event.y;
+      if ghost then Preview.show ~x:event.x ~y:event.y label;
       move event
     in
     let next_frame () =

@@ -458,6 +458,30 @@ let test_all_pages_row_limit_keeps_full_count () =
   str_list_eq' "window titles" (result_titles (db_of conn) result)
     [ "alpha"; "beta" ]
 
+let test_property_window_snapshot_lifetime () =
+  let snapshot = Weak.create 1 in
+  let read_windows () =
+    let db =
+      db_with_string
+        "[[:db/add 10001 :db/ident :user.property/score]
+          [:db/add 10002 :user.property/score 10]
+          [:db/add 10003 :user.property/score 20]]"
+        (db_of (create_conn ()))
+    in
+    let window db offset =
+      Db_view.first_window_feature_row_data db "property-objects" (Some 10001)
+        [ { s_id = "user.property/score"; s_asc = true } ] (Some 1) (Some offset)
+    in
+    check "first property window" (window db 0 = Some (2, [ 10002 ]));
+    check "next property window" (window db 1 = Some (2, [ 10003 ]));
+    let updated = db_with_string "[[:db/add 10002 :user.property/score 30]]" db in
+    check "new snapshot reorders rows" (window updated 0 = Some (2, [ 10003 ]));
+    Weak.set snapshot 0 (Some updated)
+  in
+  read_windows ();
+  Gc.full_major ();
+  check "property windows release the database" (not (Weak.check snapshot 0))
+
 let test_class_objects_row_limit_keeps_full_count () =
   let conn =
     create_conn_with_blocks
@@ -2215,6 +2239,30 @@ let test_missing_and_placeholder_sort_values_stay_last () =
     str_list_eq' "cleared and missing remain last" (result_titles db result)
       ((if asc then ["Early"; "Late"] else ["Late"; "Early"]) @ ["Cleared"; "Missing"])) [true; false]
 
+let test_unlinked_mentions_keep_order_and_follow_snapshot () =
+  let conn = create_conn () in
+  ignore (Datascript.transact_conn_string conn
+    "[{:db/id -1 :block/title \"Needle\" :block/name \"needle\" :block/alias -2}
+      {:db/id -2 :block/title \"Λόγος\" :block/name \"λόγος\"}
+      {:block/title \"Z [needle] discussion\"}
+      {:block/title \"A NEEDLE\"}
+      {:block/title \"B ΛΌΓΟΣ\"}
+      {:block/title \"C needle\" :block/refs -1}
+      {:block/title \"D needle\" :block/page -2}]");
+  let before = db_of conn in
+  let page = Option.get (Ldb.get_page before (String "needle")) in
+  let titles db =
+    Db_view.get_unlinked_references db page.id
+    |> List.filter_map (fun e -> Ldb.string_value e "block/title")
+  in
+  let expected = ["A NEEDLE"; "B ΛΌΓΟΣ"; "Z [needle] discussion"] in
+  str_list_eq' "ordered aliases and excluded links" (titles before) expected;
+  str_list_eq' "repeat expansion" (titles before) expected;
+  ignore (Datascript.transact_conn_string conn "[{:block/title \"F needle\"}]");
+  str_list_eq' "new snapshot includes the edit" (titles (db_of conn))
+    ["A NEEDLE"; "B ΛΌΓΟΣ"; "F needle"; "Z [needle] discussion"];
+  str_list_eq' "prior snapshot unchanged" (titles before) expected
+
 let test_unlinked_references_ignore_node_ids_and_match_aliases () =
   let conn = create_conn () in
   ignore (Datascript.transact_conn_string conn
@@ -2621,7 +2669,8 @@ let test_closed_numeric_property_choices () =
 let () =
   Alcotest.run "db_view"
     [ ( "view_test"
-      , [ Alcotest.test_case "class-objects-property-defaults-filter-and-sort" `Quick test_class_objects_property_defaults_filter_and_sort
+      , [ Alcotest.test_case "property-window-snapshot-lifetime" `Quick test_property_window_snapshot_lifetime
+        ; Alcotest.test_case "class-objects-property-defaults-filter-and-sort" `Quick test_class_objects_property_defaults_filter_and_sort
         ; Alcotest.test_case "class-objects-property-default-skips-non-members" `Quick test_class_objects_property_default_skips_non_members
         ; Alcotest.test_case "closed-numeric-property-choices" `Quick test_closed_numeric_property_choices
         ; Alcotest.test_case "node-choices-keep-distinct-targets" `Quick test_node_choices_keep_distinct_targets
@@ -2635,6 +2684,8 @@ let () =
         ; Alcotest.test_case "code-language-case" `Quick test_code_language_case
         ; Alcotest.test_case "boolean-filters-preserve-clojure-truthiness" `Quick test_boolean_filters_preserve_clojure_truthiness
         ; Alcotest.test_case "missing-and-placeholder-sort-values-stay-last" `Quick test_missing_and_placeholder_sort_values_stay_last
+        ; Alcotest.test_case "unlinked references keep order and follow edits" `Quick
+            test_unlinked_mentions_keep_order_and_follow_snapshot
         ; Alcotest.test_case "unlinked-references-ignore-node-ids-and-match-aliases" `Quick test_unlinked_references_ignore_node_ids_and_match_aliases
         ; Alcotest.test_case
             "get-view-data-journals-returns-ordered-compact-index-test" `Quick

@@ -29,6 +29,7 @@ and conn =
   ; conn_write_fd : Unix.file_descr
   ; conn_mu : Mutex.t
   ; mutable conn_closed : bool
+  ; mutable conn_wake : Unix.file_descr option
   ; mutable conn_fd_closed : bool
   ; mutable conn_writers : int
   ; mutable conn_write_fd_closed : bool
@@ -351,18 +352,23 @@ let write (res : res) (data : string) : unit =
      raise exn);
   Mutex.unlock res.res_mu
 
+(* Closing the write end wakes exactly one asynchronous response waiter.
+   Synchronous handlers never allocate a channel. *)
+let wake_locked conn =
+  Option.iter (fun fd ->
+    conn.conn_wake <- None;
+    Unix.close fd) conn.conn_wake
+
 let res_end (res : res) : unit =
-  Mutex.lock res.res_mu;
-  (try
-     if not res.res_ended then begin
-       res.res_ended <- true;
-       if res.res_chunked then res_send_raw res "0\r\n\r\n";
-       if res.res_close then shutdown_conn res.res_conn
-     end
-   with exn ->
-     Mutex.unlock res.res_mu;
-     raise exn);
-  Mutex.unlock res.res_mu
+  Mutex.protect res.res_mu (fun () ->
+    if not res.res_ended then begin
+      res.res_ended <- true;
+      Fun.protect
+        ~finally:(fun () -> Mutex.protect res.res_conn.conn_mu (fun () -> wake_locked res.res_conn))
+        (fun () ->
+          if res.res_chunked then res_send_raw res "0\r\n\r\n";
+          if res.res_close then shutdown_conn res.res_conn)
+    end)
 
 let req_method (req : req) : string = req.req_method_
 let req_url (req : req) : string = req.req_url_
@@ -394,6 +400,45 @@ let conn_close (conn : conn) : unit =
   srv.srv_conns := List.filter (fun c -> not (c == conn)) !(srv.srv_conns);
   Mutex.unlock srv.srv_mu;
   conn_fire_close conn
+
+let close_after_response res r ~watch_disconnect =
+  let conn = res.res_conn in
+  let channel = Mutex.protect res.res_mu (fun () ->
+    if res.res_ended then `Done res.res_close
+    else Mutex.protect conn.conn_mu (fun () ->
+      if conn.conn_closed then `Done true
+      else
+        let input, output =
+          if Sys.win32 then Unix.socketpair ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0
+          else Unix.pipe ~cloexec:true () in
+        conn.conn_wake <- Some output;
+        `Wait input)) in
+  match channel with
+  | `Done close -> close
+  | `Wait wake ->
+      let cleanup () =
+        Mutex.protect conn.conn_mu (fun () -> wake_locked conn);
+        Unix.close wake in
+      (* A finite response can finish after the client half-closes a pipeline.
+         Streams also need to observe disconnects behind buffered data. *)
+      let rec wait () =
+        let buffered = r.len - r.pos in
+        let watch_peer = buffered = 0 || (watch_disconnect && buffered < Bytes.length r.buf) in
+        let reads = if watch_peer then [wake; conn.conn_fd] else [wake] in
+        match Unix.select reads [] [] (-1.) with
+        | ready, _, _ when List.mem wake ready ->
+            conn_is_closed conn || Mutex.protect res.res_mu (fun () -> res.res_close)
+        | _ ->
+            if r.pos > 0 then Bytes.blit r.buf r.pos r.buf 0 buffered;
+            r.pos <- 0;
+            r.len <- buffered;
+            (match Unix.read conn.conn_fd r.buf buffered (Bytes.length r.buf - buffered) with
+             | 0 -> true
+             | n -> r.len <- buffered + n; wait ()
+             | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ())
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+      in
+      Fun.protect ~finally:cleanup wait
 
 let serve_connection (conn : conn) : unit =
   if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [ Sys.sigpipe ]);
@@ -438,33 +483,19 @@ let serve_connection (conn : conn) : unit =
                       }
                     in
                     if conn_is_closed conn then conn_close conn
-                    else
-                    (try conn.conn_server.srv_handler req res
-                     with exn ->
-                       (try if not res.res_head_sent then write_head res ~status:500 ~headers:[]
-                        with _ -> ());
-                       (try res_end res with _ -> ());
-                       log_error exn);
-                    if res.res_ended && not res.res_close then loop ()
-                    else if conn.conn_closed then conn_close conn
-                    else if res.res_ended && res.res_close then conn_close conn
-                    else
-                      let rec wait_end () =
-                        if res.res_ended then
-                          if res.res_close then conn_close conn else loop ()
-                        else if conn.conn_closed then conn_close conn
-                        else
-                          match
-                            (try Unix.select [ conn.conn_fd ] [] [] 5.0
-                             with Unix.Unix_error _ -> ([], [], []))
-                          with
-                          | [], _, _ -> wait_end ()
-                          | _ -> (
-                              match reader_fill r with
-                              | false -> conn_close conn
-                              | true -> wait_end ())
-                      in
-                      wait_end ())))
+                    else begin
+                      let callbacks = !(conn.conn_on_close) in
+                      (try conn.conn_server.srv_handler req res
+                       with exn ->
+                         (try
+                            if not (Mutex.protect res.res_mu (fun () -> res.res_head_sent)) then
+                              write_head res ~status:500 ~headers:[]
+                          with _ -> ());
+                         (try res_end res with _ -> ());
+                         log_error exn);
+                      let watch_disconnect = callbacks != !(conn.conn_on_close) in
+                      if close_after_response res r ~watch_disconnect then conn_close conn else loop ()
+                    end)))
   in
   try loop () with _ -> conn_close conn
 
@@ -535,6 +566,7 @@ let accept_loop (server : server) (listen_fd : Unix.file_descr) : unit =
                      ; conn_write_fd = write_fd
                      ; conn_mu = Mutex.create ()
                      ; conn_closed = false
+                     ; conn_wake = None
                      ; conn_fd_closed = false
                      ; conn_writers = 0
                      ; conn_write_fd_closed = false
@@ -607,6 +639,7 @@ let close (server : server) : unit =
     (fun conn ->
       Mutex.lock conn.conn_mu;
       conn.conn_closed <- true;
+      wake_locked conn;
       if not conn.conn_fd_closed then
         (try Unix.shutdown conn.conn_fd Unix.SHUTDOWN_ALL
          with Unix.Unix_error _ -> ());

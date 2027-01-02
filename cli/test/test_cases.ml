@@ -31,10 +31,10 @@ let bot_result =
     memory_id = "44444444-4444-4444-8444-444444444444" }
 
 let () =
-  test "Journal bot checkpoints missing startup sessions and runs only new input"
-    (fun () ->
+  with_unicode test "Journal bot checkpoints missing startup sessions and runs only new input"
+    (fun suffix ->
       let open Bot_session_manager in
-      let original = bot_input 1L "original" in
+      let original = bot_input 1L ("original" ^ suffix) in
       let startup = [ { root = bot_key.root; input = original } ] in
       let manager =
         initial { graph = bot_key.graph; bot_page = bot_key.bot_page; startup }
@@ -54,11 +54,11 @@ let () =
       in
       let follow_up_id = "55555555-5555-4555-8555-555555555555" in
       let follow_up =
-        { (bot_input 2L "original with follow-up") with
+        { (bot_input 2L ("original" ^ suffix ^ " with follow-up")) with
           human_blocks = [ bot_key.root; follow_up_id ] }
       in
       let new_root = "66666666-6666-4666-8666-666666666666" in
-      let new_input = { (bot_input 2L "new request") with human_blocks = [ new_root ] } in
+      let new_input = { (bot_input 2L ("new request" ^ suffix)) with human_blocks = [ new_root ] } in
       let roots = [ { root = bot_key.root; input = follow_up };
                     { root = new_root; input = new_input } ] in
       let reopened_scan = step manager (Journal_observed { sequence = 1; roots }) in
@@ -79,14 +79,14 @@ let () =
           expect_start added New new_input new_root
       | _ -> fail_test "Expected to open both Journal sessions");
 
-  test "Journal bot resumes edits after restarting without replaying a published turn"
-    (fun () ->
+  with_unicode test "Journal bot resumes edits after restarting without replaying a published turn"
+    (fun suffix ->
       let directory = temp_dir "logseq-cli-bot-restart-" in
       Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
           let store = Bot_store.{ directory } in
           let open Bot_session in
           let state = initial (empty bot_key) |> Result.get_ok in
-          let started = step state (Observed (bot_input 1L "original")) in
+          let started = step state (Observed (bot_input 1L ("original" ^ suffix))) in
           match started.effects with
           | Start { run; _ } :: _ ->
               let running = (step started.next (Thread_bound (run, bot_thread))).next in
@@ -94,18 +94,18 @@ let () =
               let published = (step ready (Publication_finished (run, Committed 2L))).next in
               Bot_store.save store bot_key (snapshot published);
               let restored = Bot_store.load store bot_key |> Option.get |> initial |> Result.get_ok in
-              (match ((step restored (Observed (bot_input 3L "original"))).effects,
-                      (step restored (Observed (bot_input 4L "edited"))).effects) with
+              (match ((step restored (Observed (bot_input 3L ("original" ^ suffix)))).effects,
+                      (step restored (Observed (bot_input 4L ("edited" ^ suffix)))).effects) with
               | [], [ Start { thread = Some id; _ } ] when id = bot_thread -> ()
               | _ -> fail_test "Expected no replay and one resumed turn for the edit")
           | _ -> fail_test "Expected a new turn"));
 
-  test "Scheduled Bot publication survives restart and only human tasks resume its thread"
-    (fun () ->
+  with_unicode test "Scheduled Bot publication survives restart and only human tasks resume its thread"
+    (fun suffix ->
       let open Bot_session in
       let task = "55555555-5555-4555-8555-555555555555" in
       let origin = Scheduled { task; scheduled_ms = 1797300000000L; journal_day = 20261215 } in
-      let request = { (bot_input 1L "daily brief") with origin; human_blocks = [ task ] } in
+      let request = { (bot_input 1L ("daily brief" ^ suffix)) with origin; human_blocks = [ task ] } in
       let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
       let run = match started.effects with
         | Start { run; _ } :: _ -> run
@@ -127,14 +127,14 @@ let () =
       | Start { thread = Some id; _ } :: _ when id = bot_thread -> ()
       | _ -> fail_test "Expected the human follow-up to resume the same thread");
 
-  test "Bot scheduling requests reject invalid recurrence and survive publication recovery"
-    (fun () ->
+  with_unicode test "Bot scheduling requests reject invalid recurrence and survive publication recovery"
+    (fun suffix ->
       let open Bot_session in
       let response frequency =
         Printf.sprintf
           {|{"revision":"1","conclusion":"Scheduled","details":[],"tasks":[],"memory":[],
-             "schedule":{"title":"Check builds","scheduled_ms":1797300000000,
-             "repeat":{"type":"++","unit":"hour","frequency":%d}}}|} frequency
+             "schedule":{"title":"Check builds%s","scheduled_ms":1797300000000,
+             "repeat":{"type":"++","unit":"hour","frequency":%d}}}|} suffix frequency
         |> Bot_agent_support.decode_response
       in
       (match response 0 with
@@ -154,20 +154,20 @@ let () =
       | [], Publish { result = restored; _ } :: _ when restored = result -> ()
       | _ -> fail_test "Expected to recover the entire scheduling request");
 
-  test "Bot snapshot rejects persisted input without a schedule key"
-    (fun () ->
+  with_unicode test "Bot snapshot rejects persisted input without a schedule key"
+    (fun suffix ->
       let open Bot_session in
-      let encoded = at_startup bot_key (bot_input 1L "original") |> encode in
+      let encoded = at_startup bot_key (bot_input 1L ("original" ^ suffix)) |> encode in
       let latest = Edn_util.get encoded "latest" |> Option.get in
       let malformed = Edn_util.assoc "latest" (Edn_util.remove "schedule" latest) encoded in
       match decode bot_key ~legacy_inputs:[] malformed with
       | Error Invalid_snapshot -> ()
       | Ok _ -> fail_test "Expected a missing schedule key to reject the snapshot");
 
-  test "Bot snapshot restores explicit nil schedule as Journal"
-    (fun () ->
+  with_unicode test "Bot snapshot restores explicit nil schedule as Journal"
+    (fun suffix ->
       let open Bot_session in
-      let encoded = at_startup bot_key (bot_input 1L "original") |> encode in
+      let encoded = at_startup bot_key (bot_input 1L ("original" ^ suffix)) |> encode in
       let latest = Edn_util.get encoded "latest" |> Option.get in
       (match Edn_util.get latest "schedule" with
       | Some value when Edn_util.is_null value -> ()
@@ -180,10 +180,10 @@ let () =
           | _ -> fail_test "Expected explicit nil schedule to restore Journal")
       | Error _ -> fail_test "Expected explicit nil schedule to restore");
 
-  test "Bot snapshot roundtrips a valid scheduled input"
-    (fun () ->
+  with_unicode test "Bot snapshot roundtrips a valid scheduled input"
+    (fun suffix ->
       let open Bot_session in
-      let input = scheduled_bot_input 1L "daily brief" in
+      let input = scheduled_bot_input 1L ("daily brief" ^ suffix) in
       let encoded = at_startup bot_key input |> encode in
       match decode bot_key ~legacy_inputs:[] encoded with
       | Ok decoded ->
@@ -196,10 +196,10 @@ let () =
           then fail_test "Expected the scheduled input to roundtrip"
       | Error _ -> fail_test "Expected the scheduled snapshot to decode");
 
-  test "Scheduled Bot retries the same due input after failure"
-    (fun () ->
+  with_unicode test "Scheduled Bot retries the same due input after failure"
+    (fun suffix ->
       let open Bot_session in
-      let request = scheduled_bot_input 1L "daily brief" in
+      let request = scheduled_bot_input 1L ("daily brief" ^ suffix) in
       let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
       let run = match started.effects with
         | Start { run; _ } :: _ -> run
@@ -208,22 +208,22 @@ let () =
       let running = (step started.next (Thread_bound (run, bot_thread))).next in
       let failed = step running (Failed (run, 1L)) in
       if failed.effects <> [] then fail_test "Scheduled failure should not start immediately";
-      let due = scheduled_bot_input 2L "daily brief" in
+      let due = scheduled_bot_input 2L ("daily brief" ^ suffix) in
       match (step failed.next (Observed due)).effects with
       | Start { input; _ } :: _ when input = due -> ()
       | _ -> fail_test "Expected the same scheduled input to start again after failure");
 
-  test "Scheduled Bot keeps a newer revision when a failed run reports an older one"
-    (fun () ->
+  with_unicode test "Scheduled Bot keeps a newer revision when a failed run reports an older one"
+    (fun suffix ->
       let open Bot_session in
-      let request = scheduled_bot_input 1L "daily brief" in
+      let request = scheduled_bot_input 1L ("daily brief" ^ suffix) in
       let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
       let run = match started.effects with
         | Start { run; _ } :: _ -> run
         | _ -> failwith "Expected the due task to start"
       in
       let running = (step started.next (Thread_bound (run, bot_thread))).next in
-      let updated = scheduled_bot_input 2L "updated brief" in
+      let updated = scheduled_bot_input 2L ("updated brief" ^ suffix) in
       let steered = step running (Observed updated) in
       (match steered.effects with
       | [ Steer _ ] -> ()
@@ -233,10 +233,10 @@ let () =
       | [ Start { input; _ } ] when input = updated -> ()
       | _ -> fail_test "Expected the newer scheduled revision to launch after failure");
 
-  test "Scheduled Bot retries after restoring a running checkpoint"
-    (fun () ->
+  with_unicode test "Scheduled Bot retries after restoring a running checkpoint"
+    (fun suffix ->
       let open Bot_session in
-      let request = scheduled_bot_input 1L "daily brief" in
+      let request = scheduled_bot_input 1L ("daily brief" ^ suffix) in
       let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
       let run = match started.effects with
         | Start { run; _ } :: _ -> run
@@ -255,15 +255,15 @@ let () =
           let recovered =
             List.fold_left (fun state event -> (step state event).next) restored recovery_events
           in
-          let due = scheduled_bot_input 2L "daily brief" in
+          let due = scheduled_bot_input 2L ("daily brief" ^ suffix) in
           match (step recovered (Observed due)).effects with
           | Start { input; _ } :: _ when input = due -> ()
           | _ -> fail_test "Expected the restored scheduled input to retry"));
 
-  test "Journal Bot still deduplicates identical input after failure"
-    (fun () ->
+  with_unicode test "Journal Bot still deduplicates identical input after failure"
+    (fun suffix ->
       let open Bot_session in
-      let request = bot_input 1L "original" in
+      let request = bot_input 1L ("original" ^ suffix) in
       let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
       let run = match started.effects with
         | Start { run; _ } :: _ -> run
@@ -272,23 +272,23 @@ let () =
       let running = (step started.next (Thread_bound (run, bot_thread))).next in
       let failed = step running (Failed (run, 1L)) in
       if failed.effects <> [] then fail_test "Journal failure should not start immediately";
-      let identical = bot_input 2L "original" in
+      let identical = bot_input 2L ("original" ^ suffix) in
       if (step failed.next (Observed identical)).effects <> [] then
         fail_test "Journal failure should ignore identical input";
-      let edited = bot_input 3L "edited" in
+      let edited = bot_input 3L ("edited" ^ suffix) in
       match (step failed.next (Observed edited)).effects with
       | Start { input; _ } :: _ when input = edited -> ()
       | _ -> fail_test "Expected edited Journal input to start after failure");
 
-  test "Journal bot steers an active run and discards an older result"
-    (fun () ->
+  with_unicode test "Journal bot steers an active run and discards an older result"
+    (fun suffix ->
       let open Bot_session in
       let state = initial (empty bot_key) |> Result.get_ok in
-      let started = step state (Observed (bot_input 1L "original")) in
+      let started = step state (Observed (bot_input 1L ("original" ^ suffix))) in
       match started.effects with
       | Start { run; turn; _ } :: _ ->
           let running = (step started.next (Thread_bound (run, bot_thread))).next in
-          let updated = bot_input 2L "original with follow-up" in
+          let updated = bot_input 2L ("original" ^ suffix ^ " with follow-up") in
           let steered = step running (Observed updated) in
           (match steered.effects with
           | [ Steer { run = active_run; input } ] when active_run = run && input = updated ->
@@ -315,10 +315,10 @@ let () =
       expect_named_not_contains "quoted uuid tag" output "transit/quote";
       expect_named_not_contains "uuid tag object" output "\"tag\"");
 
-  test "json error output includes hint" (fun () ->
+  with_unicode test "json error output includes hint" (fun suffix ->
       let err =
-        Error.make ~hint:"Run logseq sync start --graph demo."
-          Error.Sync_not_started "sync is not started for this graph"
+        Error.make ~hint:("Run logseq sync start --graph demo" ^ suffix ^ ".")
+          Error.Sync_not_started ("sync is not started for this graph" ^ suffix)
       in
       let output =
         Format_types.to_json (Cli_result.error Output.Mode.Json err)
@@ -326,7 +326,7 @@ let () =
       expect_named_contains "json error code" output
         "\"code\":\"sync-not-started\"";
       expect_named_contains "json error hint" output
-        "\"hint\":\"Run logseq sync start --graph demo.\"")
+        ("\"hint\":\"Run logseq sync start --graph demo" ^ suffix ^ ".\""))
 
 let () =
   test "completion accepts --shell bash" (fun () ->
@@ -348,7 +348,7 @@ let () =
       expect_named_not_contains "skill markdown data wrapper" output "\"data\"")
 
 let test_sqlite_staging ~interrupt name =
-  test_promise name (fun () ->
+  with_unicode test_promise name (fun suffix ->
       let root = temp_dir "logseq-cli-import-stage-root-" in
       let relative_dir =
         "logseq-cli-import-cwd-" ^ unicode_text [| 0x56fe |] ^ "-"
@@ -360,7 +360,7 @@ let test_sqlite_staging ~interrupt name =
       in
       let input = Node.Path.join [| relative_dir; file_name |] in
       let absolute_input = Node.Path.join [| work_dir; file_name |] in
-      let payload = "sqlite fixture payload" in
+      let payload = ("sqlite fixture payload" ^ suffix) in
       let seen_staging_path = ref None in
       let staged_contents = ref None in
       let child = ref None in
@@ -438,9 +438,9 @@ let () =
 
 let () =
   let run_import_case name ~import_type ~reply ~output_mode ~error_message =
-    test_promise ("graph import worker result: " ^ name) (fun () ->
+    with_unicode test_promise ("graph import worker result: " ^ name) (fun suffix ->
         let root = temp_dir "logseq-cli-import-result-" in
-        let input = Node.Path.join [| root; "seed" |] in
+        let input = Node.Path.join [| root; ("seed" ^ suffix) |] in
         write_file input "{:pages-and-blocks []}";
         let imported = ref false in
         let server =
@@ -570,8 +570,8 @@ let () =
   | Some worker_script ->
       Array.iter
         (fun import_type ->
-          test_promise ("graph import survives worker restart: " ^ import_type)
-            (fun () ->
+          with_unicode test_promise ("graph import survives worker restart: " ^ import_type)
+            (fun suffix ->
               let root = temp_dir "logseq-cli-import-restart-" in
               let input = Node.Path.join [| root; "export" |] in
               let env = [| ("LOGSEQ_DB_WORKER_NODE_SCRIPT", worker_script) |] in
@@ -594,7 +594,7 @@ let () =
                 ignore (expect_cli_exit_zero "create import source" created);
                 let* seeded =
                   run "source"
-                    [| "upsert"; "page"; "--page"; "Imported lifecycle page" |]
+                    [| "upsert"; "page"; "--page"; ("Imported lifecycle page" ^ suffix) |]
                 in
                 ignore (expect_cli_exit_zero "seed import source" seeded);
                 let* exported =
@@ -614,13 +614,13 @@ let () =
                 let* before = run "destination" [| "list"; "page" |] in
                 ignore (expect_cli_exit_zero "read imported graph" before);
                 expect_named_contains "imported page before restart"
-                  before.stdout "Imported lifecycle page";
+                  before.stdout ("Imported lifecycle page" ^ suffix);
                 let* restarted = run "destination" [| "server"; "restart" |] in
                 ignore (expect_cli_exit_zero "restart imported graph" restarted);
                 let* after = run "destination" [| "list"; "page" |] in
                 ignore (expect_cli_exit_zero "reopen imported graph" after);
                 expect_named_contains "imported page after restart" after.stdout
-                  "Imported lifecycle page";
+                  ("Imported lifecycle page" ^ suffix);
                 Js.Promise.resolve ()
               in
               scenario () |> Js.Promise.then_ cleanup
@@ -651,7 +651,7 @@ external spawn_sync_in :
 [@@mel.module "child_process"]
 
 let () =
-  test "skill show finds SKILL.md packaged beside app.asar" (fun () ->
+  with_unicode test "skill show finds SKILL.md packaged beside app.asar" (fun suffix ->
       (* electron-builder extraResources puts the skill in Resources/, the
          desktop CLI runs from Resources/app.asar/js/ *)
       let resources = temp_dir "logseq-cli-skill-resources-" in
@@ -668,7 +668,7 @@ let () =
         mkdir_p skill_dir;
         write_file
           (Node.Path.join [| skill_dir; "SKILL.md" |])
-          "---\nname: logseq-cli\n---\n\n# Packaged skill\n";
+          ("---\nname: logseq-cli\n---\n\n# Packaged skill" ^ suffix ^ "\n");
         let result =
           spawn_sync_in Node.Process.argv.(0)
             [| cli_path; "skill"; "show" |]
@@ -683,13 +683,13 @@ let () =
         remove_tree elsewhere;
         ignore (expect_exit_zero "skill show beside app.asar" result);
         expect_named_contains "packaged skill" result##stdout
-          "# Packaged skill"
+          ("# Packaged skill" ^ suffix)
       with exn ->
         remove_tree resources;
         remove_tree elsewhere;
         fail_test (Printexc.to_string exn))
 
-let with_password_fixture scenario run =
+let with_password_fixture suffix scenario run =
   let root = temp_dir "logseq-cli-password-" in
   let config_path = Node.Path.join [| root; "cli.edn" |] in
   let auth_path = Node.Path.join [| root; "private"; "auth.json" |] in
@@ -708,6 +708,7 @@ let with_password_fixture scenario run =
     ^ ";\n" ^ "const callsPath = "
     ^ Js.Json.stringify (Js.Json.string calls_path)
     ^ ";\n"
+    ^ "const suffix = " ^ Js.Json.stringify (Js.Json.string suffix) ^ ";\n"
     ^ {fixture|
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
@@ -726,7 +727,7 @@ globalThis.fetch = async (url, init) => {
   assert.equal(headers.get('X-Amz-Target'), 'AWSCognitoIdentityProviderService.InitiateAuth');
   assert.deepEqual(JSON.parse(init.body), {
     ClientId: 'fixture-client', AuthFlow: 'USER_PASSWORD_AUTH',
-    AuthParameters: {USERNAME: 'private-user', PASSWORD: '  secret-password  '}
+    AuthParameters: {USERNAME: 'private-user' + suffix, PASSWORD: '  secret-password' + suffix + '  '}
   });
   record('validated');
   if (scenario === 'transport') throw Error('secret-password secret-access secret-refresh');
@@ -798,15 +799,15 @@ globalThis.fetch = async (url, init) => {
     remove_tree root;
     raise exn
 
-let password_login_args output =
+let password_login_args suffix output =
   [|
     "--output";
     output;
     "login";
     "--username";
-    "private-user";
+    "private-user" ^ suffix;
     "--password";
-    "  secret-password  ";
+    "  secret-password" ^ suffix ^ "  ";
   |]
 
 let expect_no_login_secrets result =
@@ -838,11 +839,11 @@ let () =
 
   Array.iter
     (fun output ->
-      test
+      with_unicode test
         ("password login persists private auth and safe " ^ output ^ " output")
-        (fun () ->
-          with_password_fixture "success" (fun spawn auth_path calls_path ->
-              let result = spawn (password_login_args output) in
+        (fun suffix ->
+          with_password_fixture suffix "success" (fun spawn auth_path calls_path ->
+              let result = spawn (password_login_args suffix output) in
               expect_exit_zero "password login" result;
               expect_no_login_secrets result;
               expect_named_contains "identity" result##stdout
@@ -878,19 +879,19 @@ let () =
               expect_exit_zero "private permissions" check)))
     [| "human"; "json"; "edn" |];
 
-  test "password login accepts ID claims without optional email" (fun () ->
-      with_password_fixture "no-email" (fun spawn _ _ ->
-          let result = spawn (password_login_args "json") in
+  with_unicode test "password login accepts ID claims without optional email" (fun suffix ->
+      with_password_fixture suffix "no-email" (fun spawn _ _ ->
+          let result = spawn (password_login_args suffix "json") in
           expect_exit_zero "optional email" result;
           expect_named_contains "subject" result##stdout "fixture-sub"));
 
   Array.iter
     (fun (scenario, code) ->
-      test
+      with_unicode test
         ("password login rejects " ^ scenario ^ " without replacing auth")
-        (fun () ->
-          with_password_fixture scenario (fun spawn auth_path calls_path ->
-              let result = spawn (password_login_args "json") in
+        (fun suffix ->
+          with_password_fixture suffix scenario (fun spawn auth_path calls_path ->
+              let result = spawn (password_login_args suffix "json") in
               expect_exit_non_zero scenario result;
               expect_named_contains "structured error" result##stdout code;
               expect_no_login_secrets result;
@@ -941,11 +942,15 @@ let () =
            |];
        ]);
 
-  test "password login invalid pairs fail before external side effects"
-    (fun () ->
+  with_unicode test "password login invalid pairs fail before external side effects"
+    (fun suffix ->
       Array.iter
         (fun args ->
-          with_password_fixture "success" (fun spawn auth_path calls_path ->
+          with_password_fixture suffix "success" (fun spawn auth_path calls_path ->
+              let args = Array.map (function
+                | "private-user" -> "private-user" ^ suffix
+                | "secret-password" -> "secret-password" ^ suffix
+                | other -> other) args in
               let result = spawn args in
               expect_exit_non_zero "invalid pair" result;
               expect_named_contains "invalid options"
@@ -1007,9 +1012,9 @@ let () =
 let doctor_args root = [| "--root-dir"; root; "--output"; "json"; "doctor" |]
 
 let () =
-  test "doctor resolves db-worker-node beside CLI entrypoint" (fun () ->
-      let root = temp_dir "logseq-cli-doctor-entrypoint-root-" in
-      let app_dir = temp_dir "logseq-cli-doctor-app-" in
+  with_unicode test "doctor resolves db-worker-node beside CLI entrypoint" (fun suffix ->
+      let root = temp_dir ("logseq-cli-doctor-entrypoint-root-" ^ suffix) in
+      let app_dir = temp_dir ("logseq-cli-doctor-app-" ^ suffix) in
       let cli_dir = Node.Path.join [| app_dir; "bin" |] in
       let cli_path = Node.Path.join [| cli_dir; "logseq-cli.js" |] in
       let worker_path = Node.Path.join [| cli_dir; "db-worker-node.js" |] in
@@ -1028,9 +1033,9 @@ let () =
         remove_tree app_dir;
         fail_test (Printexc.to_string exn));
 
-  test "doctor resolves db-worker-node beside CLI inside app.asar" (fun () ->
-      let root = temp_dir "logseq-cli-doctor-asar-root-" in
-      let app_dir = temp_dir "logseq-cli-doctor-app-" in
+  with_unicode test "doctor resolves db-worker-node beside CLI inside app.asar" (fun suffix ->
+      let root = temp_dir ("logseq-cli-doctor-asar-root-" ^ suffix) in
+      let app_dir = temp_dir ("logseq-cli-doctor-app-" ^ suffix) in
       let asar_dir = Node.Path.join [| app_dir; "Logseq.app.asar" |] in
       let cli_path = Node.Path.join [| asar_dir; "logseq-cli.js" |] in
       let worker_path = Node.Path.join [| asar_dir; "db-worker-node.js" |] in
@@ -1048,10 +1053,10 @@ let () =
         remove_tree app_dir;
         fail_test (Printexc.to_string exn));
 
-  test "doctor resolves db-worker-node under js beside CLI entrypoint"
-    (fun () ->
-      let root = temp_dir "logseq-cli-doctor-entrypoint-js-root-" in
-      let app_dir = temp_dir "logseq-cli-doctor-app-" in
+  with_unicode test "doctor resolves db-worker-node under js beside CLI entrypoint"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-doctor-entrypoint-js-root-" ^ suffix) in
+      let app_dir = temp_dir ("logseq-cli-doctor-app-" ^ suffix) in
       let cli_dir = Node.Path.join [| app_dir; "bin" |] in
       let cli_js_dir = Node.Path.join [| cli_dir; "js" |] in
       let cli_path = Node.Path.join [| cli_dir; "logseq-cli.js" |] in
@@ -1071,10 +1076,10 @@ let () =
         remove_tree app_dir;
         fail_test (Printexc.to_string exn));
 
-  test "doctor keeps LOGSEQ_DB_WORKER_NODE_SCRIPT before app.asar worker"
-    (fun () ->
-      let root = temp_dir "logseq-cli-doctor-asar-env-root-" in
-      let app_dir = temp_dir "logseq-cli-doctor-app-" in
+  with_unicode test "doctor keeps LOGSEQ_DB_WORKER_NODE_SCRIPT before app.asar worker"
+    (fun suffix ->
+      let root = temp_dir ("logseq-cli-doctor-asar-env-root-" ^ suffix) in
+      let app_dir = temp_dir ("logseq-cli-doctor-app-" ^ suffix) in
       let asar_js_dir = Node.Path.join [| app_dir; "Logseq.app.asar"; "js" |] in
       let cli_path = Node.Path.join [| asar_js_dir; "logseq-cli.js" |] in
       let asar_worker_path =
@@ -1103,15 +1108,15 @@ let () =
         fail_test (Printexc.to_string exn))
 
 let () =
-  test "sync download requires an explicit graph" (fun () ->
+  with_unicode test "sync download requires an explicit graph" (fun suffix ->
       let root = temp_dir "logseq-cli-sync-download-graph-" in
       try
         write_file
           (Node.Path.join [| root; "cli.edn" |])
-          "{:graph \"fallback-file\"}\n";
+          ("{:graph \"fallback-file" ^ suffix ^ "\"}\n");
         let result =
           spawn_cli
-            ~env:[| ("LOGSEQ_CLI_GRAPH", "fallback-env") |]
+            ~env:[| ("LOGSEQ_CLI_GRAPH", ("fallback-env" ^ suffix)) |]
             [| "--root-dir"; root; "sync"; "download" |]
         in
         remove_tree root;
@@ -1124,17 +1129,18 @@ let () =
 
   Array.iter
     (fun (name, argv) ->
-      test ("repeated graph options preserve graphs: " ^ name) (fun () ->
+      with_unicode test ("repeated graph options preserve graphs: " ^ name) (fun suffix ->
+          let argv = graph_arguments suffix argv in
           let root = temp_dir "logseq-cli-repeated-graph-" in
           let graph_file graph =
-            Node.Path.join [| root; "graphs"; graph; "db.sqlite" |]
+            Node.Path.join [| root; "graphs"; Graph_dir.encode_graph_dir_name graph; "db.sqlite" |]
           in
           try
             Array.iter
               (fun graph ->
-                mkdir_p (Node.Path.join [| root; "graphs"; graph |]);
+                mkdir_p (Filename.dirname (graph_file graph));
                 write_file (graph_file graph) ("data-" ^ graph))
-              [| "a"; "b" |];
+              [| "a" ^ suffix; "b" ^ suffix |];
             let result =
               spawn_cli
                 (Array.append [| "--root-dir"; root; "--output"; "json" |] argv)
@@ -1150,7 +1156,7 @@ let () =
                   fail_test (name ^ ": removed graph " ^ graph);
                 if read_file (graph_file graph) <> "data-" ^ graph then
                   fail_test (name ^ ": modified graph " ^ graph))
-              [| "a"; "b" |];
+              [| "a" ^ suffix; "b" ^ suffix |];
             remove_tree root
           with exn ->
             remove_tree root;
@@ -1177,10 +1183,11 @@ let () =
       ("help", [| "-g=a"; "--graph=a"; "graph"; "remove"; "--help" |]);
     |];
 
-  test "graph commands require explicit unicode graph names" (fun () ->
+  with_unicode test "graph commands require explicit unicode graph names" (fun suffix ->
       let root = temp_dir "logseq-cli-graph-unicode-" in
       let graph = decode_uri_component "%E5%95%8A%E5%95%8A%E5%95%8A%E5%95%8A" in
-      let fallback_graph = "fallback-env" in
+      let fallback_graph = "fallback-env" ^ suffix in
+      let fallback_dir = Graph_dir.encode_graph_dir_name fallback_graph in
       let encoded_graph_dir = "~E5~95~8A~E5~95~8A~E5~95~8A~E5~95~8A" in
       let run ?(env = [||]) args =
         spawn_cli ~env (Array.append [| "--root-dir"; root |] args)
@@ -1189,7 +1196,7 @@ let () =
         mkdir_p root;
         write_file
           (Node.Path.join [| root; "cli.edn" |])
-          "{:graph \"fallback-file\"}\n";
+          ("{:graph \"fallback-file" ^ suffix ^ "\"}\n");
         let create_without_graph =
           run
             ~env:[| ("LOGSEQ_CLI_GRAPH", fallback_graph) |]
@@ -1203,7 +1210,7 @@ let () =
              "graph name is required");
         if
           Node.Fs.existsSync
-            (Node.Path.join [| root; "graphs"; fallback_graph |])
+            (Node.Path.join [| root; "graphs"; fallback_dir |])
         then fail_test "graph create without -g created fallback graph";
         let create_fallback =
           run [| "graph"; "create"; "-g"; fallback_graph |]
@@ -1236,7 +1243,7 @@ let () =
         if
           not
             (Node.Fs.existsSync
-               (Node.Path.join [| root; "graphs"; fallback_graph |]))
+               (Node.Path.join [| root; "graphs"; fallback_dir |]))
         then fail_test "graph remove without -g removed fallback graph";
         let create = run [| "graph"; "create"; "-g"; graph |] in
         ignore (expect_exit_zero "graph create" create);
@@ -1262,38 +1269,38 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "graph list ignores current-graph file" (fun () ->
+  with_unicode test "graph list ignores current-graph file" (fun suffix ->
       let root = temp_dir "logseq-cli-graph-list-current-file-" in
       let run args = spawn_cli (Array.append [| "--root-dir"; root |] args) in
       try
         mkdir_p root;
         ignore
           (expect_exit_zero "create alpha"
-             (run [| "graph"; "create"; "-g"; "alpha" |]));
+             (run [| "graph"; "create"; "-g"; ("alpha" ^ suffix) |]));
         ignore
           (expect_exit_zero "create beta"
-             (run [| "graph"; "create"; "-g"; "beta" |]));
-        write_file (Node.Path.join [| root; "current-graph" |]) "alpha";
+             (run [| "graph"; "create"; "-g"; ("beta" ^ suffix) |]));
+        write_file (Node.Path.join [| root; "current-graph" |]) ("alpha" ^ suffix);
         let result = run [| "graph"; "list" |] in
         remove_tree root;
         ignore (expect_exit_zero "graph list" result);
         expect_named_not_contains "graph list current file marker"
-          result##stdout "* alpha"
+          result##stdout ("* alpha" ^ suffix)
       with exn ->
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "graph switch updates cli.edn graph" (fun () ->
+  with_unicode test "graph switch updates cli.edn graph" (fun suffix ->
       let root = temp_dir "logseq-cli-graph-switch-config-" in
       let run args = spawn_cli (Array.append [| "--root-dir"; root |] args) in
       try
         mkdir_p root;
         ignore
           (expect_exit_zero "create alpha"
-             (run [| "graph"; "create"; "-g"; "alpha" |]));
+             (run [| "graph"; "create"; "-g"; ("alpha" ^ suffix) |]));
         ignore
           (expect_exit_zero "create beta"
-             (run [| "graph"; "create"; "-g"; "beta" |]));
+             (run [| "graph"; "create"; "-g"; ("beta" ^ suffix) |]));
         write_file
           (Node.Path.join [| root; "cli.edn" |])
           "{:http-base \"http://127.0.0.1:65535\"}\n";
@@ -1306,7 +1313,7 @@ let () =
               "--output";
               "json";
               "--graph";
-              "beta";
+              ("beta" ^ suffix);
               "graph";
               "switch";
             |]
@@ -1314,25 +1321,25 @@ let () =
         ignore (expect_exit_zero "graph switch" switch);
         ignore
           (expect_named_contains "graph switch message" switch##stdout
-             "\"message\":\"switched to beta\"");
+             ("\"message\":\"switched to beta" ^ suffix ^ "\""));
         let config = read_file (Node.Path.join [| root; "cli.edn" |]) in
         ignore
           (expect_named_contains "graph switch config graph" config
-             ":graph \"beta\"");
+             (":graph \"beta" ^ suffix ^ "\""));
         ignore
           (expect_named_contains "graph switch config preserves http-base"
              config ":http-base \"http://127.0.0.1:65535\"");
         let list = run [| "graph"; "list" |] in
         remove_tree root;
         ignore (expect_exit_zero "graph list" list);
-        expect_named_contains "graph list selected graph" list##stdout "* beta"
+        expect_named_contains "graph list selected graph" list##stdout ("* beta" ^ suffix)
       with exn ->
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "json output escapes control characters" (fun () ->
+  with_unicode test "json output escapes control characters" (fun suffix ->
       let root = temp_dir "logseq-cli-json-output-" in
-      let graph = "json" ^ control_char ^ "graph" in
+      let graph = "json" ^ control_char ^ "graph" ^ suffix in
       try
         let result =
           spawn_cli
@@ -1354,7 +1361,7 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "verbose parsed options line is valid edn" (fun () ->
+  with_unicode test "verbose parsed options line is valid edn" (fun suffix ->
       let root = temp_dir "logseq-cli verbose root-" in
       try
         let result =
@@ -1364,7 +1371,7 @@ let () =
               "--root-dir";
               root;
               "--graph";
-              "alpha";
+              ("alpha" ^ suffix);
               "graph";
               "list";
             |]
@@ -1379,8 +1386,8 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test "login times out without socket fallback" (fun () ->
-      let root = temp_dir "logseq-cli-login-" in
+  with_unicode test "login times out without socket fallback" (fun suffix ->
+      let root = temp_dir ("logseq-cli-login-" ^ suffix) in
       let config_path = Node.Path.join [| root; "cli.edn" |] in
       try
         write_file config_path "{:open-browser false :login-timeout-ms 1}\n";
@@ -1411,11 +1418,11 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test_promise "login generates fresh PKCE challenge across CLI processes"
-    (fun () ->
+  with_unicode test_promise "login generates fresh PKCE challenge across CLI processes"
+    (fun suffix ->
       let login_once base_url index =
         let root =
-          temp_dir ("logseq-cli-login-pkce-" ^ string_of_int index ^ "-")
+          temp_dir ("logseq-cli-login-pkce-" ^ suffix ^ string_of_int index ^ "-")
         in
         let config_path = Node.Path.join [| root; "cli.edn" |] in
         let auth_path = Node.Path.join [| root; "auth.json" |] in
@@ -1426,7 +1433,7 @@ let () =
         let code = "auth-code-" ^ string_of_int index in
         write_file config_path
           ("{:open-browser false\n :login-timeout-ms 5000\n :auth-path "
-          ^ Printf.sprintf "%S" auth_path
+          ^ quoted_edn auth_path
           ^ "\n :oauth-authorize-endpoint "
           ^ Printf.sprintf "%S" (base_url ^ "/authorize")
           ^ "\n :oauth-token-endpoint "
@@ -1469,8 +1476,8 @@ let () =
             fail_promise
               ("expected fresh PKCE challenge across logins, got " ^ first)));
 
-  test_promise "logout deletes auth and exits without callback" (fun () ->
-      let root = temp_dir "logseq-cli-logout-flow-" in
+  with_unicode test_promise "logout deletes auth and exits without callback" (fun suffix ->
+      let root = temp_dir ("logseq-cli-logout-flow-" ^ suffix) in
       let config_path = Node.Path.join [| root; "cli.edn" |] in
       let auth_path = Node.Path.join [| root; "auth.json" |] in
       let state = "fixed-logout-state" in
@@ -1484,11 +1491,11 @@ let () =
           (Printf.sprintf
              "{:open-browser false\n\
              \ :logout-timeout-ms 5000\n\
-             \ :auth-path %S\n\
+             \ :auth-path %s\n\
              \ :http-base %S\n\
              \ :oauth-client-id \"test-client\"\n\
              \ :oauth-logout-state %S}\n"
-             auth_path base_url state);
+             (quoted_edn auth_path) base_url state);
         let logout =
           run_cli_p
             [|
@@ -1588,18 +1595,18 @@ let () =
         "--key sync-enabled")
 
 let () =
-  test_promise "graph info formats kv metadata" (fun () ->
+  with_unicode test_promise "graph info formats kv metadata" (fun suffix ->
       let root = temp_dir "logseq-cli-graph-info-" in
       let request_count = ref 0 in
       let result_transit =
-        "[\"~#set\",[[\"~:logseq.kv/graph-created-at\",1700000000],[\"~:logseq.kv/schema-version\",77],[\"~:logseq.kv/custom\",\"demo\"]]]"
+        ("[\"~#set\",[[\"~:logseq.kv/graph-created-at\",1700000000],[\"~:logseq.kv/schema-version\",77],[\"~:logseq.kv/custom\",\"demo" ^ suffix ^ "\"]]]")
       in
       let server =
         invoke_server (fun method_ body ->
             incr request_count;
             if not (method_ = "thread-api/q") then
               fail_test ("unexpected invoke method: " ^ body);
-            if not (Js.String.includes ~search:"logseq_db_alpha" body) then
+            if not (Js.String.includes ~search:("logseq_db_alpha" ^ suffix) body) then
               fail_test ("missing repo in request: " ^ body);
             if not (Js.String.includes ~search:"logseq.kv" body) then
               fail_test ("missing graph info query namespace: " ^ body);
@@ -1609,7 +1616,7 @@ let () =
           let env = [| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
           let* human =
             run_cli_p ~env
-              [| "--root-dir"; root; "--graph"; "alpha"; "graph"; "info" |]
+              [| "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "graph"; "info" |]
           in
           ignore (expect_cli_exit_zero "human graph info" human);
           ignore (expect_named_contains "human graph" human.stdout "graph");
@@ -1646,7 +1653,7 @@ let () =
                 "--root-dir";
                 root;
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "graph";
@@ -1662,7 +1669,7 @@ let () =
                "\"logseq.kv/schema-version\":77");
           ignore
             (expect_named_contains "json kv" json.stdout
-               "\"logseq.kv/custom\":\"demo\"");
+               ("\"logseq.kv/custom\":\"demo" ^ suffix ^ "\""));
           remove_tree root;
           if !request_count = 2 then Js.Promise.resolve pass
           else
@@ -1670,7 +1677,7 @@ let () =
               (Printf.sprintf "expected two graph info requests, got %d"
                  !request_count)));
 
-  test_promise "graph info rejects an unverified published endpoint" (fun () ->
+  with_unicode test_promise "graph info rejects an unverified published endpoint" (fun suffix ->
       let root = temp_dir "logseq-cli-graph-info-existing-server-" in
       let request_count = ref 0 in
       let result_transit =
@@ -1689,7 +1696,7 @@ let () =
                 match (req_method req, req_url req) with
                 | "GET", "/healthz" ->
                     write_json res 200
-                      "{\"repo\":\"logseq_db_alpha\",\"status\":\"ready\",\"host\":\"127.0.0.1\",\"pid\":1,\"owner-source\":\"cli\",\"root-dir\":\"/tmp/logseq-cli\",\"revision\":\"test-revision\"}"
+                      ("{\"repo\":\"logseq_db_alpha" ^ suffix ^ "\",\"status\":\"ready\",\"host\":\"127.0.0.1\",\"pid\":1,\"owner-source\":\"cli\",\"root-dir\":\"/tmp/logseq-cli\",\"revision\":\"test-revision\"}")
                 | "POST", url when invoke_url url ->
                     incr request_count;
                     let method_ =
@@ -1699,7 +1706,7 @@ let () =
                     in
                     if method_ <> "thread-api/q" then
                       fail_test ("unexpected invoke method: " ^ method_);
-                    if not (Js.String.includes ~search:"logseq_db_alpha" !body)
+                    if not (Js.String.includes ~search:("logseq_db_alpha" ^ suffix) !body)
                     then fail_test ("missing repo in request: " ^ !body);
                     write_transit res 200 result_transit
                 | _ -> write_json res 404 (error_response "not found")))
@@ -1716,7 +1723,7 @@ let () =
                   ( "LOGSEQ_DB_WORKER_NODE_SCRIPT",
                     Node.Path.join [| root; "missing-db-worker-node.js" |] );
                 |]
-              [| "--root-dir"; root; "--graph"; "alpha"; "graph"; "info" |]
+              [| "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "graph"; "info" |]
           in
           remove_tree root;
           if result.code <> 1 then
@@ -1724,8 +1731,8 @@ let () =
           if !request_count = 0 then Js.Promise.resolve pass
           else fail_promise "unverified endpoint received graph requests"));
 
-  test_promise "list page human output formats timestamps for large result sets"
-    (fun () ->
+  with_unicode test_promise "list page human output formats timestamps for large result sets"
+    (fun suffix ->
       let request_count = ref 0 in
       let row index =
         Printf.sprintf
@@ -1734,7 +1741,7 @@ let () =
           (Js.Json.stringify
              (Js.Json.string
                 (Printf.sprintf "Page %d with enough text for table formatting"
-                   (index + 1))))
+                   (index + 1) ^ suffix)))
           (Js.Json.stringify
              (Js.Json.string
                 (Printf.sprintf "~:user.property/Page-%d-performance-check"
@@ -1755,7 +1762,7 @@ let () =
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--graph"; "alpha"; "list"; "page" |]
+              [| "--graph"; ("alpha" ^ suffix); "list"; "page" |]
           in
           ignore (expect_cli_exit_zero "list page human" output);
           if !request_count <> 1 then
@@ -1775,10 +1782,10 @@ let () =
               (expect_named_contains "count footer" output.stdout "Count: 700");
             Js.Promise.resolve pass)));
 
-  test_promise "list asset human output keeps asset columns stable" (fun () ->
+  with_unicode test_promise "list asset human output keeps asset columns stable" (fun suffix ->
       let request_count = ref 0 in
       let result_transit =
-        "[{\"~:block/updated-at\":1779715760691,\"~:logseq.property.asset/checksum\":\"abc123\",\"~:logseq.property.asset/size\":4096,\"~:block/title\":\"logo.png\",\"~:block/created-at\":1777063533827,\"~:db/id\":10,\"~:logseq.property.asset/type\":\"png\"}]"
+        ("[{\"~:block/updated-at\":1779715760691,\"~:logseq.property.asset/checksum\":\"abc123\",\"~:logseq.property.asset/size\":4096,\"~:block/title\":\"logo" ^ suffix ^ ".png\",\"~:block/created-at\":1777063533827,\"~:db/id\":10,\"~:logseq.property.asset/type\":\"png\"}]")
       in
       let server =
         invoke_server (fun method_ body ->
@@ -1800,7 +1807,7 @@ let () =
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--root-dir"; root; "--graph"; "alpha"; "list"; "asset" |]
+              [| "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "list"; "asset" |]
           in
           remove_tree root;
           ignore (expect_cli_exit_zero "list asset" output);
@@ -1836,9 +1843,9 @@ let () =
                 ("asset output must not render node/type:\n" ^ output.stdout)
             else Js.Promise.resolve pass));
 
-  test_promise "list task human output uses registry header order" (fun () ->
+  with_unicode test_promise "list task human output uses registry header order" (fun suffix ->
       let result_transit =
-        "[{\"~:logseq.property/priority\":\"~:logseq.property/priority.high\",\"~:block/title\":\"Ship\",\"~:logseq.property/status\":\"~:logseq.property/status.todo\",\"~:block/created-at\":40000,\"~:block/updated-at\":90000,\"~:db/id\":12,\"~:block/uuid\":\"u1\"}]"
+        ("[{\"~:logseq.property/priority\":\"~:logseq.property/priority.high\",\"~:block/title\":\"Ship" ^ suffix ^ "\",\"~:logseq.property/status\":\"~:logseq.property/status.todo\",\"~:block/created-at\":40000,\"~:block/updated-at\":90000,\"~:db/id\":12,\"~:block/uuid\":\"u1\"}]")
       in
       let server =
         invoke_server (fun method_ body ->
@@ -1853,7 +1860,7 @@ let () =
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--root-dir"; root; "--graph"; "alpha"; "list"; "task" |]
+              [| "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "list"; "task" |]
           in
           remove_tree root;
           ignore (expect_cli_exit_zero "list task" output);
@@ -1882,17 +1889,17 @@ let () =
                  "priority.high");
             Js.Promise.resolve pass)));
 
-  test_promise "list task and show format built-in dates only in human output"
-    (fun () ->
+  with_unicode test_promise "list task and show format built-in dates only in human output"
+    (fun suffix ->
       (* Ship uses UTC midnight. Imported uses midnight in Asia/Shanghai. *)
       let tasks =
-        {|{"~:db/id":2,"~:block/title":"Ship",
+        ({|{"~:db/id":2,"~:block/title":"Ship|} ^ suffix ^ {|",
            "~:logseq.property/scheduled":1797638400000,
            "~:logseq.property/deadline":1825804800000,
            "~:user.property/deadline":42},
           {"~:db/id":3,"~:block/title":"Imported",
            "~:logseq.property/scheduled":1797523200000,
-           "~:logseq.property/deadline":1825689600000}|}
+           "~:logseq.property/deadline":1825689600000}|})
       in
       let server =
         invoke_server (fun method_ body ->
@@ -1911,7 +1918,7 @@ let () =
                   Js.String.includes ~search:"logseq.property/scheduled" body
                 then
                   {|{"~:block/title":"Scheduled","~:logseq.property/type":"~:datetime"}|}
-                else {|{"~:db/id":1,"~:block/title":"Plan","~:block/name":"plan"}|}
+                else ({|{"~:db/id":1,"~:block/title":"Plan|} ^ suffix ^ {|","~:block/name":"plan|} ^ suffix ^ {|"}|})
             | _ ->
                 fail_test ("unexpected request: " ^ body);
                 "null")
@@ -1924,11 +1931,11 @@ let () =
                   ("LOGSEQ_CLI_BASE_URL", base_url);
                   ("TZ", tz);
                 |]
-              (Array.append [| "--graph"; "alpha"; "-o"; mode |] args)
+              (Array.append [| "--graph"; ("alpha" ^ suffix); "-o"; mode |] args)
           in
           let list = [| "list"; "task" |] in
           let show =
-            [| "show"; "--page"; "Plan"; "--linked-references=false" |]
+            [| "show"; "--page"; ("Plan" ^ suffix); "--linked-references=false" |]
           in
           let* table = run "human" list in
           let* tree = run "human" show in
@@ -1950,7 +1957,7 @@ let () =
                shanghai; pacific; date_only; previous |];
           expect_named_contains "Shanghai imported day" shanghai.stdout "Imported";
           expect_named_contains "Pacific imported day" pacific.stdout "Imported";
-          expect_named_contains "Pacific date-only day" date_only.stdout "Ship";
+          expect_named_contains "Pacific date-only day" date_only.stdout ("Ship" ^ suffix);
           expect_named_not_contains "previous day" previous.stdout "Imported";
           expect_named_contains "filtered raw milliseconds" shanghai.stdout "1797523200000";
           expect_named_contains "task dates" table.stdout
@@ -1994,10 +2001,10 @@ let () =
         remove_tree root;
         fail_test (Printexc.to_string exn));
 
-  test_promise "list page human output aligns ragged property rows" (fun () ->
+  with_unicode test_promise "list page human output aligns ragged property rows" (fun suffix ->
       let request_count = ref 0 in
       let title =
-        decode_uri_component "%E4%B8%AD%E6%96%87%E5%9B%BE%E8%B0%B1Alpha"
+        decode_uri_component "%E4%B8%AD%E6%96%87%E5%9B%BE%E8%B0%B1Alpha" ^ suffix
       in
       let truncated_title =
         decode_uri_component "%E4%B8%AD%E6%96%87%E2%80%A6"
@@ -2028,7 +2035,7 @@ let () =
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--root-dir"; root; "--graph"; "alpha"; "list"; "page" |]
+              [| "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "list"; "page" |]
           in
           remove_tree root;
           ignore (expect_cli_exit_zero "list page ragged" output);
@@ -2053,8 +2060,8 @@ let () =
               (expect_named_contains "ragged placeholder" output.stdout "-");
             Js.Promise.resolve pass)));
 
-  test_promise "upsert task creates a tagged task with custom properties in one write"
-    (fun () ->
+  with_unicode test_promise "upsert task creates a tagged task with custom properties in one write"
+    (fun suffix ->
       let writes = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -2067,7 +2074,7 @@ let () =
             | "thread-api/pull" when contains "user.property/estimate" ->
                 {|["^ ","~:db/id",88,"~:db/ident","~:user.property/estimate","~:logseq.property/type","~:number"]|}
             | "thread-api/lookup-named" when contains "project" ->
-                {|[["^ ","~:db/id",201,"~:block/title","Project","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
+                ({|[["^ ","~:db/id",201,"~:block/title","Project|} ^ suffix ^ {|","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|})
             | "thread-api/lookup-named" when contains "home" ->
                 {|[["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111","~:block/name","home"]]|}
             | "thread-api/apply-outliner-ops" ->
@@ -2089,9 +2096,9 @@ let () =
       with_server server (fun base_url ->
           let* output =
             run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task";
-                 "--target-page"; "Home"; "--content"; "Review";
-                 "--priority"; "high"; "--update-tags"; {|["Project"]|};
+              [| "-g"; ("alpha" ^ suffix); "-o"; "json"; "upsert"; "task";
+                 "--target-page"; ("Home" ^ suffix); "--content"; ("Review" ^ suffix);
+                 "--priority"; "high"; "--update-tags"; ({|["Project|} ^ suffix ^ {|"]|});
                  "--update-properties"; "{:user.property/estimate 60}" |]
           in
           expect_cli_exit_zero "create task" output;
@@ -2099,8 +2106,8 @@ let () =
           if !writes = 1 then Js.Promise.resolve pass
           else fail_promise "expected one write for task creation"));
 
-  test_promise "upsert task removes tags and properties while keeping the Task tag"
-    (fun () ->
+  with_unicode test_promise "upsert task removes tags and properties while keeping the Task tag"
+    (fun suffix ->
       let writes = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -2112,7 +2119,7 @@ let () =
             | "thread-api/pull" ->
                 {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111","~:block/page",["^ ","~:db/id",1]]|}
             | "thread-api/lookup-named" ->
-                {|[["^ ","~:db/id",201,"~:block/title","Project","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
+                ({|[["^ ","~:db/id",201,"~:block/title","Project|} ^ suffix ^ {|","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|})
             | "thread-api/apply-outliner-ops" ->
                 incr writes;
                 let ops =
@@ -2132,16 +2139,16 @@ let () =
       with_server server (fun base_url ->
           let* output =
             run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task"; "--id"; "42";
-                 "--remove-tags"; {|["Project"]|};
+              [| "-g"; ("alpha" ^ suffix); "-o"; "json"; "upsert"; "task"; "--id"; "42";
+                 "--remove-tags"; ({|["Project|} ^ suffix ^ {|"]|});
                  "--remove-properties"; "[:user.property/estimate]" |]
           in
           expect_cli_exit_zero "update task" output;
           if !writes = 1 then Js.Promise.resolve pass
           else fail_promise "expected one write for task update"));
 
-  test_promise "upsert task preserves the Task tag when clearing status by name"
-    (fun () ->
+  with_unicode test_promise "upsert task preserves the Task tag when clearing status by name"
+    (fun suffix ->
       let server =
         invoke_server (fun method_ body ->
             match method_ with
@@ -2167,7 +2174,7 @@ let () =
       with_server server (fun base_url ->
           let* output =
             run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task"; "--id"; "42";
+              [| "-g"; ("alpha" ^ suffix); "-o"; "json"; "upsert"; "task"; "--id"; "42";
                  "--update-properties"; {|{"Status" nil}|} |]
           in
           Js.Promise.resolve (expect_cli_exit_zero "clear task status" output)));
@@ -2221,8 +2228,8 @@ let () =
 
   List.iter
     (fun (label, args, code) ->
-      test_promise ("upsert task rejects " ^ label ^ " before creating a page")
-        (fun () ->
+      with_unicode test_promise ("upsert task rejects " ^ label ^ " before creating a page")
+        (fun suffix ->
           let server =
             invoke_server (fun method_ body ->
                 match method_ with
@@ -2251,8 +2258,8 @@ let () =
               let* output =
                 run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
                   (Array.append
-                     [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task";
-                        "--page"; "New page" |] args)
+                     [| "-g"; ("alpha" ^ suffix); "-o"; "json"; "upsert"; "task";
+                        "--page"; ("New page" ^ suffix) |] args)
               in
               if output.code = 0 then fail_promise "expected a rejected task"
               else Js.Promise.resolve (expect_named_contains label output.stdout code))))
@@ -2279,8 +2286,8 @@ let () =
       ("malformed updates", [| "--update-properties"; "[]" |], "invalid-options");
     ];
 
-  test_promise "upsert task sends scheduled and deadline as epoch millis"
-    (fun () ->
+  with_unicode test_promise "upsert task sends scheduled and deadline as epoch millis"
+    (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -2294,7 +2301,7 @@ let () =
                 "[\"^ \",\"~:db/id\",77]"
             | 3
               when method_ = "thread-api/lookup-named"
-                   && Js.String.includes ~search:"taskhome" (String.lowercase_ascii body) ->
+                   && Js.String.includes ~search:("taskhome" ^ suffix) (String.lowercase_ascii body) ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\"]]"
             | 4
@@ -2329,13 +2336,13 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "task";
                 "--page";
-                "TaskHome";
+                ("TaskHome" ^ suffix);
                 "--status";
                 "todo";
                 "--priority";
@@ -2352,7 +2359,7 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise "upsert page reports missing update property name" (fun () ->
+  with_unicode test_promise "upsert page reports missing update property name" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -2360,16 +2367,16 @@ let () =
             match !step with
             | 1
               when method_ = "thread-api/pull"
-                   && not (Js.String.includes ~search:"missing-prop" body) ->
+                   && not (Js.String.includes ~search:("missing-prop" ^ suffix) body) ->
                 "[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"atomicpage\"]"
             | 2
               when method_ = "thread-api/pull"
-                   && Js.String.includes ~search:"missing-prop" body ->
+                   && Js.String.includes ~search:("missing-prop" ^ suffix) body ->
                 "null"
             | 3
               when method_ = "thread-api/lookup-named"
-                   && Js.String.includes ~search:"missing-prop" (String.lowercase_ascii body) ->
+                   && Js.String.includes ~search:("missing-prop" ^ suffix) (String.lowercase_ascii body) ->
                 "[]"
             | _ ->
                 fail_test
@@ -2382,7 +2389,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -2390,7 +2397,7 @@ let () =
                 "--id";
                 "42";
                 "--update-properties";
-                "{:missing-prop \"value\"}";
+                ("{:missing-prop" ^ suffix ^ " \"value\"}");
               |]
           in
           if output.code = 0 then
@@ -2402,7 +2409,7 @@ let () =
             fail_promise
               ("missing property code\nstdout:\n" ^ output.stdout
              ^ "\nstderr:\n" ^ output.stderr)
-          else if not (Js.String.includes ~search:"missing-prop" output.stdout)
+          else if not (Js.String.includes ~search:("missing-prop" ^ suffix) output.stdout)
           then
             fail_promise
               ("missing property name\nstdout:\n" ^ output.stdout
@@ -2425,7 +2432,7 @@ let () =
              ^ "\nstderr:\n" ^ output.stderr)
           else Js.Promise.resolve pass));
 
-  test_promise "upsert tag applies schema property outliner ops" (fun () ->
+  with_unicode test_promise "upsert tag applies schema property outliner ops" (fun suffix ->
       let step = ref 0 in
       let add_ident = "user.property/status" in
       let remove_ident = "user.property/owner" in
@@ -2477,13 +2484,13 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--add-properties";
                 "[\"status\"]";
                 "--remove-properties";
@@ -2496,8 +2503,8 @@ let () =
             fail_promise
               (Printf.sprintf "expected five invoke requests, got %d" !step)));
 
-  test_promise "upsert tag resolves extends and remove-extends by tag name"
-    (fun () ->
+  with_unicode test_promise "upsert tag resolves extends and remove-extends by tag name"
+    (fun suffix ->
       let step = ref 0 in
       let tag_uuid = "33333333-3333-4333-8333-333333333333" in
       let server =
@@ -2558,17 +2565,17 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--extends";
-                "[\"Parent\"]";
+                ("[\"Parent" ^ suffix ^ "\"]");
                 "--remove-extends";
-                "[\"Legacy\"]";
+                ("[\"Legacy" ^ suffix ^ "\"]");
               |]
           in
           ignore (expect_cli_exit_zero "upsert tag extends" output);
@@ -2577,7 +2584,7 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise "upsert tag reports missing extends tag name" (fun () ->
+  with_unicode test_promise "upsert tag reports missing extends tag name" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -2592,7 +2599,7 @@ let () =
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
             | 2
               when method_ = "thread-api/lookup-named"
-                   && Js.String.includes ~search:"missing-parent"
+                   && Js.String.includes ~search:("missing-parent" ^ suffix)
                         (String.lowercase_ascii body) ->
                 "[]"
             | _ ->
@@ -2606,15 +2613,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--extends";
-                "[\"missing-parent\"]";
+                ("[\"missing-parent" ^ suffix ^ "\"]");
               |]
           in
           if output.code = 0 then
@@ -2635,7 +2642,7 @@ let () =
 
   Array.iter
     (fun (label, args, expected) ->
-      test_promise ("upsert property " ^ label) (fun () ->
+      with_unicode test_promise ("upsert property " ^ label) (fun suffix ->
           let written = ref false in
           let server =
             invoke_server (fun method_ body ->
@@ -2661,7 +2668,7 @@ let () =
               let* output =
                 run_cli_p
                   ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-                  (Array.append [| "-g"; "alpha"; "upsert"; "property" |] args)
+                  (Array.append [| "-g"; ("alpha" ^ suffix); "upsert"; "property" |] args)
               in
               ignore (expect_cli_exit_zero label output);
               if !written then Js.Promise.resolve pass
@@ -2680,7 +2687,7 @@ let () =
         [| "--id"; "42"; "--hide"; "true" |], None );
     |];
 
-  test_promise "upsert property resolves classes by tag name" (fun () ->
+  with_unicode test_promise "upsert property resolves classes by tag name" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -2720,7 +2727,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -2730,7 +2737,7 @@ let () =
                 "--type";
                 "node";
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           ignore (expect_cli_exit_zero "upsert property classes" output);
@@ -2739,9 +2746,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert tag resolves extends and remove-extends UUID selectors via lookup \
-     ref" (fun () ->
+     ref" (fun suffix ->
       let step = ref 0 in
       let tag_uuid = "33333333-3333-4333-8333-333333333333" in
       let parent_uuid = "44444444-4444-4444-8444-444444444444" in
@@ -2819,13 +2826,13 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--extends";
                 "[\"" ^ parent_uuid ^ "\"]";
                 "--remove-extends";
@@ -2838,8 +2845,8 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise "upsert property resolves classes UUID selectors via lookup ref"
-    (fun () ->
+  with_unicode test_promise "upsert property resolves classes UUID selectors via lookup ref"
+    (fun suffix ->
       let step = ref 0 in
       let person_uuid = "66666666-6666-4666-8666-666666666666" in
       let team_uuid = "77777777-7777-4777-8777-777777777777" in
@@ -2911,7 +2918,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -2930,8 +2937,8 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise
-    "upsert tag create with missing extends does not create the tag" (fun () ->
+  with_unicode test_promise
+    "upsert tag create with missing extends does not create the tag" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -2959,15 +2966,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--extends";
-                "[\"Missing Parent\"]";
+                ("[\"Missing Parent" ^ suffix ^ "\"]");
               |]
           in
           if output.code = 0 then
@@ -2985,8 +2992,8 @@ let () =
             fail_promise
               (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
-  test_promise
-    "upsert tag rename with missing extends does not rename the tag" (fun () ->
+  with_unicode test_promise
+    "upsert tag rename with missing extends does not rename the tag" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3018,7 +3025,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3026,9 +3033,9 @@ let () =
                 "--id";
                 "42";
                 "--name";
-                "New-Tag";
+                ("New-Tag" ^ suffix);
                 "--extends";
-                "[\"Missing Parent\"]";
+                ("[\"Missing Parent" ^ suffix ^ "\"]");
               |]
           in
           if output.code = 0 then
@@ -3041,7 +3048,7 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise "upsert property rejects non-tag page id in --classes" (fun () ->
+  with_unicode test_promise "upsert property rejects non-tag page id in --classes" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3066,7 +3073,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3099,9 +3106,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert property with --classes without --type defaults new property to \
-     node" (fun () ->
+     node" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3109,7 +3116,7 @@ let () =
             match !step with
             | 1
               when method_ = "thread-api/lookup-named"
-                   && Js.String.includes ~search:"rel"
+                   && Js.String.includes ~search:("rel" ^ suffix)
                         (String.lowercase_ascii body) ->
                 "[]"
             | 2
@@ -3144,15 +3151,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "property";
                 "--name";
-                "rel";
+                ("rel" ^ suffix);
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           ignore (expect_cli_exit_zero "upsert property classes default node" output);
@@ -3161,8 +3168,8 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise "upsert property rejects --classes with explicit non-node --type"
-    (fun () ->
+  with_unicode test_promise "upsert property rejects --classes with explicit non-node --type"
+    (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3178,17 +3185,17 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "property";
                 "--name";
-                "rel";
+                ("rel" ^ suffix);
                 "--type";
                 "number";
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           if output.code = 0 then
@@ -3209,9 +3216,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected zero invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert property rejects --classes when updating existing non-node \
-     property by id" (fun () ->
+     property by id" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3232,7 +3239,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3240,7 +3247,7 @@ let () =
                 "--id";
                 "42";
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           if output.code = 0 then
@@ -3262,9 +3269,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected one invoke request, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert property rejects --classes when updating existing non-node \
-     property by name" (fun () ->
+     property by name" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3272,10 +3279,10 @@ let () =
             match !step with
             | 1
               when method_ = "thread-api/lookup-named"
-                   && Js.String.includes ~search:"score"
+                   && Js.String.includes ~search:("score" ^ suffix)
                         (String.lowercase_ascii body) ->
-                "[[\"^ \
-                 \",\"~:db/id\",42,\"~:db/ident\",\"~:user.property/score\",\"~:logseq.property/type\",\"~:number\"]]"
+                ("[[\"^ \
+                 \",\"~:db/id\",42,\"~:db/ident\",\"~:user.property/score" ^ suffix ^ "\",\"~:logseq.property/type\",\"~:number\"]]")
             | _ ->
                 fail_test
                   (Printf.sprintf "unexpected request at step %d: %s %s" !step
@@ -3288,15 +3295,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "property";
                 "--name";
-                "score";
+                ("score" ^ suffix);
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           if output.code = 0 then
@@ -3318,9 +3325,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected one invoke request, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert property updates existing node property classes by id without \
-     --type" (fun () ->
+     --type" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3360,7 +3367,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3368,7 +3375,7 @@ let () =
                 "--id";
                 "42";
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           ignore
@@ -3378,9 +3385,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert property updates existing node property classes by name without \
-     --type" (fun () ->
+     --type" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3423,7 +3430,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3431,7 +3438,7 @@ let () =
                 "--name";
                 "owner";
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           ignore
@@ -3441,9 +3448,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert property allows converting existing non-node property to node with \
-     --type node and --classes" (fun () ->
+     --type node and --classes" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3482,7 +3489,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3492,7 +3499,7 @@ let () =
                 "--type";
                 "node";
                 "--classes";
-                "[\"Person\"]";
+                ("[\"Person" ^ suffix ^ "\"]");
               |]
           in
           ignore
@@ -3502,7 +3509,7 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise "upsert tag rejects non-tag page id in --extends" (fun () ->
+  with_unicode test_promise "upsert tag rejects non-tag page id in --extends" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3527,13 +3534,13 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--extends";
                 "[55]";
               |]
@@ -3558,7 +3565,7 @@ let () =
             fail_promise
               (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
-  test_promise "upsert tag reports missing schema property name" (fun () ->
+  with_unicode test_promise "upsert tag reports missing schema property name" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3572,11 +3579,11 @@ let () =
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
             | 2
               when method_ = "thread-api/lookup-named"
-                   && Js.String.includes ~search:"missing-prop" (String.lowercase_ascii body) ->
+                   && Js.String.includes ~search:("missing-prop" ^ suffix) (String.lowercase_ascii body) ->
                 "[]"
             | 3
               when method_ = "thread-api/pull"
-                   && Js.String.includes ~search:"missing-prop" body ->
+                   && Js.String.includes ~search:("missing-prop" ^ suffix) body ->
                 "null"
             | _ ->
                 fail_test
@@ -3589,15 +3596,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--add-properties";
-                "[\"missing-prop\"]";
+                ("[\"missing-prop" ^ suffix ^ "\"]");
               |]
           in
           if output.code = 0 then
@@ -3606,7 +3613,7 @@ let () =
           else if
             not (Js.String.includes ~search:"property-not-found" output.stdout)
           then fail_promise ("missing property code\nstdout:\n" ^ output.stdout)
-          else if not (Js.String.includes ~search:"missing-prop" output.stdout)
+          else if not (Js.String.includes ~search:("missing-prop" ^ suffix) output.stdout)
           then fail_promise ("missing property name\nstdout:\n" ^ output.stdout)
           else if
             not
@@ -3620,7 +3627,7 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise "upsert tag reports missing schema property ident" (fun () ->
+  with_unicode test_promise "upsert tag reports missing schema property ident" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
@@ -3648,13 +3655,13 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "tag";
                 "--name";
-                "Project";
+                ("Project" ^ suffix);
                 "--add-properties";
                 "[:user.property/missing-prop]";
               |]
@@ -3679,9 +3686,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert page resolves unqualified update property keywords by name"
-    (fun () ->
+    (fun suffix ->
       let step = ref 0 in
       let property_ident = "user.property/node-prop" in
       let server =
@@ -3718,7 +3725,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3735,9 +3742,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert page resolves node property string and bracketed page names to page id"
-    (fun () ->
+    (fun suffix ->
       let run_case raw_value =
         let apply_body = ref None in
         let server =
@@ -3753,10 +3760,10 @@ let () =
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"a\"]"
               else if
                 method_ = "thread-api/lookup-named"
-                && Js.String.includes ~search:"\"B\"" body
+                && Js.String.includes ~search:("\"B" ^ suffix ^ "\"") body
               then
-                "[[\"^ \
-                 \",\"~:db/id\",193,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"b\",\"~:block/title\",\"B\"]]"
+                ("[[\"^ \
+                 \",\"~:db/id\",193,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"b\",\"~:block/title\",\"B" ^ suffix ^ "\"]]")
               else if method_ = "thread-api/apply-outliner-ops" then (
                 apply_body := Some body;
                 "[]")
@@ -3770,7 +3777,7 @@ let () =
                 ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
                 [|
                   "--graph";
-                  "alpha";
+                  ("alpha" ^ suffix);
                   "--output";
                   "json";
                   "upsert";
@@ -3778,7 +3785,7 @@ let () =
                   "--id";
                   "42";
                   "--update-properties";
-                  Printf.sprintf "{:user.property/owner %S}" raw_value;
+                  "{:user.property/owner " ^ quoted_edn raw_value ^ "}";
                 |]
             in
             ignore (expect_cli_exit_zero ("node property " ^ raw_value) output);
@@ -3789,15 +3796,15 @@ let () =
                   "user.property/owner";
                 expect_named_contains "resolved page id" body "193";
                 expect_named_not_contains "raw page name leaked" body
-                  (Printf.sprintf "%S" raw_value);
+                  (quoted_edn raw_value);
                 Js.Promise.resolve pass)
       in
-      let* _ = run_case "B" in
-      run_case "[[B]]");
+      let* _ = run_case ("B" ^ suffix) in
+      run_case ("[[B" ^ suffix ^ "]]"));
 
-  test_promise
+  with_unicode test_promise
     "upsert page rejects missing or recycled page for node property"
-    (fun () ->
+    (fun suffix ->
       let run_missing_case lookup_response =
         let apply_called = ref false in
         let server =
@@ -3825,7 +3832,7 @@ let () =
                 ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
                 [|
                   "--graph";
-                  "alpha";
+                  ("alpha" ^ suffix);
                   "--output";
                   "json";
                   "upsert";
@@ -3833,7 +3840,7 @@ let () =
                   "--id";
                   "42";
                   "--update-properties";
-                  "{:user.property/owner \"Missing\"}";
+                  ("{:user.property/owner \"Missing" ^ suffix ^ "\"}");
                 |]
             in
             if output.code = 0 then
@@ -3850,9 +3857,9 @@ let () =
         "[[\"^ \
          \",\"~:db/id\",193,\"~:block/name\",\"missing\",\"~:logseq.property/deleted-at\",1700000000000]]");
 
-  test_promise
+  with_unicode test_promise
     "update block resolves many-valued node property list of page names"
-    (fun () ->
+    (fun suffix ->
       let apply_body = ref None in
       let server =
         invoke_server (fun method_ body ->
@@ -3867,13 +3874,13 @@ let () =
                \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Task\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
             else if
               method_ = "thread-api/lookup-named"
-              && Js.String.includes ~search:"\"B\"" body
+              && Js.String.includes ~search:("\"B" ^ suffix ^ "\"") body
             then
               "[[\"^ \
                \",\"~:db/id\",193,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"b\"]]"
             else if
               method_ = "thread-api/lookup-named"
-              && Js.String.includes ~search:"\"C\"" body
+              && Js.String.includes ~search:("\"C" ^ suffix ^ "\"") body
             then
               "[[\"^ \
                \",\"~:db/id\",194,\"~:block/uuid\",\"33333333-3333-4333-8333-333333333333\",\"~:block/name\",\"c\"]]"
@@ -3890,7 +3897,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -3898,7 +3905,7 @@ let () =
                 "--id";
                 "42";
                 "--update-properties";
-                "{:user.property/owners [\"B\" \"[[C]]\"]}";
+                ("{:user.property/owners [\"B" ^ suffix ^ "\" \"[[C" ^ suffix ^ "]]\"]}");
               |]
           in
           ignore (expect_cli_exit_zero "update block many node property" output);
@@ -3909,14 +3916,14 @@ let () =
               expect_named_contains "resolved page ids" body "[193,194]";
               Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "upsert block create resolves inline node property page name to page id"
-    (fun () ->
+    (fun suffix ->
       let apply_body = ref None in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Owned item","~:properties",[["owner","[[B]]"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Owned item|} ^ suffix ^ {|","~:properties",[["owner","[[B|} ^ suffix ^ {|]]"]],"~:children",[]]]|})
             else if
               method_ = "thread-api/lookup-named"
               && Js.String.includes ~search:"\"property\"" body
@@ -3925,13 +3932,13 @@ let () =
                \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/owner\",\"~:logseq.property/type\",\"~:node\"]]"
             else if
               method_ = "thread-api/lookup-named"
-              && Js.String.includes ~search:"\"B\"" body
+              && Js.String.includes ~search:("\"B" ^ suffix ^ "\"") body
             then
               "[[\"^ \
                \",\"~:db/id\",193,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"b\"]]"
             else if
               method_ = "thread-api/lookup-named"
-              && Js.String.includes ~search:"\"Home\"" body
+              && Js.String.includes ~search:("\"Home" ^ suffix ^ "\"") body
             then
               "[[\"^ \
                \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
@@ -3948,15 +3955,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Owned item\n  owner:: [[B]]";
+                ("- Owned item" ^ suffix ^ "\n  owner:: [[B" ^ suffix ^ "]]");
               |]
           in
           ignore (expect_cli_exit_zero "upsert block inline node page" output);
@@ -3965,12 +3972,12 @@ let () =
           | Some body ->
               expect_named_contains "owner ident" body "user.property/owner";
               expect_named_contains "resolved page id" body "193";
-              expect_named_not_contains "bracketed page leaked" body "[[B]]";
+              expect_named_not_contains "bracketed page leaked" body ("[[B" ^ suffix ^ "]]");
               Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "upsert page strips wiki brackets for page-typed property values"
-    (fun () ->
+    (fun suffix ->
       let apply_body = ref None in
       let server =
         invoke_server (fun method_ body ->
@@ -3996,7 +4003,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -4004,20 +4011,20 @@ let () =
                 "--id";
                 "42";
                 "--update-properties";
-                "{:user.property/target-page \"[[B]]\"}";
+                ("{:user.property/target-page \"[[B" ^ suffix ^ "]]\"}");
               |]
           in
           ignore (expect_cli_exit_zero "page property brackets" output);
           match !apply_body with
           | None -> fail_promise "missing apply-outliner-ops call"
           | Some body ->
-              expect_named_contains "stripped page name" body "\"B\"";
-              expect_named_not_contains "brackets leaked" body "[[B]]";
+              expect_named_contains "stripped page name" body ("\"B" ^ suffix ^ "\"");
+              expect_named_not_contains "brackets leaked" body ("[[B" ^ suffix ^ "]]");
               Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "upsert block preserves literal two-string vectors on text properties"
-    (fun () ->
+    (fun suffix ->
       let run_case first_item =
         let apply_body = ref None in
         let server =
@@ -4047,7 +4054,7 @@ let () =
                 ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
                 [|
                   "--graph";
-                  "alpha";
+                  ("alpha" ^ suffix);
                   "--output";
                   "json";
                   "upsert";
@@ -4055,8 +4062,8 @@ let () =
                   "--id";
                   "42";
                   "--update-properties";
-                  Printf.sprintf "{:user.property/labels [%S \"Example\"]}"
-                    first_item;
+                  Printf.sprintf "{:user.property/labels [%S \"Example%s\"]}"
+                    first_item suffix;
                 |]
             in
             ignore
@@ -4066,15 +4073,15 @@ let () =
             | Some body ->
                 expect_named_contains "first literal string" body
                   (Printf.sprintf "%S" first_item);
-                expect_named_contains "second literal string" body "\"Example\"";
+                expect_named_contains "second literal string" body ("\"Example" ^ suffix ^ "\"");
                 Js.Promise.resolve pass)
       in
       let* _ = run_case "block/uuid" in
       run_case "block/name");
 
-  test_promise
+  with_unicode test_promise
     "upsert page resolves namespace node property via live-page lookup"
-    (fun () ->
+    (fun suffix ->
       let apply_body = ref None in
       let server =
         invoke_server (fun method_ body ->
@@ -4090,7 +4097,7 @@ let () =
             else if
               method_ = "thread-api/lookup-named"
               && Js.String.includes ~search:"\"live-page\"" body
-              && Js.String.includes ~search:"\"Projects/Alpha\"" body
+              && Js.String.includes ~search:("\"Projects/Alpha" ^ suffix ^ "\"") body
             then
               "[[\"^ \
                \",\"~:db/id\",193,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"alpha\",\"~:block/title\",\"Alpha\"]]"
@@ -4115,7 +4122,7 @@ let () =
                 "--id";
                 "42";
                 "--update-properties";
-                "{:user.property/owner \"[[Projects/Alpha]]\"}";
+                ("{:user.property/owner \"[[Projects/Alpha" ^ suffix ^ "]]\"}");
               |]
           in
           ignore (expect_cli_exit_zero "namespace node property" output);
@@ -4125,17 +4132,17 @@ let () =
               expect_named_contains "owner ident" body "user.property/owner";
               expect_named_contains "resolved namespace page id" body "193";
               expect_named_not_contains "raw namespace path leaked" body
-                "Projects/Alpha";
+                ("Projects/Alpha" ^ suffix);
               Js.Promise.resolve pass));
 
-  test_promise "upsert block create resolves inline property names per block"
-    (fun () ->
+  with_unicode test_promise "upsert block create resolves inline property names per block"
+    (fun suffix ->
       let step = ref 0 in
       let property_ident = "user.property/inline-note" in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","First inline","~:properties",[["inline-note","First note"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","First inline|} ^ suffix ^ {|","~:properties",[["inline-note","First note|} ^ suffix ^ {|"]],"~:children",[]]]|})
             else (
             incr step;
             match !step with
@@ -4158,7 +4165,7 @@ let () =
                   fail_test ("missing inline property op: " ^ body);
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing inline property ident: " ^ body);
-                if not (Js.String.includes ~search:"First note" body) then
+                if not (Js.String.includes ~search:("First note" ^ suffix) body) then
                   fail_test ("missing inline property value: " ^ body);
                 "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
@@ -4172,15 +4179,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- First inline\n  inline-note:: First note";
+                ("- First inline" ^ suffix ^ "\n  inline-note:: First note" ^ suffix);
               |]
           in
           ignore (expect_cli_exit_zero "upsert block inline property" output);
@@ -4189,13 +4196,13 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise
-    "upsert block --blocks resolves closed default property values" (fun () ->
+  with_unicode test_promise
+    "upsert block --blocks resolves closed default property values" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Task one","~:properties",[["status","todo"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Task one|} ^ suffix ^ {|","~:properties",[["status","todo"]],"~:children",[]]]|})
             else (
             incr step;
             match !step with
@@ -4237,15 +4244,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Task one\n  status:: todo";
+                ("- Task one" ^ suffix ^ "\n  status:: todo");
               |]
           in
           ignore
@@ -4255,14 +4262,14 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise
+  with_unicode test_promise
     "upsert block --blocks sends open default property values as strings"
-    (fun () ->
+    (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Note block","~:properties",[["note","answer"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Note block|} ^ suffix ^ {|","~:properties",[["note","answer|} ^ suffix ^ {|"]],"~:children",[]]]|})
             else (
             incr step;
             match !step with
@@ -4286,7 +4293,7 @@ let () =
                 (* Open default values must stay raw strings — the worker
                    creates the text block itself; a [:block/name] lookup
                    trips its 'should be a text block' check. *)
-                if not (Js.String.includes ~search:"answer" body) then
+                if not (Js.String.includes ~search:("answer" ^ suffix) body) then
                   fail_test ("missing raw property value: " ^ body);
                 if Js.String.includes ~search:"block/name" body then
                   fail_test ("name lookup leaked into op: " ^ body);
@@ -4302,15 +4309,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Note block\n  note:: answer";
+                ("- Note block" ^ suffix ^ "\n  note:: answer" ^ suffix);
               |]
           in
           ignore
@@ -4320,12 +4327,12 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise "upsert block --blocks accepts tab-separated markdown" (fun () ->
+  with_unicode test_promise "upsert block --blocks accepts tab-separated markdown" (fun suffix ->
       let step = ref 0 in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Parent","~:properties",[],"~:children",[["^ ","~:title","Child","~:properties",[],"~:children",[]]]]]|}
+              ({|[["^ ","~:title","Parent|} ^ suffix ^ {|","~:properties",[],"~:children",[["^ ","~:title","Child|} ^ suffix ^ {|","~:properties",[],"~:children",[]]]]]|})
             else (
             incr step;
             match !step with
@@ -4341,9 +4348,9 @@ let () =
                 (* The parsed titles prove the outline became two blocks —
                    a positional-content fallback would send the raw
                    "-\tParent\n\t- Child" text as a single title. *)
-                if not (Js.String.includes ~search:"Parent" body) then
+                if not (Js.String.includes ~search:("Parent" ^ suffix) body) then
                   fail_test ("missing Parent block title: " ^ body);
-                if not (Js.String.includes ~search:"Child" body) then
+                if not (Js.String.includes ~search:("Child" ^ suffix) body) then
                   fail_test ("missing Child block title: " ^ body);
                 if Js.String.includes ~search:"-\\tParent" body then
                   fail_test ("markdown leaked as literal title: " ^ body);
@@ -4359,15 +4366,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "-\tParent\n\t- Child";
+                ("-\tParent" ^ suffix ^ "\n\t- Child" ^ suffix);
               |]
           in
           ignore
@@ -4377,7 +4384,7 @@ let () =
             fail_promise
               (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
-  test_promise "upsert block create delegates page ref parsing to worker" (fun () ->
+  with_unicode test_promise "upsert block create delegates page ref parsing to worker" (fun suffix ->
       let step = ref 0 in
       let captured_apply_body = ref None in
       let server =
@@ -4387,8 +4394,8 @@ let () =
             | 1
               when method_ = "thread-api/lookup-named"
                    && Js.String.includes ~search:"home" (String.lowercase_ascii body) ->
-                "[[\"^ \
-                 \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\"]]"
+                ("[[\"^ \
+                 \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\",\"~:block/title\",\"Home" ^ suffix ^ "\"]]")
             | 2
               when method_ = "thread-api/apply-outliner-ops" ->
                 captured_apply_body := Some body;
@@ -4404,15 +4411,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--content";
-                "Foo links to [[bar_page]]";
+                ("Foo" ^ suffix ^ " links to [[bar_page" ^ suffix ^ "]]");
               |]
           in
           ignore (expect_cli_exit_zero "upsert block title page refs" output);
@@ -4424,7 +4431,7 @@ let () =
                 failwith "missing captured apply body"
           in
           expect_named_contains "raw editor operation" body "logseq.outliner/insert-blocks-input";
-          expect_named_contains "page ref title" body "bar_page";
+          expect_named_contains "page ref title" body ("bar_page" ^ suffix);
           if !step = 2 then Js.Promise.resolve pass
           else
             fail_promise
@@ -4432,9 +4439,9 @@ let () =
 
   List.iter
     (fun (selector, message, expected_code) ->
-      test_promise
+      with_unicode test_promise
         ("upsert block " ^ selector ^ " reports worker failure: " ^ message)
-        (fun () ->
+        (fun suffix ->
           let requests = ref 0 in
           let server =
             create_server (fun[@u] req res ->
@@ -4464,7 +4471,7 @@ let () =
                   ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
                   [|
                     "--graph";
-                    "alpha";
+                    ("alpha" ^ suffix);
                     "--output";
                     "json";
                     "upsert";
@@ -4472,7 +4479,7 @@ let () =
                     selector;
                     "233";
                     "--content";
-                    "updated after concurrent delete";
+                    ("updated after concurrent delete" ^ suffix);
                   |]
               in
               if output.code = 0 then
@@ -4498,7 +4505,7 @@ let () =
       ("--target-id", "unexpected storage failure", "");
     ];
 
-  test_promise "upsert block update resolves tag names through the worker" (fun () ->
+  with_unicode test_promise "upsert block update resolves tag names through the worker" (fun suffix ->
       let step = ref 0 in
       let captured_apply_body = ref None in
       let server =
@@ -4512,7 +4519,7 @@ let () =
                  \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
             | 2 when method_ = "thread-api/lookup-named"
               ->
-                {|[["^ ","~:db/id",200,"~:block/title","Tag A","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|}
+                ({|[["^ ","~:db/id",200,"~:block/title","Tag A|} ^ suffix ^ {|","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|})
             | 3
               when method_ = "thread-api/apply-outliner-ops" ->
                 captured_apply_body := Some body;
@@ -4536,9 +4543,9 @@ let () =
                 "--id";
                 "233";
                 "--content";
-                "Updated [[Alpha]]";
+                ("Updated" ^ suffix ^ " [[Alpha" ^ suffix ^ "]]");
                 "--update-tags";
-                "[\"Tag A\"]";
+                ("[\"Tag A" ^ suffix ^ "\"]");
               |]
           in
           ignore (expect_cli_exit_zero "upsert block tag name" output);
@@ -4558,15 +4565,15 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise "upsert block create resolves inline block uuid property refs"
-    (fun () ->
+  with_unicode test_promise "upsert block create resolves inline block uuid property refs"
+    (fun suffix ->
       let step = ref 0 in
       let ref_uuid = "22222222-2222-4222-8222-222222222222" in
       let property_ident = "user.property/related" in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Comment area","~:properties",[["related","22222222-2222-4222-8222-222222222222"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Comment area|} ^ suffix ^ {|","~:properties",[["related","22222222-2222-4222-8222-222222222222"]],"~:children",[]]]|})
             else (
             incr step;
             match !step with
@@ -4606,16 +4613,16 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Comment area\n  related:: \
-                 22222222-2222-4222-8222-222222222222";
+                ("- Comment area" ^ suffix ^ "\n  related:: \
+                 22222222-2222-4222-8222-222222222222");
               |]
           in
           ignore
@@ -4625,15 +4632,15 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise
-    "upsert block create resolves inline tags and uuid property refs" (fun () ->
+  with_unicode test_promise
+    "upsert block create resolves inline tags and uuid property refs" (fun suffix ->
       let step = ref 0 in
       let ref_uuid = "22222222-2222-4222-8222-222222222222" in
       let property_ident = "user.property/related" in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Comment area #Comments","~:properties",[["related","22222222-2222-4222-8222-222222222222"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Comment area|} ^ suffix ^ {| #Comments","~:properties",[["related","22222222-2222-4222-8222-222222222222"]],"~:children",[]]]|})
             else (
             incr step;
             match !step with
@@ -4675,16 +4682,16 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Comment area #Comments\n  related:: \
-                 22222222-2222-4222-8222-222222222222";
+                ("- Comment area" ^ suffix ^ " #Comments\n  related:: \
+                 22222222-2222-4222-8222-222222222222");
               |]
           in
           ignore (expect_cli_exit_zero "upsert block inline ref tags" output);
@@ -4693,8 +4700,8 @@ let () =
             fail_promise
               (Printf.sprintf "expected four invoke requests, got %d" !step)));
 
-  test_promise "upsert block create resolves date property values by page name"
-    (fun () ->
+  with_unicode test_promise "upsert block create resolves date property values by page name"
+    (fun suffix ->
       (* Resolution effects run concurrently, so the mock routes by request
          content instead of a fixed sequence. *)
       let seen = Hashtbl.create 5 in
@@ -4702,7 +4709,7 @@ let () =
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Ship it","~:properties",[["duedate","[[2026-09-23]]"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Ship it|} ^ suffix ^ {|","~:properties",[["duedate","[[2026-09-23]]"]],"~:children",[]]]|})
             else (
             let mark key = Hashtbl.replace seen key () in
             match () with
@@ -4736,15 +4743,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Ship it\n  duedate:: [[2026-09-23]]";
+                ("- Ship it" ^ suffix ^ "\n  duedate:: [[2026-09-23]]");
               |]
           in
           ignore
@@ -4755,14 +4762,14 @@ let () =
               (Printf.sprintf "expected three invoke requests, got %d"
                  (Hashtbl.length seen))));
 
-  test_promise "upsert block create coerces datetime property values to epoch ms"
-    (fun () ->
+  with_unicode test_promise "upsert block create coerces datetime property values to epoch ms"
+    (fun suffix ->
       let step = ref 0 in
       let property_ident = "user.property/meeting" in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Ship it","~:properties",[["meeting","2026-09-23T10:00:00Z"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Ship it|} ^ suffix ^ {|","~:properties",[["meeting","2026-09-23T10:00:00Z"]],"~:children",[]]]|})
             else (
             incr step;
             match !step with
@@ -4797,15 +4804,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Ship it\n  meeting:: 2026-09-23T10:00:00Z";
+                ("- Ship it" ^ suffix ^ "\n  meeting:: 2026-09-23T10:00:00Z");
               |]
           in
           ignore
@@ -4815,12 +4822,12 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise "upsert block create rejects invalid datetime property values"
-    (fun () ->
+  with_unicode test_promise "upsert block create rejects invalid datetime property values"
+    (fun suffix ->
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","Ship it","~:properties",[["meeting","not-a-date"]],"~:children",[]]]|}
+              ({|[["^ ","~:title","Ship it|} ^ suffix ^ {|","~:properties",[["meeting","not-a-date"]],"~:children",[]]]|})
             else (
             if
               method_ = "thread-api/lookup-named"
@@ -4841,15 +4848,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- Ship it\n  meeting:: not-a-date";
+                ("- Ship it" ^ suffix ^ "\n  meeting:: not-a-date");
               |]
           in
           if output.code <> 0 then Js.Promise.resolve pass
@@ -4858,31 +4865,31 @@ let () =
               ("expected non-zero exit for invalid datetime: " ^ output.stdout
              ^ output.stderr)));
 
-  test_promise "a rejected insert leaves page creation to the worker" (fun () ->
+  with_unicode test_promise "a rejected insert leaves page creation to the worker" (fun suffix ->
       let writes = ref 0 in
       let server = invoke_server (fun method_ body ->
           if method_ = "thread-api/lookup-named" then "[]"
           else (
             incr writes;
-            expect_named_contains "target case" body "MissingNamespace/Child";
+            expect_named_contains "target case" body ("MissingNamespace/Child" ^ suffix);
             failwith "unsupported input operation")) in
       with_server server (fun base_url ->
           let* output = run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--graph"; "alpha"; "--output"; "json"; "upsert"; "block";
-                 "--target-page"; "MissingNamespace/Child"; "--content"; "[[Fresh]]" |] in
+              [| "--graph"; ("alpha" ^ suffix); "--output"; "json"; "upsert"; "block";
+                 "--target-page"; ("MissingNamespace/Child" ^ suffix); "--content"; ("[[Fresh" ^ suffix ^ "]]") |] in
           ignore (assert_true "worker rejected" (output.code <> 0) "expected failure");
           ignore (assert_true "one atomic write" (!writes = 1) "unexpected write count");
           Js.Promise.resolve pass));
 
-  test_promise "upsert block prefers a live page over a recycled twin"
-    (fun () ->
+  with_unicode test_promise "upsert block prefers a live page over a recycled twin"
+    (fun suffix ->
       let seen = Hashtbl.create 4 in
       let live_uuid = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa" in
       let dead_uuid = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb" in
       let server =
         invoke_server (fun method_ body ->
             if method_ = "thread-api/parse-markdown-blocks" then
-              {|[["^ ","~:title","note","~:properties",[],"~:children",[]]]|}
+              ({|[["^ ","~:title","note|} ^ suffix ^ {|","~:properties",[],"~:children",[]]]|})
             else (
             let mark key = Hashtbl.replace seen key () in
             match () with
@@ -4915,15 +4922,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--blocks";
-                "- note";
+                ("- note" ^ suffix);
               |]
           in
           ignore (expect_cli_exit_zero "upsert block live over recycled" output);
@@ -4933,7 +4940,7 @@ let () =
               (Printf.sprintf "expected two invoke requests, got %d"
                  (Hashtbl.length seen))));
 
-  test_promise "upsert block --content delegates hashtag parsing to worker" (fun () ->
+  with_unicode test_promise "upsert block --content delegates hashtag parsing to worker" (fun suffix ->
       let seen = Hashtbl.create 4 in
       let server =
         invoke_server (fun method_ body ->
@@ -4952,7 +4959,7 @@ let () =
               when method_ = "thread-api/apply-outliner-ops" ->
                 mark "apply";
                 expect_named_contains "raw editor operation" body "logseq.outliner/insert-blocks-input";
-                if not (Js.String.includes ~search:"#RealTag" body) then
+                if not (Js.String.includes ~search:("#RealTag" ^ suffix) body) then
                   fail_test ("literal hashtag dropped from title: " ^ body);
                 if Js.String.includes ~search:"block/tags" body then
                   fail_test ("--content gained tag metadata: " ^ body);
@@ -4967,15 +4974,15 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
                 "block";
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--content";
-                "note #RealTag";
+                ("note" ^ suffix ^ " #RealTag" ^ suffix);
               |]
           in
           ignore (expect_cli_exit_zero "upsert block literal hashtag" output);
@@ -4985,8 +4992,8 @@ let () =
               (Printf.sprintf "expected two invoke requests, got %d"
                  (Hashtbl.length seen))));
 
-  test_promise "update block resolves string update property names by title"
-    (fun () ->
+  with_unicode test_promise "update block resolves string update property names by title"
+    (fun suffix ->
       let step = ref 0 in
       let property_ident = "user.property/reproducible-steps" in
       let server =
@@ -5008,7 +5015,7 @@ let () =
               when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing update property ident: " ^ body);
-                if not (Js.String.includes ~search:"Step 1" body) then
+                if not (Js.String.includes ~search:("Step 1" ^ suffix) body) then
                   fail_test ("missing update property value: " ^ body);
                 "[]"
             | _ ->
@@ -5022,7 +5029,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "upsert";
@@ -5030,7 +5037,7 @@ let () =
                 "--id";
                 "42";
                 "--update-properties";
-                "{\"Reproducible steps\" [\"Step 1\"]}";
+                ("{\"Reproducible steps\" [\"Step 1" ^ suffix ^ "\"]}");
               |]
           in
           ignore (expect_cli_exit_zero "update block property by title" output);
@@ -5039,8 +5046,8 @@ let () =
             fail_promise
               (Printf.sprintf "expected three invoke requests, got %d" !step)));
 
-  test_promise "list node resolves unqualified property filters by name"
-    (fun () ->
+  with_unicode test_promise "list node resolves unqualified property filters by name"
+    (fun suffix ->
       let step = ref 0 in
       let property_ident = "user.property/node-prop" in
       let server =
@@ -5068,7 +5075,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "list";
@@ -5083,9 +5090,9 @@ let () =
             fail_promise
               (Printf.sprintf "expected two invoke requests, got %d" !step)));
 
-  test_promise "upsert asset copies file and sends asset metadata" (fun () ->
+  with_unicode test_promise "upsert asset copies file and sends asset metadata" (fun suffix ->
       let root = temp_dir "logseq-cli-upsert-asset-" in
-      let source_path = Node.Path.join [| root; "logo.png" |] in
+      let source_path = Node.Path.join [| root; ("logo" ^ suffix ^ ".png") |] in
       let expected_checksum =
         "d59386e0ae435e292fbe0ebcdb954b75ed5fb3922091277cb19f798fc5d50718"
       in
@@ -5136,9 +5143,9 @@ let () =
                 "--path";
                 source_path;
                 "--target-page";
-                "Home";
+                ("Home" ^ suffix);
                 "--content";
-                "Logo";
+                ("Logo" ^ suffix);
               |]
           in
           let finish_with_error message =
@@ -5192,19 +5199,19 @@ let () =
         | "thread-api/get-block-refs" | "thread-api/q" -> "[]"
         | _ -> failwith ("unexpected method: " ^ method_))
   in
-  test_promise "show reports tag instances separately from linked references"
-    (fun () ->
+  with_unicode test_promise "show reports tag instances separately from linked references"
+    (fun suffix ->
       with_server (tag_server 2) (fun base_url ->
           let run = run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
           let* human =
             run
-              [| "-g"; "alpha"; "show"; "--page"; "Q2";
+              [| "-g"; ("alpha" ^ suffix); "show"; "--page"; ("Q2" ^ suffix);
                  "--linked-references=false" |]
           in
           ignore (expect_cli_exit_zero "show tag by name" human);
           expect_named_contains "tag instances" human.stdout "Instances: 2";
           let* json =
-            run [| "-g"; "alpha"; "show"; "--id"; "193"; "-o"; "json" |]
+            run [| "-g"; ("alpha" ^ suffix); "show"; "--id"; "193"; "-o"; "json" |]
           in
           ignore (expect_cli_exit_zero "show tag by id" json);
           let data = json_data_object json.stdout in
@@ -5222,13 +5229,13 @@ let () =
           expect_named_not_contains "internal annotation" json.stdout "show/";
           Js.Promise.resolve pass));
 
-  test_promise "show includes a zero instance count for an empty tag"
-    (fun () ->
+  with_unicode test_promise "show includes a zero instance count for an empty tag"
+    (fun suffix ->
       with_server (tag_server 0) (fun base_url ->
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "-g"; "alpha"; "show"; "--id"; "193"; "-o"; "edn";
+              [| "-g"; ("alpha" ^ suffix); "show"; "--id"; "193"; "-o"; "edn";
                  "--linked-references=false" |]
           in
           ignore (expect_cli_exit_zero "show empty tag" output);
@@ -5237,23 +5244,23 @@ let () =
             ":linked-references";
           Js.Promise.resolve pass));
 
-  test_promise
+  with_unicode test_promise
     "show human tree preserves multiline guides and linked references"
-    (fun () ->
+    (fun suffix ->
       let responses =
         [|
           ( "thread-api/pull",
-            "[\"^ \",\"~:db/id\",16764,\"~:block/title\",\"type system to \
-             strengthen codebase examples\",\"~:block/name\",\"type system to \
-             strengthen codebase examples\"]" );
+            ("[\"^ \",\"~:db/id\",16764,\"~:block/title\",\"type system to \
+             strengthen codebase examples" ^ suffix ^ "\",\"~:block/name\",\"type system to \
+             strengthen codebase examples" ^ suffix ^ "\"]") );
           ( "thread-api/get-page-blocks-tree",
             {|["^ ","~:block/children",[["^ ","~:db/id",16766,"~:block/title","use type system to ensure block validated, graph-name validated, etc..","~:block/order","a","~:block/parent",["^ ","~:db/id",16764],"~:block/children",[["^ ","~:db/id",16767,"~:block/title","module type Block : sig\ntype raw\ntype validated\n\ntype _ t\n\nval of_edn : Edn.t -> raw t\nval validate : raw t -> (validated t, string list) result\n\nval uuid : validated t -> Uuidm.t\nval db_id : validated t -> Db_id.t\nval title : validated t -> string option\nval journal_day : validated t -> Journal_day.t option\nend #Code","~:block/order","b","~:block/parent",["^ ","~:db/id",16766]]]],["^ ","~:db/id",16768,"~:block/title","split block into raw & validated 2 types, all fns need to operate on blocks only accept `validated block`","~:block/order","c","~:block/parent",["^ ","~:db/id",16764]],["^ ","~:db/id",16769,"~:block/title","-","~:block/order","d","~:block/parent",["^ ","~:db/id",16764]]]]|} );
           ("thread-api/get-block-refs", "[[\"^ \",\"~:db/id\",16763]]");
           ( "thread-api/pull",
-            "[\"^ \",\"~:db/id\",16763,\"~:block/title\",\"[[type system to \
-             strengthen codebase examples]]\",\"~:block/page\",[\"^ \
+            ("[\"^ \",\"~:db/id\",16763,\"~:block/title\",\"[[type system to \
+             strengthen codebase examples" ^ suffix ^ "]]\",\"~:block/page\",[\"^ \
              \",\"~:db/id\",16760,\"~:block/title\",\"May 31st, \
-             2026\",\"~:block/name\",\"may 31st, 2026\"]]" );
+             2026\",\"~:block/name\",\"may 31st, 2026\"]]") );
         |]
       in
       let index = ref 0 in
@@ -5271,7 +5278,7 @@ let () =
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--graph"; "alpha"; "show"; "--id"; "16764" |]
+              [| "--graph"; ("alpha" ^ suffix); "show"; "--id"; "16764" |]
           in
           ignore (expect_cli_exit_zero "show human tree" output);
           if !index <> Array.length responses then
@@ -5294,17 +5301,17 @@ let () =
                  output.stdout
                  ("Linked References (1)\n16760 May 31st, 2026\n16763 "
                 ^ tree_corner
-                ^ " [[type system to strengthen codebase examples]]"));
+                ^ (" [[type system to strengthen codebase examples" ^ suffix ^ "]]")));
             Js.Promise.resolve pass)));
 
-  test_promise "show human tree aligns guides when ids have different widths"
-    (fun () ->
+  with_unicode test_promise "show human tree aligns guides when ids have different widths"
+    (fun suffix ->
       let responses =
         [|
           ( "thread-api/pull",
             "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"Root\"]" );
           ( "thread-api/get-page-blocks-tree",
-            {|["^ ","~:block/children",[["^ ","~:db/id",9,"~:block/title","Short","~:block/order","a","~:block/parent",["^ ","~:db/id",1],"~:block/children",[["^ ","~:db/id",4395,"~:block/title","Nested","~:block/order","a","~:block/parent",["^ ","~:db/id",9]]]],["^ ","~:db/id",12345,"~:block/title","Wide","~:block/order","b","~:block/parent",["^ ","~:db/id",1]]]]|} );
+            ({|["^ ","~:block/children",[["^ ","~:db/id",9,"~:block/title","Short|} ^ suffix ^ {|","~:block/order","a","~:block/parent",["^ ","~:db/id",1],"~:block/children",[["^ ","~:db/id",4395,"~:block/title","Nested|} ^ suffix ^ {|","~:block/order","a","~:block/parent",["^ ","~:db/id",9]]]],["^ ","~:db/id",12345,"~:block/title","Wide|} ^ suffix ^ {|","~:block/order","b","~:block/parent",["^ ","~:db/id",1]]]]|}) );
         |]
       in
       let index = ref 0 in
@@ -5324,7 +5331,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "show";
                 "--id";
                 "1";
@@ -5341,21 +5348,21 @@ let () =
               (expect_named_contains "aligned root" output.stdout "1     Root");
             ignore
               (expect_named_contains "aligned short id branch" output.stdout
-                 ("9     " ^ tree_middle ^ " Short"));
+                 ("9     " ^ tree_middle ^ (" Short" ^ suffix)));
             ignore
               (expect_named_contains "aligned nested guide" output.stdout
-                 ("\n4395  " ^ tree_pipe ^ "   " ^ tree_corner ^ " Nested\n"));
+                 ("\n4395  " ^ tree_pipe ^ "   " ^ tree_corner ^ (" Nested" ^ suffix ^ "\n")));
             ignore
               (expect_named_contains "aligned wide id branch" output.stdout
-                 ("12345 " ^ tree_corner ^ " Wide"));
+                 ("12345 " ^ tree_corner ^ (" Wide" ^ suffix)));
             Js.Promise.resolve pass)));
 
-  test_promise "show human output writes unicode text from worker strings"
-    (fun () ->
+  with_unicode test_promise "show human output writes unicode text from worker strings"
+    (fun suffix ->
       let responses =
         [|
           ( "thread-api/pull",
-            "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"\\u4e2d\\u6587\"]" );
+            "[\"^ \",\"~:db/id\",1,\"~:block/title\",\"\\u4e2d\\u6587" ^ suffix ^ "\"]" );
           ("thread-api/get-page-blocks-tree", {|["^ ","~:block/children",[]]|});
         |]
       in
@@ -5376,7 +5383,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "show";
                 "--id";
                 "1";
@@ -5391,21 +5398,21 @@ let () =
           else (
             ignore
               (expect_named_contains "unicode stdout" output.stdout
-                 (unicode_text [| 0x4e2d; 0x6587 |]));
+                 (unicode_text [| 0x4e2d; 0x6587 |] ^ suffix));
             ignore
               (expect_named_not_contains "mojibake stdout" output.stdout
                  "\195\164\194\184\194\173");
             Js.Promise.resolve pass)));
 
-  test_promise "show human properties renders task status and property values"
-    (fun () ->
+  with_unicode test_promise "show human properties renders task status and property values"
+    (fun suffix ->
       let saw_status_selector = ref false in
       let saw_wildcard_selector = ref false in
       let index = ref 0 in
       let static_transits =
         [|
-          "[\"^ \
-           \",\"~:db/id\",1,\"~:block/title\",\"Home\",\"~:block/name\",\"home\"]";
+          ("[\"^ \
+           \",\"~:db/id\",1,\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:block/name\",\"home" ^ suffix ^ "\"]");
           "";
           "[\"^ \
            \",\"~:db/id\",7,\"~:db/ident\",\"~:user.property/owner\",\"~:block/title\",\"Owner\",\"~:logseq.property/type\",\"~:default\"]";
@@ -5460,7 +5467,7 @@ let () =
             (Vec.of_array
                [|
                  "\"~:db/id\",2";
-                 "\"~:block/title\",\"Ship CLI\"";
+                 ("\"~:block/title\",\"Ship CLI" ^ suffix ^ "\"");
                  "\"~:block/order\",\"a\"";
                  "\"~:block/parent\",[\"^ \",\"~:db/id\",1]";
                  "\"~:block/tags\",[[\"^ \
@@ -5507,10 +5514,10 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "show";
                 "--page";
-                "home";
+                ("home" ^ suffix);
                 "--linked-references=false";
               |]
           in
@@ -5526,7 +5533,7 @@ let () =
           else (
             ignore
               (expect_named_contains "task status" output.stdout
-                 ("2 " ^ tree_corner ^ " Todo Ship CLI #Task"));
+                 ("2 " ^ tree_corner ^ (" Todo Ship CLI" ^ suffix ^ " #Task")));
             ignore
               (expect_named_contains "owner property" output.stdout
                  "  Owner: Alice");
@@ -5553,9 +5560,9 @@ let () =
               (expect_named_not_contains "db id leak" output.stdout ":db/id");
             Js.Promise.resolve pass)));
 
-  test_promise
+  with_unicode test_promise
     "show human properties renders number, boolean, and alias properties"
-    (fun () ->
+    (fun suffix ->
       let index = ref 0 in
       let static_transits =
         [|
@@ -5569,8 +5576,8 @@ let () =
           "[\"^ \",\"~:db/id\",11,\"~:db/ident\",\"~:user.property/qty\",\"~:block/title\",\"qty\",\"~:logseq.property/type\",\"~:number\"]";
           "[\"^ \",\"~:db/id\",12,\"~:db/ident\",\"~:user.property/weight\",\"~:block/title\",\"weight\",\"~:logseq.property/type\",\"~:number\"]";
           "[\"^ \",\"~:db/id\",13,\"~:db/ident\",\"~:user.property/active\",\"~:block/title\",\"active\",\"~:logseq.property/type\",\"~:checkbox\"]";
-          "[\"^ \",\"~:db/id\",20,\"~:block/title\",\"Home Alias\"]";
-          "[\"^ \",\"~:db/id\",21,\"~:block/title\",\"Start Page\"]";
+          ("[\"^ \",\"~:db/id\",20,\"~:block/title\",\"Home Alias" ^ suffix ^ "\"]");
+          ("[\"^ \",\"~:db/id\",21,\"~:block/title\",\"Start Page" ^ suffix ^ "\"]");
           "[\"^ \",\"~:db/id\",22,\"~:logseq.property/value\",5]";
           "[\"^ \",\"~:db/id\",23,\"~:logseq.property/value\",3.5]";
           "[\"^ \",\"~:db/id\",24,\"~:logseq.property/value\",true]";
@@ -5610,7 +5617,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "show";
                 "--page";
                 "page a";
@@ -5625,7 +5632,7 @@ let () =
           else (
             ignore
               (expect_named_contains "alias property" output.stdout
-                 "  Alias:\n    - Home Alias\n    - Start Page");
+                 ("  Alias:\n    - Home Alias" ^ suffix ^ "\n    - Start Page" ^ suffix));
             ignore
               (expect_named_contains "int number property" output.stdout
                  "  qty: 5");
@@ -5637,7 +5644,7 @@ let () =
                  "  active: true");
             Js.Promise.resolve pass)));
 
-  test_promise "show human properties preserves float precision" (fun () ->
+  with_unicode test_promise "show human properties preserves float precision" (fun suffix ->
       let index = ref 0 in
       let static_transits =
         [|
@@ -5678,7 +5685,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "show";
                 "--page";
                 "page b";
@@ -5702,7 +5709,7 @@ let () =
   let sync_graph_id = "11111111-1111-1111-1111-111111111111" in
   Array.iter
     (fun (label, response, options, exit_code, expected) ->
-      test_promise ("sync grant-access " ^ label) (fun () ->
+      with_unicode test_promise ("sync grant-access " ^ label) (fun suffix ->
           let root = temp_dir "logseq-cli-grant-" in
           let server =
             invoke_server (fun method_ _body ->
@@ -5719,7 +5726,7 @@ let () =
                        "--root-dir";
                        root;
                        "--graph";
-                       "alpha";
+                       ("alpha" ^ suffix);
                        "sync";
                        "grant-access";
                        "--graph-id";
@@ -5751,14 +5758,14 @@ let () =
         0,
         [| "\"status\":\"ok\"" |] );
     |];
-  let sync_remote_graph_transit graph_id =
-    "[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ graph_id
+  let sync_remote_graph_transit suffix graph_id =
+    "[\"^ \",\"~:graph-name\",\"alpha" ^ suffix ^ "\",\"~:graph-id\",\"~u" ^ graph_id
     ^ "\",\"~:graph-e2ee?\",false,\"~:schema-version\",\"65.40\"]"
   in
   let invoke_args body =
     Transit_melange.Transit.Json.(of_string body |> to_edn)
   in
-  let sync_invoke_response ?(graph_ids = [ sync_graph_id ]) download_requests
+  let sync_invoke_response suffix ?(graph_ids = [ sync_graph_id ]) download_requests
       method_ body =
     if method_ = "thread-api/set-db-sync-config" then
       Some "true"
@@ -5766,7 +5773,7 @@ let () =
       method_ = "thread-api/db-sync-list-remote-graphs"
     then
       Some
-        ("[" ^ String.concat "," (List.map sync_remote_graph_transit graph_ids)
+        ("[" ^ String.concat "," (List.map (sync_remote_graph_transit suffix) graph_ids)
        ^ "]")
     else if method_ = "thread-api/q" then Some "0"
     else if
@@ -5778,7 +5785,7 @@ let () =
       fail_test ("unexpected invoke body: " ^ body);
       None)
   in
-  test_promise "sync download rejects an ambiguous remote graph name" (fun () ->
+  with_unicode test_promise "sync download rejects an ambiguous remote graph name" (fun suffix ->
       let root = temp_dir "logseq-cli-download-ambiguous-" in
       let download_requests = ref 0 in
       let graph_ids =
@@ -5786,14 +5793,14 @@ let () =
       in
       let server =
         invoke_server (fun method_ body ->
-            Option.get (sync_invoke_response ~graph_ids download_requests method_ body))
+            Option.get (sync_invoke_response suffix ~graph_ids download_requests method_ body))
       in
       with_server server (fun base_url ->
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
-                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "--output"; "json";
                 "sync"; "download";
               |]
           in
@@ -5803,7 +5810,7 @@ let () =
           assert_true "no download" (!download_requests = 0)
             "download started for an ambiguous graph";
           Js.Promise.resolve pass));
-  test_promise "sync download sends the remote schema version" (fun () ->
+  with_unicode test_promise "sync download sends the remote schema version" (fun suffix ->
       let root = temp_dir "logseq-cli-download-schema-" in
       let download_requests = ref 0 in
       let download_body = ref None in
@@ -5812,14 +5819,14 @@ let () =
             if
               method_ = "thread-api/db-sync-download-graph-by-id"
             then download_body := Some body;
-            Option.get (sync_invoke_response download_requests method_ body))
+            Option.get (sync_invoke_response suffix download_requests method_ body))
       in
       with_server server (fun base_url ->
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [|
-                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "--output"; "json";
                 "sync"; "download";
               |]
           in
@@ -5845,14 +5852,14 @@ let () =
               Js.Promise.resolve pass));
   Array.iter
     (fun tag ->
-      test_promise ("sync download rejects async " ^ tag) (fun () ->
+      with_unicode test_promise ("sync download rejects async " ^ tag) (fun suffix ->
           let root = temp_dir "logseq-cli-download-error-" in
           let download_requests = ref 0 in
-          let message = "Download failed: snapshot checksum mismatch" in
+          let message = ("Download failed: snapshot checksum mismatch" ^ suffix) in
           let server =
             invoke_server (fun method_ body ->
                 let response =
-                  sync_invoke_response download_requests method_ body
+                  sync_invoke_response suffix download_requests method_ body
                 in
                 if
                   method_ = "thread-api/db-sync-download-graph-by-id"
@@ -5873,7 +5880,7 @@ let () =
                     "--root-dir";
                     root;
                     "--graph";
-                    "alpha";
+                    ("alpha" ^ suffix);
                     "--output";
                     "json";
                     "sync";
@@ -5894,7 +5901,7 @@ let () =
                 "\"status\":\"ok\"";
               Js.Promise.resolve pass)))
     [| "error"; "js/Error" |];
-  test_promise "invoke response decodes bare transit result" (fun () ->
+  with_unicode test_promise "invoke response decodes bare transit result" (fun suffix ->
       let server =
         create_server (fun[@u] req res ->
             let body = ref "" in
@@ -5916,7 +5923,7 @@ let () =
           let* output =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--graph"; "alpha"; "--output"; "json"; "list"; "page" |]
+              [| "--graph"; ("alpha" ^ suffix); "--output"; "json"; "list"; "page" |]
           in
           ignore (expect_cli_exit_zero "bare transit result" output);
           if
@@ -5929,7 +5936,7 @@ let () =
   let run_sync_progress_case name root_prefix handle_events
       ?(delay_download_response = false) ?(delay_events_response = false)
       assert_progress =
-    test_promise name (fun () ->
+    with_unicode test_promise name (fun suffix ->
         let root = temp_dir root_prefix in
         let events_requests = ref 0 in
         let download_requests = ref 0 in
@@ -5954,7 +5961,7 @@ let () =
                     in
                     try
                       match
-                        sync_invoke_response download_requests method_ !body
+                        sync_invoke_response suffix download_requests method_ !body
                       with
                       | Some result_transit
                         when delay_download_response
@@ -5982,7 +5989,7 @@ let () =
                   "--root-dir";
                   root;
                   "--graph";
-                  "alpha";
+                  ("alpha" ^ suffix);
                   "--output";
                   "json";
                   "sync";
@@ -6085,8 +6092,8 @@ let () =
       set_timeout (fun () -> res_destroy res) 20)
     (fun _stdout -> ());
 
-  test_promise "sync start verifies the password for an encrypted graph"
-    (fun () ->
+  with_unicode test_promise "sync start verifies the password for an encrypted graph"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-sync-start-password-" in
       let verified = ref false in
       let output = ref None in
@@ -6117,13 +6124,13 @@ let () =
                   "--root-dir";
                   root;
                   "--graph";
-                  "alpha";
+                  ("alpha" ^ suffix);
                   "--output";
                   "json";
                   "sync";
                   "start";
                   "--e2ee-password";
-                  "pw";
+                  ("pw" ^ suffix);
                 |]
             in
             output := Some result;
@@ -6134,9 +6141,9 @@ let () =
       if !verified then Js.Promise.resolve pass
       else fail_promise "encrypted graph password verification was skipped");
 
-  test_promise
+  with_unicode test_promise
     "sync upload without password does not require stored e2ee password"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-sync-upload-no-password-" in
       let invoke_calls = ref Vec.empty in
       let server =
@@ -6158,7 +6165,7 @@ let () =
                 "--root-dir";
                 root;
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "sync";
@@ -6174,9 +6181,9 @@ let () =
           then Js.Promise.resolve pass
           else fail_promise ("missing db-sync upload call\n" ^ result.stdout)));
 
-  test_promise
+  with_unicode test_promise
     "sync upload with password initializes e2ee keys before verifying password"
-    (fun () ->
+    (fun suffix ->
       let root = temp_dir "logseq-cli-sync-upload-password-keys-" in
       let config_path = Node.Path.join [| root; "cli.edn" |] in
       let invoke_calls = ref Vec.empty in
@@ -6206,13 +6213,13 @@ let () =
                 "--root-dir";
                 root;
                 "--graph";
-                "alpha";
+                ("alpha" ^ suffix);
                 "--output";
                 "json";
                 "sync";
                 "upload";
                 "--e2ee-password";
-                "pw";
+                ("pw" ^ suffix);
               |]
           in
           remove_tree root;
@@ -6229,7 +6236,7 @@ let () =
             if
               Vec.exists
                 (fun body -> Js.String.includes ~search:"thread-api/db-sync-ensure-user-rsa-keys" body && Js.String.includes ~search:"ensure-server" body
-                  && Js.String.includes ~search:"pw" body)
+                  && Js.String.includes ~search:("pw" ^ suffix) body)
                 !invoke_calls
             then Js.Promise.resolve pass
             else fail_promise "missing ensure-keys password options"
@@ -6238,9 +6245,9 @@ let () =
               ("unexpected sync upload method order: "
               ^ Vec.string_concat " -> " !method_names)));
 
-  test_promise
+  with_unicode test_promise
     "sync ensure-keys with password verifies password before ensuring local \
-     keys" (fun () ->
+     keys" (fun suffix ->
       let root = temp_dir "logseq-cli-sync-ensure-keys-password-" in
       let config_path = Node.Path.join [| root; "cli.edn" |] in
       let method_names = ref Vec.empty in
@@ -6268,7 +6275,7 @@ let () =
                 "sync";
                 "ensure-keys";
                 "--e2ee-password";
-                "pw";
+                ("pw" ^ suffix);
               |]
           in
           remove_tree root;
@@ -6286,7 +6293,7 @@ let () =
               ("unexpected sync ensure-keys method order: "
               ^ Vec.string_concat " -> " !method_names)));
 
-  test_promise "sync status leaves worker credentials untouched" (fun () ->
+  with_unicode test_promise "sync status leaves worker credentials untouched" (fun suffix ->
       let root = temp_dir "logseq-cli-sync-status-" in
       let auth_updated = ref false in
       let server =
@@ -6301,7 +6308,7 @@ let () =
           let* result =
             run_cli_p
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
-              [| "--root-dir"; root; "--graph"; "alpha"; "sync"; "status" |]
+              [| "--root-dir"; root; "--graph"; ("alpha" ^ suffix); "sync"; "status" |]
           in
           remove_tree root;
           ignore (expect_cli_exit_zero "sync status" result);
@@ -6309,8 +6316,8 @@ let () =
             "status must not overwrite refreshed tokens";
           Js.Promise.resolve pass));
 
-  test_promise "sync ensure-keys resolves auth file before uploading keys"
-    (fun () ->
+  with_unicode test_promise "sync ensure-keys resolves auth file before uploading keys"
+    (fun suffix ->
       let root = temp_dir "logseq-cli-sync-ensure-keys-auth-" in
       let auth_path = Node.Path.join [| root; "auth.json" |] in
       let config_path = Node.Path.join [| root; "cli.edn" |] in
@@ -6339,7 +6346,7 @@ let () =
                 "sync";
                 "ensure-keys";
                 "--e2ee-password";
-                "pw";
+                ("pw" ^ suffix);
                 "--upload-keys";
               |]
           in
@@ -6358,7 +6365,7 @@ let () =
           then Js.Promise.resolve pass
           else fail_promise "missing sync-app-state auth payload"));
 
-  test_promise "fetch timeout exits non-zero with timeout message" (fun () ->
+  with_unicode test_promise "fetch timeout exits non-zero with timeout message" (fun suffix ->
       Js.Promise.make (fun ~resolve ~reject ->
           let request_count = ref 0 in
           let server =
@@ -6391,7 +6398,7 @@ let () =
                     "--timeout-ms";
                     "100";
                     "--graph";
-                    "alpha";
+                    ("alpha" ^ suffix);
                     "--output";
                     "json";
                     "list";

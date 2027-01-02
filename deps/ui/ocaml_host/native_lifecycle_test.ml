@@ -2,10 +2,34 @@ module U = Unicode_samples
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let call () = Js.Promise.resolve (Js.Json.JString "ready") in
+  let timed_out = Native_api_runtime.call_on_main ~timeout_seconds:0.01 call in
+  check "API requests time out even when the host mailbox is stalled"
+    (timed_out = Error "desktop API invocation timed out");
+  Host.drain ();
+  let reply = Atomic.make None in
+  let thread = Thread.create (fun () ->
+    Atomic.set reply (Some (Native_api_runtime.call_on_main ~timeout_seconds:2. call))) () in
+  while Atomic.get reply = None do
+    Host.drain ();
+    Thread.delay 0.001
+  done;
+  Thread.join thread;
+  check "Late API completions leave the next request intact"
+    (Atomic.get reply = Some (Ok (Js.Json.JString "ready")))
+
 let math_layout tex =
   match Native_katex.layout ~tex ~display:true with
   | Ok layout -> layout
   | Error message -> failwith message
+
+let () =
+  let first = math_layout "x_{1001}" in
+  let second = math_layout "x_{1002}" in
+  for i = 1003 to 1257 do ignore (math_layout (Printf.sprintf "x_{%d}" i)) done;
+  check "One layout beyond capacity evicts only the oldest formula"
+    (second == math_layout "x_{1002}" && first != math_layout "x_{1001}")
 
 let () =
   let single = math_layout "\\text{👩}" in
@@ -707,59 +731,63 @@ let () = Native_embed.with_entry_lock (fun () ->
     S.active_frame := previous_frame; Runtime.load_gen := previous_generation)
     (fun () ->
       Host.set_host_op (fun name payload -> Queue.add (name,payload) requests);
-      List.iter (fun scenario ->
-        let scheduler = Signal.scheduler () in
-        let editing () =
-          let e = S.mk_editing ~uuid:"clipboard-block" ~buffer:"alpha"
-              ~scope:"main" ~base:"alpha" () in
-          S.with_model e (Edit_model.select e.S.model ~anchor:1 ~focus:3) in
-        S.st := Some (Signal.state scheduler {S.initial with editing = Some (editing ())});
-        S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame);
-        let outcome = ref None in
-        let task = A.cut_editing_text "clipboard-block" in
-        ignore (Ui_task.catch
-          (Ui_task.bind task (fun () -> outcome := Some (Ok ()); Ui_task.resolve ()))
-          (fun error -> outcome := Some (Error error); Ui_task.resolve ()));
-        Host.drain ();
-        check (scenario ^ ": cut deleted before ownership ACK")
-          (A.live_buffer "clipboard-block" = "alpha" && !outcome = None);
-        let name,payload = Queue.take requests in
-        check "Cut bypassed the shared clipboard task" (name = "clipboard-write");
-        let id = Yojson.Safe.Util.(Yojson.Safe.from_string payload |> member "request-id" |> to_string) in
-        let change f = S.set_silent (fun st ->
-          {st with S.editing = Option.map f st.S.editing}) in
-        (match scenario with
-         | "source-ABA" ->
-             change (fun e -> S.with_model e (Edit_model.set_source e.S.model "other"));
-             change (fun e -> S.with_model e (Edit_model.set_source e.S.model "alpha"))
-         | "selection-ABA" ->
-             change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor:0 ~focus:0));
-             change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor:1 ~focus:3))
-         | "owner-ABA" -> S.set_silent (fun st -> {st with S.editing = Some (editing ())})
-         | "mount-ABA" -> S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame)
-         | "route-generation-ABA" -> Runtime.load_gen := !Runtime.load_gen + 2
-         | "dispose" -> A.cancel_clipboard_actions ()
-         | "cancel" -> Ui_task.cancel task
-         | "success" | "failure" -> ()
-         | _ -> assert false);
-        let fields = if scenario = "failure" then
-          ["ok",`Bool false; "error",`String "ownership refused"] else ["ok",`Bool true] in
-        Native_embed.platform_event ("clipboard-write-result\n" ^ Yojson.Safe.to_string
-          (`Assoc (("request-id",`String id)::fields)));
-        Host.drain ();
-        check (scenario ^ ": cut mutated a stale or failed source")
-          (A.live_buffer "clipboard-block" = (if scenario = "success" then "aha" else "alpha"));
-        check (scenario ^ ": cut terminal outcome is incorrect")
-          (match scenario, !outcome with
-           | "success",Some (Ok ()) -> true
-           | "failure",Some (Error (Failure _)) -> true
-           | ("source-ABA" | "selection-ABA" | "owner-ABA" | "mount-ABA"
-             | "route-generation-ABA" | "dispose" | "cancel"),
-             Some (Error Ui_task.Cancelled) -> true
-           | _ -> false);
-        Outliner_ops.cancel_pending_save ())
-        ["success"; "failure"; "source-ABA"; "selection-ABA"; "owner-ABA";
-         "mount-ABA"; "route-generation-ABA"; "dispose"; "cancel"]);
+      let cut (prefix, selected, suffix) =
+        let buffer = prefix ^ selected ^ suffix in
+        let anchor = String.length prefix and focus = String.length (prefix ^ selected) in
+        List.iter (fun scenario ->
+          let scheduler = Signal.scheduler () in
+          let editing () =
+            let e = S.mk_editing ~uuid:"clipboard-block" ~buffer
+                ~scope:"main" ~base:buffer () in
+            S.with_model e (Edit_model.select e.S.model ~anchor ~focus) in
+          S.st := Some (Signal.state scheduler {S.initial with editing = Some (editing ())});
+          S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame);
+          let outcome = ref None in
+          let task = A.cut_editing_text "clipboard-block" in
+          ignore (Ui_task.catch
+            (Ui_task.bind task (fun () -> outcome := Some (Ok ()); Ui_task.resolve ()))
+            (fun error -> outcome := Some (Error error); Ui_task.resolve ()));
+          Host.drain ();
+          check (scenario ^ ": cut deleted before ownership ACK")
+            (A.live_buffer "clipboard-block" = buffer && !outcome = None);
+          let name,payload = Queue.take requests in
+          check "Cut bypassed the shared clipboard task" (name = "clipboard-write");
+          let id = Yojson.Safe.Util.(Yojson.Safe.from_string payload |> member "request-id" |> to_string) in
+          let change f = S.set_silent (fun st ->
+            {st with S.editing = Option.map f st.S.editing}) in
+          (match scenario with
+           | "source-ABA" ->
+               change (fun e -> S.with_model e (Edit_model.set_source e.S.model "other"));
+               change (fun e -> S.with_model e (Edit_model.set_source e.S.model buffer))
+           | "selection-ABA" ->
+               change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor:0 ~focus:0));
+               change (fun e -> S.with_model e (Edit_model.select e.S.model ~anchor ~focus))
+           | "owner-ABA" -> S.set_silent (fun st -> {st with S.editing = Some (editing ())})
+           | "mount-ABA" -> S.active_frame := Some (Signal.state scheduler Edit_input.empty_frame)
+           | "route-generation-ABA" -> Runtime.load_gen := !Runtime.load_gen + 2
+           | "dispose" -> A.cancel_clipboard_actions ()
+           | "cancel" -> Ui_task.cancel task
+           | "success" | "failure" -> ()
+           | _ -> assert false);
+          let fields = if scenario = "failure" then
+            ["ok",`Bool false; "error",`String "ownership refused"] else ["ok",`Bool true] in
+          Native_embed.platform_event ("clipboard-write-result\n" ^ Yojson.Safe.to_string
+            (`Assoc (("request-id",`String id)::fields)));
+          Host.drain ();
+          check (scenario ^ ": cut mutated a stale or failed source")
+            (A.live_buffer "clipboard-block" = (if scenario = "success" then prefix ^ suffix else buffer));
+          check (scenario ^ ": cut terminal outcome is incorrect")
+            (match scenario, !outcome with
+             | "success",Some (Ok ()) -> true
+             | "failure",Some (Error (Failure _)) -> true
+             | ("source-ABA" | "selection-ABA" | "owner-ABA" | "mount-ABA"
+               | "route-generation-ABA" | "dispose" | "cancel"),
+               Some (Error Ui_task.Cancelled) -> true
+             | _ -> false);
+          Outliner_ops.cancel_pending_save ())
+          ["success"; "failure"; "source-ABA"; "selection-ABA"; "owner-ABA";
+           "mount-ABA"; "route-generation-ABA"; "dispose"; "cancel"] in
+      List.iter cut ["a", "lp", "ha"; U.rare_nfd, (U.jamo ^ U.woman_technologist_medium), (U.hebrew ^ U.un_flag)]);
   print_endline "native deferred cut source and owner freshness: OK")
 
 let () = Native_embed.with_entry_lock (fun () ->
@@ -925,8 +953,8 @@ let () = Native_embed.with_entry_lock (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
     let preview = Option.get (Lui_store.find_identifier store "drag-preview") in
-    let show label x =
-      Drag_drop.Preview.show ~label ~x ~y:80.;
+    let show ?max_width label x =
+      Drag_drop.Preview.show ?max_width ~x ~y:80. label;
       ignore (Lui_app.flush app);
       Option.get (Lui_store.int_prop store preview "width") in
     check "Short drag labels fit without excess space" (show "short" 50. = 71);
@@ -938,6 +966,10 @@ let () = Native_embed.with_entry_lock (fun () ->
       (show "long" viewport = 418 && left () = Some (viewport -. 430.));
     check "Oversized labels stay within the window"
       (show "oversized" viewport = int_of_float viewport - 12 && left () = Some 0.);
+    check "The capped preview can follow the pointer to the right edge"
+      (show ~max_width:320 "oversized" viewport = 320 && left () = Some (viewport -. 332.));
+    check "The preview cap leaves short labels at their natural width"
+      (show ~max_width:320 "short" 50. = 71);
     check "Measure a single visible line" (show "A  \n\t B" 50. = 46);
     check "Without measurement the preview stays near the pointer"
       (show "unmeasured" 50. = 200 && left () = Some 64.);
@@ -1193,7 +1225,8 @@ let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embe
 let () = test_table_column_fit ~file:true (Views_state.KTagPage "assets")
 let () = test_table_column_fit ~windowed:true (Views_state.KTagPage "tag")
 let () = List.iter (fun kind -> test_table_column_fit kind)
-  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag"]
+  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag";
+   Views_state.KPropertyPage "property"]
 
 let () = Native_embed.with_entry_lock (fun () ->
   let defaults lang =

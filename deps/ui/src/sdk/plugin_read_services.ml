@@ -59,6 +59,33 @@ let property_name id key =
     else key
   else property_prefix id ^ key
 
+(* Built-in properties that are private/internal, schema-scoped
+   (property/class/never view contexts), or managed by dedicated APIs
+   (e.g. :block/tags via addBlockTag/removeBlockTag) cannot be mutated
+   through generic block-property writes; mirrors sdk_write.ml's
+   private_built_in check. *)
+let private_or_schema_built_in_property prop =
+  let flag k = Wire.get prop k = Some (Wire.Bool true) in
+  if not (flag "logseq.property/built-in?") then false
+  else if not (flag "logseq.property/public?") then true
+  else
+    match Wire.get prop "logseq.property/view-context", Wire.get prop "logseq.property/type" with
+    | Some (Wire.Keyword ("property" | "class" | "never")), _ -> true
+    | _, Some (Wire.Keyword ("class" | "property" | "entity" | "map" | "any" | "keyword")) -> true
+    | _ -> false
+
+(* Instance-level block property writes are allowed for:
+   - this plugin's own properties under plugin.property.<id>/,
+   - user-defined properties (non-built-in, outside plugin.property.), and
+   - public instance-scoped built-in properties (e.g. :logseq.property/status,
+     priority, scheduled, deadline, description).
+   Other plugins' properties, private built-in properties, and schema-scoped
+   built-in properties remain protected. *)
+let writable_block_property id ident prop =
+  if String.starts_with ~prefix:(property_prefix id) ident then true
+  else if String.starts_with ~prefix:"plugin.property." ident then false
+  else not (private_or_schema_built_in_property prop)
+
 (* Built-in classes that are structural/private or hidden from nodes and cannot
    be attached or detached via generic block-tag mutations (mirrors
    logseq.db.frontend.class). *)
@@ -365,19 +392,25 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let* chain = parents editor.uuid in
             if List.mem uuid chain then stop Unsupported;
             Js.Promise.resolve () in
+      let ensure_mutable_target block =
+        if Wire.get block "logseq.property/type" <> None
+          || Wire.get block "logseq.property/built-in?" = Some (Wire.Bool true)
+        then stop Permission_denied in
       let property_value = function
         | Text_value text -> Wire.String text, "default"
         | Number_value number -> Wire.Float number, "number"
         | Checkbox_value flag -> Wire.Bool flag, "checkbox" in
       let property_ident key =
         property_prefix id ^ property_key_value key in
+      let resolve_property_ref key =
+        property_name id (property_ref_value key) in
       let property_plan requests =
         let expected = Hashtbl.create max_calls in
         let keys = ref [] and count = ref 0 in
         List.iter (fun (_, changes) -> List.iter (fun (key, value) ->
           incr count;
           if !count > max_calls then stop Resource_limit;
-          let ident = property_ident key in
+          let ident = resolve_property_ref key in
           let kind = Option.map (fun value -> snd (property_value value)) value in
           match Hashtbl.find_opt expected ident with
           | None -> Hashtbl.add expected ident kind; keys := (key, ident) :: !keys
@@ -391,24 +424,40 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         let schemas = Hashtbl.create (List.length keys) in
         let definitions = List.filter_map (fun ((key, ident), existing) ->
           Hashtbl.add schemas ident existing;
+          let owned = String.starts_with ~prefix:(property_prefix id) ident in
           match Hashtbl.find expected ident, existing with
+          | _, None when not owned -> stop Invalid_request
+          | _, Some prop when not owned && Wire.get prop "logseq.property/type" = None ->
+              stop Invalid_request
+          | _, Some prop when not (writable_block_property id ident prop) ->
+              stop Permission_denied
           | None, _ -> None
-          | Some property_type, None -> Some (Wire.Array [Wire.kw "upsert-property";
-              Wire.Array [Wire.kw ident;
-                Wire.Map [Wire.kw "logseq.property/type", Wire.kw property_type;
-                  Wire.kw "db/cardinality", Wire.kw "db.cardinality/one"];
-                Wire.Map [Wire.kw "property-name", Wire.String (property_key_value key)]]])
+          | Some property_type, None ->
+              let prefix = property_prefix id in
+              let plen = String.length prefix in
+              let local_name =
+                if String.starts_with ~prefix ident then
+                  String.sub ident plen (String.length ident - plen)
+                else property_ref_value key in
+              (match property_key local_name with
+               | Ok _ -> ()
+               | Error error -> stop error);
+              Some (Wire.Array [Wire.kw "upsert-property";
+                Wire.Array [Wire.kw ident;
+                  Wire.Map [Wire.kw "logseq.property/type", Wire.kw property_type;
+                    Wire.kw "db/cardinality", Wire.kw "db.cardinality/one"];
+                  Wire.Map [Wire.kw "property-name", Wire.String local_name]]])
           | Some property_type, Some property ->
               let compatible = match property_type, Wire.get property "logseq.property/type" with
                 | "default", Some (Wire.Keyword ("string" | "url" | "json")) -> true
                 | "number", Some (Wire.Keyword "datetime") -> true
                 | _, declared -> declared = Some (Wire.kw property_type) in
-              if not compatible || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
-              then stop Unsupported;
+              let many = Wire.get property "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
+              if not compatible || many then stop Unsupported;
               None) (List.combine keys existing) in
         let assignments = List.concat_map (fun (uuid, changes) ->
           List.filter_map (fun (key, value) ->
-            let ident = property_ident key in
+            let ident = resolve_property_ref key in
             match value with
             | None when Hashtbl.find schemas ident = None -> None
             | None -> Some (Wire.Array [Wire.kw "remove-block-property";
@@ -531,6 +580,15 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
           | _ -> stop Invalid_request in
         if not (String.starts_with ~prefix:(property_prefix id) ident) then stop Permission_denied;
         Js.Promise.resolve (block, ident) in
+      let writable_property key =
+        let* block = Sdk_util.get_by_id_for_repo repo (Wire.kw (resolve_property_ref key)) in
+        guard ();
+        if Wire.get block "logseq.property/type" = None then stop Invalid_request;
+        let ident = match Wire.get block "db/ident" with
+          | Some (Wire.Keyword key) -> key
+          | _ -> stop Invalid_request in
+        if not (writable_block_property id ident block) then stop Permission_denied;
+        Js.Promise.resolve (block, ident) in
       let editable_tag identity =
         let* block = tag identity in
         if Wire.get block "logseq.property/built-in?" = Some (Wire.Bool true)
@@ -637,13 +695,13 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             Js.Promise.resolve ([op "upsert-property"
               [Wire.kw ident; property_schema_wire schema; options]], Defined ident)
         | Assign_property {target; key; values; reset; entity_id} ->
-            let* _, block_uuid = get target in
-            let name = property_key_value key in
-            let* prop, ident = property (Page_name name) in
+            let* block, block_uuid = get target in
+            ensure_mutable_target block;
+            let* prop, ident = writable_property key in
             let many = Wire.get prop "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
             if not many && List.length values <> 1 then stop Invalid_request;
             let convert value = match Wire.get prop "logseq.property/type", value with
-              | Some (Wire.Keyword ("node" | "date" | "asset")), Number_value n
+              | Some (Wire.Keyword ("node" | "date" | "asset" | "page")), Number_value n
                   when entity_id && Float.floor n = n && n > 0. && n <= 2147483647. ->
                     Wire.Int (int_of_float n)
               | _, _ when entity_id -> stop Invalid_request
@@ -707,7 +765,8 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let* ops, _ = created_plan target sibling [uuid, block, properties] in
             Js.Promise.resolve (ops, Created_block uuid)
         | Patch_block_properties (identity, properties) ->
-            let* _, uuid = get identity in
+            let* block, uuid = get identity in
+            ensure_mutable_target block;
             let* ops = property_ops uuid properties in
             Js.Promise.resolve (ops, Applied)
         | Update_block (identity, text, properties) ->
@@ -715,6 +774,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             if Option.fold ~none:false ~some:(fun editor -> editor.Editor_state.uuid = uuid)
                  (Editor_state.editing ()) || Option.is_some (Wire.get block "block/name")
             then stop Unsupported;
+            ensure_mutable_target block;
             let* parsed = Title_refs.parse ~origin_repo:repo text in
             let* properties = property_ops uuid properties in
             Js.Promise.resolve (Wire.Array [Wire.kw "save-block"; Wire.Array [Wire.Map (
@@ -722,10 +782,12 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
                Wire.kw "block/title", Wire.String parsed.Title_refs.title]
               @ Title_refs.kvs_of_parsed parsed); Wire.Map []]] :: properties, Applied)
         | Upsert_block_property (identity, key, value) ->
-            let* _, uuid = get identity in
+            let* block, uuid = get identity in
+            ensure_mutable_target block;
             let* ops = property_ops uuid [key, Some value] in Js.Promise.resolve (ops, Applied)
         | Remove_block_property (identity, key) ->
-            let* _, uuid = get identity in
+            let* block, uuid = get identity in
+            ensure_mutable_target block;
             let* ops = property_ops uuid [key, None] in Js.Promise.resolve (ops, Applied)
         | Remove_block identity ->
             let* block, uuid = get identity in

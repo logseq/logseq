@@ -614,11 +614,12 @@ let merge_collapsed ?current add rem =
   if S.ready () then S.set_silent apply
   else S.defer_init apply
 
-let block_ref_counts repo uuids =
+let block_ref_counts ?(current = fun () -> true) repo uuids =
   let uuids = List.sort_uniq String.compare uuids in
   let counts = Hashtbl.create (List.length uuids) in
   let rec fetch = function
     | [] -> Js.Promise.resolve counts
+    | _ when not (current ()) -> Js.Promise.resolve counts
     | batch :: rest ->
         let key = Views_wire.key_ref_counts batch in
         let* snapshot = Runtime.invoke2 "thread-api/get-render-snapshots" (Wire.String repo)
@@ -638,11 +639,11 @@ let block_ref_counts repo uuids =
   in
   fetch (Views_wire.ref_count_batches uuids)
 
-let tree_ref_counts repo blocks =
+let tree_ref_counts ?current repo blocks =
   let rec collect acc blocks = List.fold_left (fun acc (b : Model.block) ->
     collect (match b.block_uuid with Some uuid -> uuid :: acc | None -> acc)
       b.block_children) acc blocks in
-  block_ref_counts repo (collect [] blocks)
+  block_ref_counts ?current repo (collect [] blocks)
 
 let resolve_embed_ref_counts repo blocks =
   let* counts = tree_ref_counts repo blocks in
@@ -1012,16 +1013,10 @@ let title_ref_tokens (title : string) : string list =
   scan 0;
   List.rev !toks
 
-(* one get-blocks batch resolving every [[ref]] target in a list of titles —
+(* one get-blocks batch resolving the supplied names and UUIDs —
    primes the pull caches so anchors mount on hits instead of paying a
    thread-api/pull each (the N+1 pull storm the nav profile shows) *)
-let prefetch_title_refs ~current repo (titles : string list) :
-    unit Js.Promise.t =
-  let toks =
-    List.fold_left
-      (fun acc title -> List.rev_append (title_ref_tokens title) acc)
-      [] titles
-  in
+let prefetch_ref_tokens ~current repo toks =
   let names, uuids =
     List.fold_left
       (fun (ns, us) tok ->
@@ -1070,6 +1065,15 @@ let prefetch_title_refs ~current repo (titles : string list) :
        check_loader_result w;
        if current () then Render_inline.prime_pull_caches ~generation repo w;
        Js.Promise.resolve ())
+
+let prefetch_title_refs ~current repo (titles : string list) :
+    unit Js.Promise.t =
+  let toks =
+    List.fold_left
+      (fun acc title -> List.rev_append (title_ref_tokens title) acc)
+      [] titles
+  in
+  prefetch_ref_tokens ~current repo toks
 
 let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
     unit Js.Promise.t =

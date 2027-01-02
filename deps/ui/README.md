@@ -23,6 +23,15 @@ pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile
 (cd deps/ui && sh scripts/install-opam-deps.sh)
 ```
 
+The root install and the desktop and web builds fetch
+[core plugins](https://github.com/logseq/core-plugins) into the ignored
+`core_plugins/` directory at the revision in `scripts/core-plugins.mjs`.
+Run `pnpm core-plugins` before invoking Dune directly after changing the pin.
+For local plugin development, clone that repository into `core_plugins/`
+and export `LOGSEQ_LOCAL_CORE_PLUGINS=1` to keep your checkout.
+
+[Herdr](https://github.com/logseq/herdr-logseq-plugin) installs separately as a QuickJS plugin.
+
 The root Node dependencies are required even for desktop: Dune's theme
 generators import `postcss`. UI and worker dependencies are not a replacement
 for that root install. Select an opam switch before running the installers.

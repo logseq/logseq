@@ -811,14 +811,14 @@ let notify_initial_route_ready () =
 
 (* Native hash listeners run synchronously. Carry an already validated page
    lookup through that notification while keeping ordinary hash navigation. *)
-let sidebar_page_hint = ref None
+let page_hint = ref None
 
 let open_sidebar_page target info =
   let target = if Wire.is_uuid_string target then target
     else Ui_services.uri_encode_component target in
   let hash = Runtime.nav_hash ("#/page/" ^ target) in
-  sidebar_page_hint := Some (hash, info);
-  Fun.protect ~finally:(fun () -> sidebar_page_hint := None) (fun () ->
+  page_hint := Option.map (fun route -> hash, route) info;
+  Fun.protect ~finally:(fun () -> page_hint := None) (fun () ->
     Runtime.mark_nav ();
     Ui_services.nav_set_hash hash;
     Ui_services.dom_dispatch "ls:navigate")
@@ -828,7 +828,7 @@ let open_sidebar_page target info =
 let flush_departing_editor route =
   if not (Layout_state.owns_editor route) then Editor_actions.flush_edit ()
 
-let navigate ?boot_config ?sidebar_page requested =
+let navigate ?boot_config ?route_info requested =
   let edit = Editor_actions.consume_pending_zoom () in
   let source_repo = repo () and origin_route = Runtime.route () in
   (* History and workspace changes update the layout before requesting
@@ -976,13 +976,24 @@ let navigate ?boot_config ?sidebar_page requested =
     Ui_services.perf_mark "nav:route-info";
     Js.Promise.resolve info
   in
+  let zoom uuid =
+    let route = Model.Block_zoom uuid in
+    let* result = fetch_block_zoom ~current ~source_repo uuid in
+    match result with
+    | Some page when current () ->
+        let* publish_views = !prepare_views ~current route [page] in
+        commit route (Some (Action.Page_loaded page)) publish_views
+    | Some _ -> Js.Promise.resolve ()
+    | None -> missing route
+  in
   let rec load_page ?info route ref_v =
     let* info = match info with
       | Some info -> Js.Promise.resolve info
       | None -> page_info ref_v in
     if not (current ()) then Js.Promise.resolve () else
-    match Wire.map_get_uuid info "alias-source-uuid", Wire.as_uuid ref_v with
-    | Some uuid, u when u <> Some uuid ->
+    match ref_v, Wire.map_get_uuid info "block-page-uuid", Wire.map_get_uuid info "alias-source-uuid" with
+    | Wire.Uuid uuid, Some parent, _ when parent <> uuid -> zoom uuid
+    | _, _, Some uuid when Wire.as_uuid ref_v <> Some uuid ->
         pending_navigation := None;
         redirect_alias requested uuid;
         Js.Promise.resolve ()
@@ -997,16 +1008,6 @@ let navigate ?boot_config ?sidebar_page requested =
               | Some uuid -> load_page route (Wire.Uuid uuid)
               | None -> missing route)
         | None, _ -> missing route)
-  in
-  let zoom uuid =
-    let route = Model.Block_zoom uuid in
-    let* result = fetch_block_zoom ~current ~source_repo uuid in
-    match result with
-    | Some page when current () ->
-        let* publish_views = !prepare_views ~current route [page] in
-        commit route (Some (Action.Page_loaded page)) publish_views
-    | Some _ -> Js.Promise.resolve ()
-    | None -> missing route
   in
   let journals route =
     Ui_services.perf_mark "nav:journals";
@@ -1039,23 +1040,7 @@ let navigate ?boot_config ?sidebar_page requested =
            let* () = commit_static requested (Some (Action.Page_loaded page)) in
            if repo () = source_repo && Runtime.route () = requested then load_route requested;
            Js.Promise.resolve ()
-       | ref_v when sidebar_page <> None ->
-           load_page ?info:(Option.join sidebar_page) requested ref_v
-       | Wire.Uuid uuid as ref_v ->
-           let block_page =
-             Runtime.invoke2 "thread-api/get-block-page-info"
-               (Wire.String source_repo) ref_v
-           in
-           let route_info = page_info ref_v in
-           let* info = block_page in
-           if not (current ()) then Js.Promise.resolve () else
-           (match Wire.map_get_uuid info "block/uuid" with
-            | Some page_uuid when page_uuid <> uuid -> zoom uuid
-            | _ ->
-                let* route_info = route_info in
-                if not (current ()) then Js.Promise.resolve ()
-                else load_page ~info:route_info requested ref_v)
-       | ref_v -> load_page requested ref_v)
+       | ref_v -> load_page ?info:route_info requested ref_v)
    | Model.Page_block (page_lookup, route_name) ->
        let* resolved =
          Runtime.invoke3 "thread-api/get-block-by-page-name-and-block-route-name"
@@ -1095,12 +1080,12 @@ let navigate ?boot_config ?sidebar_page requested =
       if current () then Ui_services.log_error ("Navigation load failed", error);
       missing requested)
 
-let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
+let rec resolve ?boot_config ?route_info ?(record_history = true) () =
   Ui_services.perf_mark "router:resolve";
   let route = parse_hash () and source_repo = repo () in
-  let sidebar_page = match !sidebar_page_hint with
+  let route_info = match !page_hint with
     | Some (hash, info) when Ui_services.nav_hash () = hash -> Some info
-    | _ -> sidebar_page in
+    | _ -> route_info in
   let displayed = Runtime.route () in
   (* Router.init starts listening before the boot graph connection exists.
      Until Boot_graph_ready the hash itself is the pending navigation state;
@@ -1131,7 +1116,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
     end
     else if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
       ignore (Editor_actions.after_pending_input ~keep_editor:(fun () -> Layout_state.owns_editor route) (fun () ->
-          if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ~record_history ();
+          if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?route_info ~record_history ();
           Js.Promise.resolve ()))
     else begin
       let proceed () =
@@ -1147,7 +1132,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
                                       !Layout_state.st_ref) then
           Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
         if Dialogs_state.ready () then Dialogs_state.close_all ();
-        ignore (navigate ?boot_config ?sidebar_page route)
+        ignore (navigate ?boot_config ?route_info route)
       in
       match displayed, boot_config with
       | Model.File path, None when path = Sdk_config.config_path ->

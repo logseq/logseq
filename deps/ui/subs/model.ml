@@ -2,6 +2,13 @@
 
 include Document_types
 
+(* cljs ldb/private-tags: built-in classes hidden/locked for direct use *)
+let private_tag_ident (ident : string) : bool =
+  List.mem ident
+    [ "logseq.class/Page"; "logseq.class/Property"; "logseq.class/Tag";
+      "logseq.class/Asset"; "logseq.class/Journal";
+      "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation" ]
+
 let journal_entity (b : block) =
   List.mem "logseq.class/Journal" b.block_tag_idents
 
@@ -113,6 +120,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_reaction_users = []
   ; block_created_by = None
   ; block_created_at = None
+  ; block_updated_at = None
   ; block_is_comments_area = false
   ; block_is_comment = false
   ; block_comment_targets = 0

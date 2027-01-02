@@ -114,6 +114,7 @@ type t = {
   mutable vector_text_capture : bool;
   mutable vector_text_group : int;
   mutable vector_text_events : vector_text_event list;
+  mutable measured_glyphs : Lui_scene.glyph list * int;
 }
 val create :
   scene:(unit -> Lui_scene.t) ->

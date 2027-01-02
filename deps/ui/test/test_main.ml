@@ -141,7 +141,7 @@ let () = Shared_ui_regression_test.mounted_property_value_refresh ~profile:Logse
 let () = Editor_keys.install_once ()
 let () = Ui_dom_web_regression_test.run ()
 let () = Test_lui_apply.test_icon_palette_search_lifecycle ()
-let () = Test_lui_apply.test_quick_add_retained_store ()
+let () = List.iter Test_lui_apply.test_quick_add_retained_store ("Note" :: unicode_texts)
 let () = Test_lui_apply.test_internal_link_targets ()
 let () = Test_lui_apply.test_menu_document_keyboard ()
 let () = Theme_web_test.run ()
@@ -150,6 +150,31 @@ let () =
   check "Zotero file URLs encode UTF-8 under Melange"
     (Render_inline.zotero_file_url {js|C:\\Zotero\\é #.pdf|js}
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
+
+let () =
+  let prefix = U.han_grin ^ String.make 4096 '{' ^ " " in
+  check "an unmatched macro prefix preserves the following emphasis offsets"
+    (match Render_inline.match_tokens (prefix ^ "**ok**") with
+     | [span] -> span.tok_start = String.length prefix && span.tok_stop = String.length prefix + 6
+     | _ -> false);
+  let module G = Render_inline.Uuid_gens in
+  let uuid = "be420d00-51e9-4719-8e53-184df8ade682" in
+  let other = "bf420d00-51e9-4719-8e53-184df8ade682" in
+  let before = G.add uuid 1 G.empty in
+  let changed = G.add uuid 2 before in
+  let unrelated = G.add other 3 before in
+  let reference = "before [[" ^ uuid ^ "]] after" in
+  check "uuid reference invalidation detects a changed generation"
+    (Render_inline.title_uuid_gen_bumped reference before changed);
+  check "uuid reference invalidation ignores an unchanged generation"
+    (not (Render_inline.title_uuid_gen_bumped reference before unrelated));
+  check "uuid reference invalidation detects nested overlapping brackets"
+    (Render_inline.title_uuid_gen_bumped ("[[x[[" ^ uuid ^ "]]") before changed);
+  check "uuid reference invalidation scans Unicode prefixes"
+    (Render_inline.title_uuid_gen_bumped (U.han_grin ^ " [[" ^ uuid ^ "]]") before changed);
+  check "uuid reference invalidation ignores unclosed and non-uuid brackets"
+    (not (Render_inline.title_uuid_gen_bumped ("[[" ^ uuid ^ " and [[plain]]") before changed)
+     && not (Render_inline.title_uuid_gen_bumped "[[plain]]" before changed))
 
 let () =
   check "HTML sanitizer removes executable surfaces"
@@ -365,7 +390,7 @@ let test_editor_cmds () =
   Runtime.read_model := (fun () ->
       { Model.initial with
         Model.repo = Some "logseq_db_test"
-      ; Model.journals = [ page [ block "c1" "Copy me" ] ]
+      ; Model.journals = [ page [ block "c1" "Copy me"; block "c2" U.rare_nfd_emoji ] ]
       });
   Web_dom.on_document_event "ls:open-dialog" (fun ev ->
       match
@@ -634,6 +659,25 @@ let test_decode () =
 (* ---- Wire helpers ---- *)
 
 let test_wire () =
+  List.iter (fun text ->
+    let field key = Wire.kw key, Wire.String text in
+    let data = Wire.Map [field "block/title"; field "block/name"] in
+    eqs "Unicode block title" text (Decode.block_of_wire data).block_title;
+    eqs "Unicode fallback name" text
+      (Decode.block_of_wire (Wire.Map [field "block/name"])).block_title;
+    eqs "Unicode page title" text (Option.get (Decode.page_of_summary data)).page_title;
+    check "Unicode notification"
+      (match Decode.toast_of_wire (Wire.Array [Wire.String text; Wire.Keyword "success"]) with
+       | Some toast -> toast.toast_text = text
+       | None -> false);
+    let value = text ^ "\n\"\\" ^ text in
+    let encoded = Edn.to_string (Wire.Map [Wire.kw "text", Wire.String value]) in
+    check ("Unicode EDN roundtrip: " ^ text)
+      (Wire.map_get_string (Edn.parse encoded) "text" = Some value);
+    let json = Js.Json.stringify (Js.Json.string value) in
+    check ("Unicode command history: " ^ text) (Cmdk_json.decode json = Cmdk_json.Str value);
+    check ("Unicode layout: " ^ text) (Layout_json.parse json = Some (`String value)))
+    unicode_texts;
   let m =
     Wire.Map
       [ (Wire.kw "k1", Wire.String "v1"); (Wire.kw "k2", Wire.Int 42) ]
@@ -727,6 +771,12 @@ let test_router () =
     (Router.parse_path "page/foo" = Page "foo");
   check "route page decode"
     (Router.parse_path "page/my%20page" = Page "my page");
+  List.iter (fun title ->
+    let path = "page/" ^ Js.Global.encodeURIComponent title in
+    check ("Unicode page route: " ^ title) (Router.parse_path path = Page title);
+    check ("Unicode block route: " ^ title)
+      (Router.parse_path (path ^ "/block/" ^ Js.Global.encodeURIComponent title)
+       = Page_block (title, title))) unicode_texts;
   check "route page nested name"
     (Router.parse_path "page/ns%2Fchild" = Page "ns/child");
   (* A block uuid inside the page segment resolves to the zoom view at load
@@ -1076,6 +1126,14 @@ let test_fuzzy2 () =
 (* ---- I18n + Commands_data ---- *)
 
 let test_ui_strings () =
+  List.iter (fun text ->
+    eqs "Unicode translation argument" ("Create page called '" ^ text ^ "'")
+      (I18n.tf "cmdk.info/create-page" [text]);
+    eqs "Unicode replacement" ("a" ^ text ^ "b")
+      (I18n.replace_all "a+b" ~pat:"+" ~rep:text);
+    eqs "Unicode display fallback" text
+      (I18n.built_in_display_title ~ident:"logseq.property/no-such-thing" ~fallback:text ()))
+    unicode_texts;
   eqs "t known key" "Create page" (I18n.t "cmdk.create/page");
   eqs "t unknown falls back to key" "no/such-key"
     (I18n.t "no/such-key");
@@ -1129,6 +1187,17 @@ let test_ui_strings () =
 (* ---- Block_parse ---- *)
 
 let test_block_parse () =
+  List.iter (fun title ->
+    let plain, refs, tags, _ = Block_parse.parse_title title in
+    check ("Unicode plain title: " ^ title) (plain = title && refs = [] && tags = []);
+    let source = "[[" ^ title ^ "]]" in
+    check ("Unicode reference range: " ^ title)
+      (Block_parse.scan_tok source 0 = Some (`Page, title, String.length source));
+    let _, refs, _, _ = Block_parse.parse_title source in
+    check ("Unicode reference title: " ^ title)
+      (match refs with
+       | [r] -> Wire.map_get_string r "block/title" = Some title
+       | _ -> false)) unicode_texts;
   let uu = "01234567-89ab-cdef-0123-456789abcdef" in
   check "uuid_shaped" (Block_parse.uuid_shaped uu);
   check "uuid_shaped short" (not (Block_parse.uuid_shaped "abc"));
@@ -1745,6 +1814,17 @@ let test_editor_state () =
         page = page blocks; is_last = true}] in
   let rows projection = List.filter_map (function P.Block row -> Some row | _ -> None)
       (P.rows projection) in
+  let embedded_first = project [linking; linked] in
+  check "Threading chooses the first projected UUID even across embed scopes"
+    (match P.first_block_for_uuid embedded_first "linked" with
+     | Some row -> row.block.block_original = Some ("linking", "main")
+                   && not (Lazy.is_val embedded_first.all_rows)
+     | None -> false);
+  let ordinary = project [linked] in
+  check "Threading resolves a nested UUID without flattening the projection"
+    (match P.first_block_for_uuid ordinary "embed-child" with
+     | Some row -> row.depth = 1 && not (Lazy.is_val ordinary.all_rows)
+     | None -> false);
   let projected = rows (project [linking]) in
   check "Embed projection retains linked reference count"
     ((List.hd projected).P.block.Model.block_ref_count = 1);
@@ -2543,6 +2623,7 @@ let test_cmdk_filter_dispatch ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
   let timers = ref [] and searches = ref [] in
+  let zoom = ref true and pulls = ref 0 in
   let scheduler = Signal.scheduler () in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
   let held_search, release_search, _ = Ui_task.pending () in
@@ -2550,7 +2631,8 @@ let test_cmdk_filter_dispatch ~finish =
     "block/title", Wire.String uuid; "page?", Wire.Bool false] in
   let services = { (Cmdk_host.services ()) with
     repo = (fun () -> Some "cmdk-fixture");
-    route_is_page = (fun () -> true); route_page_uuid = (fun () -> Some "zoom-b");
+    route_is_page = (fun () -> true); route_is_block_zoom = (fun () -> !zoom);
+    route_page_uuid = (fun () -> Some (if !zoom then "zoom-b" else "page-p"));
     set_input_value = (fun _ -> ()); focus_search_input = (fun () -> ());
     set_timeout = (fun f ms -> timers := (ms, f) :: !timers);
     scroll_row_index = (fun _ -> ());
@@ -2558,6 +2640,7 @@ let test_cmdk_filter_dispatch ~finish =
     invoke = (fun name args ->
       let answer = match name, args with
         | "thread-api/pull", _ ->
+            incr pulls;
             wmap ["block/uuid", Wire.Uuid "zoom-b";
               "block/page", wmap ["block/uuid", Wire.Uuid "page-p"]]
         | "thread-api/search-blocks", [_; Wire.String q; opts] ->
@@ -2585,6 +2668,14 @@ let test_cmdk_filter_dispatch ~finish =
         (List.exists (fun (g : C.group) -> g.gid = C.G_current_page && g.gtotal = 23
            && List.exists (fun (it : C.item) -> it.act = C.Open_block "page-hit") g.gitems)
            (C.get st).groups);
+      zoom := false;
+      searches := []; timers := [];
+      dispatch_filter C.G_current_page "";
+      settle (fun () ->
+      check "An ordinary current page searches without a second entity pull"
+        (!pulls = 1 && match !searches with
+         | ["needle", opts] -> Wire.get opts "page" = Some (Wire.String "page-p")
+         | _ -> false);
       dispatch_filter C.G_codes "";
       settle (fun () ->
       check "Codes dispatch loads code results with an independent matched count"
@@ -2633,7 +2724,184 @@ let test_cmdk_filter_dispatch ~finish =
          && !(st.source_query) = "latest");
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
-      finish ()))))) )
+      finish ())))))) )
+
+let test_cmdk_files_cache_regression ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref in
+  let timers = ref [] and file_queries = ref 0 in
+  let pending, release, _ = Ui_task.pending () in
+  let scheduler = Signal.scheduler () in
+  let ( let* ) schedule f = schedule f in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let services = { (Cmdk_host.services ()) with
+    repo = (fun () -> Some "cmdk-cache-fixture");
+    set_input_value = (fun _ -> ()); focus_search_input = (fun _ -> ());
+    focus_input_init = (fun _ -> ());
+    set_timeout = (fun f ms -> timers := (ms, f) :: !timers);
+    scroll_row_index = (fun _ -> ());
+    reset_search_scroll = (fun _ -> ());
+    console_error = (fun _ _ -> ());
+    invoke = (fun name args ->
+      match name, args with
+        | "thread-api/q", [ _; Wire.Array [ Wire.String q ] ]
+          when q = "[:find [?path ...] :where [?file :file/path ?path]]" ->
+            incr file_queries;
+            if !file_queries = 1 then pending
+            else if !file_queries = 3 then Ui_task.reject (Failure "file query failed")
+            else Ui_task.resolve (Wire.Array
+              [ Wire.String "assets/alpha.pdf"; Wire.String "pages/alpha.md"; Wire.String "assets/alpine.png" ])
+        | "thread-api/search-blocks", _ ->
+            Ui_task.resolve (wmap ["items", Wire.Array []; "matched-count", Wire.Int 0])
+        | _ -> Ui_task.resolve (Wire.Array [])) } in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let run_debounced q =
+    timers := [];
+    C.on_input st q;
+    List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers) in
+  C.open_palette st;
+  run_debounced "a";
+  let* () = settle in
+  run_debounced "al";
+  let* () = settle in
+  eqi "Cmd+K shares the pending file query across keystrokes" 1 !file_queries;
+  C.close st;
+  C.open_palette st;
+  release (Wire.Array [Wire.String "assets/alpha-old.pdf"]);
+  let* () = settle in
+  run_debounced "alp";
+  let* () = settle in
+  eqi "Cmd+K reopens with a fresh query after a late response" 2 !file_queries;
+  run_debounced "alph";
+  let* () = settle in
+  eqi "Cmd+K reuses the completed file query across keystrokes" 2 !file_queries;
+  check "Cmd+K cached file search keeps non-markdown hits and excludes .md"
+    (List.exists (fun (it : C.item) -> it.act = C.Open_file "assets/alpha.pdf") (C.get st).files
+     && not (List.exists (fun (it : C.item) -> it.act = C.Open_file "pages/alpha.md") (C.get st).files));
+  C.close st;
+  C.open_palette st;
+  run_debounced "alp";
+  let* () = settle in
+  eqi "Cmd+K invalidates :file/path cache on close/reopen"
+    3 !file_queries;
+  run_debounced "alph";
+  let* () = settle in
+  eqi "Cmd+K retries a failed file query" 4 !file_queries;
+  C.close st;
+  C.open_palette ~move:true st;
+  run_debounced "alp";
+  let* () = settle in
+  eqi "Cmd+K move_mode never queries :file/path"
+    4 !file_queries;
+  C.services_ref := previous_services;
+  Signal.stabilize scheduler;
+  finish ()
+
+let make_patch_app init reducer view =
+  let patches = ref [] in
+  let backend =
+    { Lui_protocol.backend_profile = Logseq_el.web_profile
+    ; apply_batch = (fun batch ->
+        patches := List.rev_append batch.Lui_protocol.ops !patches;
+        true)
+    }
+  in
+  let app = Lui_app.create_with_extensions backend (Views_drive.registry ()) init reducer view in
+  ignore (Lui_app.start app);
+  let flush () =
+    ignore (Lui_app.flush app);
+    let ops = List.rev !patches in
+    patches := [];
+    ops
+  in
+  app, flush
+
+let test_views_table_patch_perf_regression () =
+  let module V = Views_state in
+  let cols =
+    [ Views_table.select_column ()
+    ; Views_table.title_column ()
+    ; Views_table.created_column ()
+    ; Views_table.updated_column ()
+    ; Views_table.tags_column ()
+    ]
+  in
+  let uuids = List.init 20 (fun i -> Printf.sprintf "perf-row-%d" i) in
+  let inst_ref = ref None in
+  let view ctx _ms _send =
+    let sched = ctx.Lui_ui.ui_scheduler in
+    let base = V.make ~sched ~kind:V.KAllPages ~feature:"all-pages" ~owner:Wire.Nil in
+    let s0 = { (V.empty_vstate ()) with
+      V.loading = false; items_count = 20; columns = cols;
+      data = Views_wire.VFlat { rows = uuids; count = 20; previews = Hashtbl.create 0; qprops = [] } } in
+    List.iter (fun u ->
+      Hashtbl.replace s0.V.blocks u
+        (wmap [ "block/uuid", Wire.Uuid u; "block/title", Wire.String ("Row " ^ u)
+              ; "block/created-at", Wire.Int64 1775300400000L
+              ; "block/updated-at", Wire.Int64 1775300400000L ])) uuids;
+    let inst = { base with V.st = Signal.state sched s0 } in
+    inst_ref := Some inst;
+    Views_table.row_stream inst cols uuids
+  in
+  let app, flush = make_patch_app () (fun () () -> ()) view in
+  let open Lui_protocol in
+  let initial = flush () in
+  let inst = Option.get !inst_ref in
+  let title_cell row =
+    let name = Printf.sprintf "table-%d-cell-perf-row-%d-block/title" inst.V.id row in
+    List.find_map (function
+      | SetProp (id, AccessibilityIdentifier, StringValue ident) when ident = name -> Some id
+      | _ -> None) initial |> Option.get
+  in
+  let style row value = SetProp (title_cell row, StyleClass, StringValue value) in
+  V.update inst (fun s -> { s with V.items_count = 21; search_open = true });
+  check "Views_table unrelated vstate update emits no patches" (flush () = []);
+  V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-0", "block/title") });
+  check "Views_table focus only selects the first title cell"
+    (flush () = [ style 0 "ls-table-cell selected" ]);
+  V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-1", "block/title") });
+  check "Views_table moving focus only deselects the old cell and selects the new one"
+    (List.sort compare (flush ()) =
+     List.sort compare [ style 0 "ls-table-cell"; style 1 "ls-table-cell selected" ]);
+  ignore (Lui_app.dispose app)
+
+let test_journal_section_patch_perf_regression () =
+  let journals =
+    List.init 5 (fun i ->
+      { (Test_check.page []) with
+        Model.page_uuid = Some (Printf.sprintf "journal-perf-%d" i)
+      ; page_title = Printf.sprintf "2026-04-%02d" (10 + i)
+      ; page_journal_day = Some (20260410 + i)
+      ; page_outline_pending = false
+      })
+  in
+  let init =
+    { Model.initial with
+      Model.phase = Model.Ready
+    ; repo = Some "perf-journals-repo"
+    ; route = Model.Journals
+    ; journals
+    ; journals_status = Model.Journal_loaded
+    }
+  in
+  let reducer (m : Model.t) (f : Model.t -> Model.t) = f m in
+  let previous_editor = !Editor_state.st
+  and previous_fields = !Editor_state.field_sigs_opt
+  and previous_settings = !Settings_state.st in
+  Fun.protect ~finally:(fun () ->
+    Editor_state.st := previous_editor;
+    Editor_state.field_sigs_opt := previous_fields;
+    Settings_state.st := previous_settings) (fun () ->
+    Editor_state.st := None;
+    Editor_state.field_sigs_opt := None;
+    Settings_state.st := None;
+    let view _ctx ms _send = Page.journals_view_ms ms in
+    let app, flush = make_patch_app init reducer view in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (flush ());
+      ignore (Lui_app.send app (fun m -> { m with Model.left_sidebar_open = not m.left_sidebar_open; appearance = not m.appearance; toast_next = m.toast_next + 1 }));
+      check "Page.journals_view_ms unrelated Model.t update emits no patches" (flush () = [])))
 
 let test_cmdk_search_completion ~finish =
   let module C = Cmdk_state in
@@ -3015,6 +3283,11 @@ let test_cmdk_groups () =
     (match after_shortcuts with
      | c :: _ -> c.Cmdk_services.id = "ui/toggle-wide-mode"
      | [] -> false);
+  Ui_services.storage_set "commands-history" {|[{"id":"editor/move-blocks","timestamp":1}]|};
+  let first () = (List.hd (Cmdk_state.command_table ())).Cmdk_services.id in
+  check "Palette ranking sees stored invocations" (first () = "editor/move-blocks");
+  Ui_services.storage_set "commands-history" {|[{"id":"go/search-in-page","timestamp":2}]|};
+  check "Palette ranking observes a replaced history" (first () = "go/search-in-page");
   Ui_services.storage_remove "commands-history"
 
 let test_cmdk_cached_filters () =
@@ -4671,11 +4944,11 @@ let test_popups_state () =
      List.length items = 10
      && List.hd items |> fun it -> it.Popups_state.ai_key = "nlp:Today"
      && not (List.exists (fun it -> it.Popups_state.ai_key = "nlp:Last year") items));
-  popup.Popups_state.page_exact_titles := [ "Exist" ];
+  Hashtbl.replace popup.Popups_state.page_exact_titles "exist" ();
   check "exact page title suppresses New page row"
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      not (List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items));
-  popup.Popups_state.page_exact_titles := [];
+  Hashtbl.reset popup.Popups_state.page_exact_titles;
   check "unmatched page query offers New page"
     (let items = Popups_state.page_items_for popup Popups_state.Page_ref "Exist" in
      List.exists (fun it -> it.Popups_state.ai_key = "new:Exist") items);
@@ -5185,6 +5458,10 @@ let test_pane_document () =
       ; []; [ Wire.Array [ Wire.Keyword "page-membership" ] ] ]);
   check "a pane ignores other pages"
     (not (Pane_document.affected_by (changed "entity" "other") document));
+  check "a UUID lookup for an unrelated block does not refresh the pane"
+    (not (Pane_document.affected_by (changed "page-lookup" "other") document));
+  check "page name changes refresh the pane"
+    (Pane_document.affected_by [Wire.Array [Wire.Keyword "page-lookup"; Wire.String "renamed"]] document);
   check "new rows keep the pane frame"
     (Pane_document.same_frame document { document with blocks = [ child ] });
   check "a new title replaces the pane frame"
@@ -5958,6 +6235,10 @@ let test_collaborator_member_requests ~finish =
           Js.Promise.resolve ()))
 
 let test_graphs_ops () =
+  List.iter (fun name ->
+    check ("Valid Unicode graph name: " ^ name)
+      (Graphs_ops.invalid_chars name = [] && not (Graphs_ops.invalid_name name)))
+    unicode_texts;
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
   check "invalid_chars ok" (Graphs_ops.invalid_chars "MyGraph" = []);
@@ -8117,6 +8398,38 @@ let test_views_table2 () =
 
 (* ---- Properties_data pure helpers ---- *)
 
+let test_checkbox_batch ~finish =
+  let open Promise_ext in
+  let worker = !Runtime.worker and model = !model_stub in
+  model_stub := { model with repo = Some "checkbox-test" };
+  let calls = ref [] in
+  ignore (Fake_worker.install (fun name args ->
+    calls := name :: !calls;
+    match name, args with
+    | "thread-api/pull-many", [_; _; Wire.Array ids] ->
+        Wire.Array (List.map (function
+          | Wire.List [_; Wire.Uuid "task"] ->
+              wmap ["db/id", Wire.Int 1; "block/tags", Wire.Array [
+                wmap ["db/id", Wire.Int 2;
+                      "logseq.property/checkbox-display-properties", Wire.Array [Wire.Int 3];
+                      "logseq.property/choice-exclusions", Wire.Array [wmap ["db/id", Wire.Int 4]]]]]
+          | _ -> Wire.Nil) ids)
+    | _ -> Wire.Nil));
+  ignore (
+    let* scopes = Js.Promise.all (Array.map (fun uuid ->
+      Properties_data.choice_checkbox_scope uuid 3) [| "task"; "other"; "task" |]) in
+    ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
+    let* disconnected = Properties_data.choice_checkbox_scope "task" 3 in
+    check "Closing a graph before a checkbox batch returns leaves the picker visible"
+      (disconnected = None);
+    Runtime.worker := worker;
+    model_stub := model;
+    check "Checkbox controls share a single worker request" (!calls = ["thread-api/pull-many"]);
+    check "Each checkbox keeps its own tag settings and exclusions"
+      (scopes = [| Some ([1; 2], [4]); None; Some ([1; 2], [4]) |]);
+    finish ();
+    Js.Promise.resolve ())
+
 let test_props_data () =
   let row =
     wmap
@@ -8923,6 +9236,7 @@ let () =
     [ (* Run before other scenarios queue debounced, global property refreshes. *)
       Shared_ui_regression_test.task_history_refetch_on_enable
         ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+    ; test_checkbox_batch
     ; test_zip_asset_exclusions
     ; test_startup_graph_resolution
     ; test_graph_creation_and_open
@@ -8931,7 +9245,8 @@ let () =
     ; Ui_dom_web_regression_test.backup_pruning
     ; Ui_dom_web_regression_test.worker_call_lifetime
     ; Ui_dom_web_regression_test.desktop_create_reservation
-    ; Ui_dom_web_regression_test.page_rename_route
+    ; Ui_dom_web_regression_test.page_rename_route "New title"
+    ; Ui_dom_web_regression_test.page_rename_route (U.jamo ^ U.e_nfd ^ " " ^ U.woman_technologist_medium ^ " " ^ U.hebrew ^ " " ^ U.yosh)
     ; Theme_web_test.custom_css_graph_switch
     ; test_page_delta_cyclic_embed_source
     ; test_embedded_undo
@@ -8948,6 +9263,7 @@ let () =
     ; test_transfer_operation_mutex
     ; test_sdk_search_page_filter
     ; test_cmdk_filter_dispatch
+    ; test_cmdk_files_cache_regression
     ; test_cmdk_search_completion
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
@@ -8958,4 +9274,6 @@ let () =
     ; Bug_report_drive.run
     ; Handbook_drive.run
     ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)
+    ; (fun ~finish -> test_views_table_patch_perf_regression (); finish ())
+    ; (fun ~finish -> test_journal_section_patch_perf_regression (); finish ())
     ]

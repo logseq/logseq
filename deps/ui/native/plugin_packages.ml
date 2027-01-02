@@ -234,14 +234,18 @@ let theme_font_files id compiled =
 
 let clear_theme_generation () =
   sync_font_registration [];
-  Ui_theme.clear_active_theme ()
+  let was_active = Ui_theme.active_theme_id () <> None in
+  Ui_theme.clear_active_theme ();
+  if was_active then Plugin_host.bump ()
 
 let install_active_theme id compiled =
   (* Registration precedes installation so the first paint of the new
      generation already resolves the theme families. *)
   sync_font_registration (theme_font_files id compiled);
+  let changed = Ui_theme.active_theme_id () <> Some id in
   Ui_theme.install_theme ~theme_id:id ?forced_mode:compiled.Theme_compile.forced_mode
-    ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ()
+    ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ();
+  if changed then Plugin_host.bump ()
 
 let find id = Hashtbl.find_opt packages id
 
@@ -263,6 +267,12 @@ let unload_package pkg =
   | Starting activation -> activation.cancel ()
   | Running loaded -> dispose loaded
   | Stopped | Failed _ -> ()
+
+let graph_generation = ref 0
+
+let shutdown () =
+  incr graph_generation;
+  Hashtbl.iter (fun _ pkg -> unload_package pkg) packages
 
 let failed pkg error =
   pkg.state <- Failed error;
@@ -318,15 +328,16 @@ let load_runtime pkg =
               start pkg (Plugin_host.load_read_plugin ~id ~grants ~source)
                 (fun plugin -> Read (plugin, manifest))
 
-let load_package pkg =
+let load_package_internal ~reload pkg =
   let manifest = pkg.manifest in
   match pkg.state with
-  | Starting activation -> wait activation
-  | Running _ -> Ui_task.resolve (Ok ())
-  | Stopped | Failed _ when not (is_current pkg) -> Ui_task.resolve (Error cancelled)
-  | Stopped | Failed _ when not (Settings_state.plugin_system_boot ()) || disabled manifest.id ->
+  | Starting activation when not reload -> wait activation
+  | Running _ when not reload -> Ui_task.resolve (Ok ())
+  | _ when not (is_current pkg) -> Ui_task.resolve (Error cancelled)
+  | _ when not (Settings_state.plugin_system_boot ()) || disabled manifest.id ->
       Ui_task.resolve (Ok ())
-  | Stopped | Failed _ ->
+  | _ ->
+      if reload then unload_package pkg;
       pkg.attempted_stamp <- package_stamp pkg;
       match Plugin_manifest.check_host ~version:Version.app manifest with
       | Error reason -> fail pkg (Plugin_manifest.error_name reason)
@@ -346,6 +357,8 @@ let load_package pkg =
                     reapply_theme ()
                   end;
                   Ui_task.resolve (Ok ())
+
+let load_package = load_package_internal ~reload:false
 
 let parse_manifest dir =
   let path = Filename.concat dir "manifest.json" in
@@ -426,22 +439,24 @@ let scan () =
 
 (* Sequential load so activation order is deterministic and startup does
    not stampede the editor services each command invocation captures. *)
-let rec load_all ~reload pkgs errors =
-  match pkgs with
-  | [] -> Ui_task.resolve (List.rev errors)
-  | pkg :: rest ->
-      let id = pkg.manifest.id in
-      if not (is_current pkg) ||
-         (reload && (package_stamp pkg = pkg.attempted_stamp || disabled id)) then
-        load_all ~reload rest errors
-      else begin
-        if reload then unload_package pkg;
-        Ui_task.bind (load_package pkg) (fun result ->
-          let errors = match result with
-            | Error error when error <> cancelled -> (id, error) :: errors
-            | Ok () | Error _ -> errors in
-          load_all ~reload rest errors)
-      end
+let load_all ~reload pkgs errors =
+  let generation = !graph_generation in
+  let rec load pkgs errors =
+    if generation <> !graph_generation then Ui_task.resolve (List.rev errors)
+    else match pkgs with
+    | [] -> Ui_task.resolve (List.rev errors)
+    | pkg :: rest ->
+        let id = pkg.manifest.id in
+        if not (is_current pkg) || (reload && package_stamp pkg = pkg.attempted_stamp) then
+          load rest errors
+        else begin
+          Ui_task.bind (load_package_internal ~reload pkg) (fun result ->
+            let errors = match result with
+              | Error error when error <> cancelled -> (id, error) :: errors
+              | Ok () | Error _ -> errors in
+            load rest errors)
+        end in
+  load pkgs errors
 
 let activate_theme id =
   match find id, Hashtbl.find_opt theme_catalog id with

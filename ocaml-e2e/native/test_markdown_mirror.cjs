@@ -4,7 +4,7 @@ const { execFileSync } = require('node:child_process');
 const { dirname, join } = require('node:path');
 const { existsSync, readFileSync, readdirSync } = require('node:fs');
 const { setTimeout: delay } = require('node:timers/promises');
-const { request, withHost } = require('./native_runtime.cjs');
+const { fixtureText, request, withHost } = require('./native_runtime.cjs');
 
 async function until(read) {
   const deadline = Date.now() + 10000;
@@ -51,8 +51,8 @@ test('native snapshots and Markdown Mirror survive restart', () => withHost(asyn
       const { nodes } = await send('tree', { target: { kind: 'extension:logseq-editor' }, visible: false });
       return nodes.some(node => node.focused);
     });
-    await send('type', { text: 'mirror text ' + day });
-    await until(async () => (await send('state')).editing?.text === 'mirror text ' + day);
+    await send('type', { text: fixtureText('mirror text ' + day) });
+    await until(async () => (await send('state')).editing?.text === fixtureText('mirror text ' + day));
     await send('key', { key: 'Escape', modifiers: [] });
     await until(async () => !(await send('state')).editing);
   }
@@ -66,13 +66,13 @@ test('native snapshots and Markdown Mirror survive restart', () => withHost(asyn
   await click(mirrorSwitch);
   await delay(550); // Allow the configuration transaction to reach the worker.
   await edit(10);
-  await until(() => existsSync(journal(10)) && readFileSync(journal(10), 'utf8').includes('mirror text 10'));
+  await until(() => existsSync(journal(10)) && readFileSync(journal(10), 'utf8').includes(fixtureText('mirror text 10')));
   await openFeatures();
   await click({ identifier: 'markdown-mirror-regenerate' });
   await until(() => existsSync(join(mirror, 'pages', 'Contents.md')));
   await fixture.restart({ expectedRoute: '/settings' });
   await edit(11);
-  await until(() => existsSync(journal(11)) && readFileSync(journal(11), 'utf8').includes('mirror text 11'));
+  await until(() => existsSync(journal(11)) && readFileSync(journal(11), 'utf8').includes(fixtureText('mirror text 11')));
   assert.deepEqual(snapshots(), first);
   await openFeatures();
   await click(mirrorSwitch);

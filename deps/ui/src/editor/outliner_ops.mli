@@ -74,9 +74,9 @@ val merge_collapsed :
 exception Worker_load_error of Wire.t
 val check_loader_result : Wire.t -> unit
 val block_ref_counts :
-  string -> string list -> (string, int) Hashtbl.t Js.Promise.t
+  ?current:(unit -> bool) -> string -> string list -> (string, int) Hashtbl.t Js.Promise.t
 val tree_ref_counts :
-  string -> Model.block list -> (String.t, int) Hashtbl.t Js.Promise.t
+  ?current:(unit -> bool) -> string -> Model.block list -> (String.t, int) Hashtbl.t Js.Promise.t
 val resolve_embed_ref_counts :
   string -> Model.block list -> Model.block list Js.Promise.t
 val fill_embed_children :
@@ -100,6 +100,8 @@ val prefetch_anchor_refs : string -> Model.block list -> unit Js.Promise.t
 val blocks_of_tree_wire :
   string -> Model.page -> Wire.t -> Model.block list Js.Promise.t
 val prime_queries_hook : (?visible_rows:int -> string list -> unit Js.Promise.t) ref
+val prefetch_ref_tokens :
+  current:(unit -> bool) -> string -> string list -> unit Js.Promise.t
 val prefetch_title_refs :
   current:(unit -> bool) -> string -> string list -> unit Js.Promise.t
 val prefetch_anchor_refs_for :

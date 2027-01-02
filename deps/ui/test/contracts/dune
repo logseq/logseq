@@ -20,7 +20,7 @@
  (name unicode_native_test)
  (modules unicode_native_test)
  (modes native)
- (libraries logseq_ui_shared))
+ (libraries unicode_samples logseq_ui_shared))
 
 (test
  (name theme_document_test)

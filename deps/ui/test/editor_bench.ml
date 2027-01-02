@@ -25,6 +25,10 @@ module M = Edit_model
 module E = Edit_input
 module DM = Drive.Model
 
+let () =
+  Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops
+    ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
+
 external performance_now : unit -> float = "now" [@@mel.scope "performance"]
 
 let now = performance_now

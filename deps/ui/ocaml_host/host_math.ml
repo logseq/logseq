@@ -5,9 +5,6 @@ module Lui_text = Host_platform.Text
 
 type ink = { r : int; g : int; b : int }
 
-(* Serialize rasterization and access to the PNG cache. *)
-let raster_mutex = Mutex.create ()
-
 let clamp255 v = max 0 (min 255 (int_of_float (v +. 0.5)))
 
 let unpremultiply alpha channel =
@@ -57,24 +54,26 @@ let draw_mask image ink baseline pen bitmap =
     done
   done
 
-let draw_text image ink ~unit ~pad ~layout_height (item : Native_katex.text_item) =
+let prepare_text ink ~unit ~pad ~layout_height (item : Native_katex.text_item) =
   let size = Float.max 1. (item.size *. unit) in
   let weight = if item.bold then 700 else 400 in
   let font = Lui_text.create ~families:[ item.font; "KaTeX_Main" ] ~weight ~italic:item.italic ~size () in
   let lines = Lui_text.shape font item.text in
   let origin_x = pad +. (item.x *. unit) in
   let baseline = pad +. ((layout_height -. item.y) *. unit) in
+  let masks = ref [] in
   Array.iter (fun (line : Lui_text.line) ->
     Array.iter (fun (run : Lui_text.run) ->
       Array.iter (fun glyph ->
         match Lui_text.rasterize ~scale:1. run.font glyph.Lui_text.id with
         | Some bitmap ->
-            draw_mask image ink (baseline +. glyph.Lui_text.y)
-              (origin_x +. glyph.Lui_text.x) bitmap
+            masks := (baseline +. glyph.Lui_text.y, origin_x +. glyph.Lui_text.x, bitmap) :: !masks
         | None -> ())
       run.Lui_text.glyphs)
     line.Lui_text.runs)
-  lines
+  lines;
+  let masks = List.rev !masks in
+  fun image -> List.iter (fun (y, x, bitmap) -> draw_mask image ink y x bitmap) masks
 
 let xml_escape s =
   let b = Buffer.create (String.length s) in
@@ -137,49 +136,46 @@ let ink_of_hex value =
     if r >= 0 && g >= 0 && b >= 0 then Some { r; g; b } else None
   else None
 
-let png_bytes_with_ink ?ink ?(font_size = Native_katex.default_font_size) ~dark ~tex ~display () =
-  match Native_katex.layout ~tex ~display with
-  | Error _ -> None
-  | Ok layout ->
-      let unit = Native_katex.raster_unit ~font_size () in
-      let pad = Native_katex.raster_pad in
-      let width = int_of_float (Native_katex.raster_extent ~font_size layout.width) in
-      let height = int_of_float (Native_katex.raster_extent ~font_size (layout.height +. layout.depth)) in
+(* The platform font cache belongs to the foreground. Capture masks here
+   so the image worker only touches immutable inputs and its own raster. *)
+let prepare ?ink ?(font_size = Native_katex.default_font_size) ~dark ~tex ~display () =
+  Result.map (fun (layout : Native_katex.layout) ->
+    let unit = Native_katex.raster_unit ~font_size () in
+    let pad = Native_katex.raster_pad in
+    let width = int_of_float (Native_katex.raster_extent ~font_size layout.width) in
+    let height = int_of_float (Native_katex.raster_extent ~font_size (layout.height +. layout.depth)) in
+    let ink = match Option.bind ink ink_of_hex with
+      | Some value -> value
+      | None -> if dark then { r = 235; g = 235; b = 235 } else { r = 32; g = 32; b = 32 } in
+    let commands = List.map (function
+      | Native_katex.Text value -> prepare_text ink ~unit ~pad ~layout_height:layout.height value
+      | Native_katex.Rule value ->
+          let x0 = pad +. (value.Native_katex.rx *. unit) in
+          let x1 = x0 +. (value.rw *. unit) in
+          let y1 = pad +. ((layout.height -. value.ry) *. unit) in
+          let y0 = y1 -. (value.rh *. unit) in
+          fun image -> fill_rect image ink x0 y0 x1 y1
+      | Native_katex.Svg value ->
+          fun image -> draw_svg image ink ~unit ~pad ~layout_height:layout.height value)
+      layout.items in
+    fun () ->
       let image = Image.create_rgb ~alpha:true ~max_val:255 width height in
       Image.fill_rgb ~alpha:0 image 0 0 0;
-      let ink = match Option.bind ink ink_of_hex with Some value -> value | None -> if dark then { r = 235; g = 235; b = 235 } else { r = 32; g = 32; b = 32 } in
-      List.iter (fun item ->
-        match item with
-        | Native_katex.Text value -> draw_text image ink ~unit ~pad ~layout_height:layout.height value
-        | Native_katex.Rule value ->
-            let x0 = pad +. (value.Native_katex.rx *. unit) in
-            let x1 = x0 +. (value.rw *. unit) in
-            let y1 = pad +. ((layout.height -. value.ry) *. unit) in
-            let y0 = y1 -. (value.rh *. unit) in
-            fill_rect image ink x0 y0 x1 y1
-        | Native_katex.Svg value -> draw_svg image ink ~unit ~pad ~layout_height:layout.height value)
-        layout.items;
-      let encoded = Buffer.create 4096 in
-      ImageLib.PNG.write (ImageUtil.chunk_writer_of_buffer encoded) image;
-      Some (Buffer.to_bytes encoded)
-
-let png_cache = Hashtbl.create 64
-
-let png_bytes ?ink ?font_size ~dark ~tex ~display () =
-  let font_size = Option.value font_size ~default:Native_katex.default_font_size in
-  let key = (dark, tex, display, ink, int_of_float (font_size *. 1000.)) in
-  Mutex.lock raster_mutex;
-  Fun.protect ~finally:(fun () -> Mutex.unlock raster_mutex) (fun () ->
-    match Hashtbl.find_opt png_cache key with
-    | Some encoded -> Some encoded
-    | None ->
-        let encoded = png_bytes_with_ink ?ink ~font_size ~dark ~tex ~display () in
-        (match encoded with
-         | Some bytes ->
-             if Hashtbl.length png_cache >= 128 then Hashtbl.reset png_cache;
-             Hashtbl.add png_cache key bytes
-         | None -> ());
-        encoded)
+      List.iter (fun draw -> draw image) commands;
+      let pixels = Bytes.create (4 * width * height) in
+      for y = 0 to height - 1 do
+        for x = 0 to width - 1 do
+          let offset = 4 * (y * width + x) in
+          Image.read_rgba image x y (fun r g b a ->
+            let channel c = (c * a + 127) / 255 in
+            Bytes.set_uint8 pixels offset (channel r);
+            Bytes.set_uint8 pixels (offset + 1) (channel g);
+            Bytes.set_uint8 pixels (offset + 2) (channel b);
+            Bytes.set_uint8 pixels (offset + 3) a)
+        done
+      done;
+      Lui_scene.new_image ~w:width ~h:height pixels)
+    (Native_katex.layout ~tex ~display)
 
 let pointer_hit ~store ~rect_of ~text_layout ~scale ~node ~x ~y =
   let source_kind id =

@@ -50,6 +50,8 @@ type node =
     Text of { content : string; style : text_style; }
   | Navigation of navigation
   | Button of { label : string; on_press : callback_ref;
+      on_navigate : callback_ref option;
+      navigation_target : bool;
       variant : button_variant; icon : string option; children : node array;
     }
   | Text_input of { search : bool; multiline : bool; value : string; placeholder : string;

@@ -301,7 +301,7 @@ let reset_editor () =
 
 (* ---------- composition ---------- *)
 
-let test_composition (h : host) =
+let test_composition (h : host) ~preview ~commit =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "hello" ];
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
@@ -311,7 +311,7 @@ let test_composition (h : host) =
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
   check "comp start keeps source" ((m ()).EM.source = "hello");
   check "comp start composing" (EM.composing (m ()));
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, "zh"));
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, preview));
   check "comp update keeps source" ((m ()).EM.source = "hello");
   check "comp update keeps composing" (EM.composing (m ()));
   check "comp update keeps caret" ((m ()).EM.caret = 5);
@@ -319,12 +319,12 @@ let test_composition (h : host) =
   let* () = Ops.flush_pending_save () in
   check "preedit schedules no save" (save_ops () = []);
   (* commit: model gains the text once, and exactly one save is queued *)
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_end, "中"));
-  check "comp end commits once" ((m ()).EM.source = "hello中");
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_end, commit));
+  check "comp end commits once" ((m ()).EM.source = ("hello" ^ commit));
   check "comp end clears composing" (not (EM.composing (m ())));
   let* () = Ops.flush_pending_save () in
   (match save_ops () with
-   | [ sop ] -> check "commit saves once" (wire_has "hello中" sop)
+   | [ sop ] -> check "commit saves once" (wire_has ("hello" ^ commit) sop)
    | sos ->
        check "commit saves once" false;
        Js.log ("save ops: " ^ string_of_int (List.length sos)));
@@ -332,7 +332,7 @@ let test_composition (h : host) =
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
   ops := [];
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, "zh"));
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, preview));
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_cancel, ""));
   check "comp cancel keeps source" ((m ()).EM.source = "hello");
   check "comp cancel keeps caret" ((m ()).EM.caret = 5);
@@ -342,7 +342,7 @@ let test_composition (h : host) =
   (* blur mid-composition: cancels the composition, keeps source +
      caret, reports the blur *)
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, "zh"));
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, preview));
   Editor_keys.apply_input "b1" EI.Blur;
   check "blur ends composition" (not (EM.composing (m ())));
   check "blur keeps source" ((m ()).EM.source = "hello");
@@ -355,23 +355,24 @@ let test_composition (h : host) =
 
 (* ---------- save ordering ---------- *)
 
-let test_save_debounce (h : host) =
+let test_save_debounce (h : host) first second =
+  let expected = "hello" ^ first ^ second in
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "hello" ];
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
   install_worker ~repo:h.repo h;
   (* Two keystrokes collapse to one save of the latest buffer. *)
-  Editor_keys.apply_input "b1" (EI.Insert "x");
-  Editor_keys.apply_input "b1" (EI.Insert "y");
-  check "typing publishes buffer" ((editing_now ()).S.buffer = "helloxy");
+  Editor_keys.apply_input "b1" (EI.Insert first);
+  Editor_keys.apply_input "b1" (EI.Insert second);
+  check "typing publishes buffer" ((editing_now ()).S.buffer = expected);
   let* () = h.wait_ms 500 in
   (match save_ops () with
-   | [ sop ] -> check "debounce saves latest once" (wire_has "helloxy" sop)
+   | [ sop ] -> check "debounce saves latest once" (wire_has expected sop)
    | sos ->
        check "debounce saves latest once" false;
        Js.log ("save ops: " ^ string_of_int (List.length sos)));
-  check "commit advances base" ((editing_now ()).S.base = "helloxy");
-  check "commit displays saved title" (current_titles () = [ "helloxy" ]);
+  check "commit advances base" ((editing_now ()).S.base = expected);
+  check "commit displays saved title" (current_titles () = [ expected ]);
   check "ops carry the repo" !repo_ok;
   reset_editor ();
   let raw = "[[Reference alias]]" in
@@ -491,7 +492,8 @@ let test_acknowledged_save_before_broadcast (h : host) =
           (!writes = 2 && S.editing () = None);
         run rest
   in
-  let* () = run ["saved", false; "", false; "saved", true] in
+  let* () = run ["saved", false; "", false; "saved", true;
+                 U.rare_nfd_emoji, false; (U.arabic ^ U.jamo ^ U.un_flag), true] in
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1007,15 +1009,20 @@ let test_reference_preview (h : host) =
   let previous_worker = !Runtime.worker in
   let empty = ref false and failed_counts = ref false and failed_tree = ref false in
   let parent_lookups = ref 0 and requested_counts = ref [] in
+  let large_preview = ref false in
   let summary uuid title = W.Map
     [W.kw "block/uuid",W.Uuid uuid; W.kw "block/title",W.String title] in
+  let fetch_preview name =
+    let* result = Popups_state.fetch_preview ~current:(fun () -> true) h.repo name in
+    Js.Promise.resolve (Option.get result) in
   let body = W.Array [W.Map
     [W.kw "block/uuid",W.Uuid target; W.kw "block/title",W.String "Target block";
      W.kw "block/children",W.Array [summary child "Nested block"]]] in
   Runtime.worker := Some {Worker_client.invoke_fn=(fun name args ->
     match name,args with
     | "thread-api/get-page-route-info",[_;W.Uuid uuid] when uuid=target ->
-        Js.Promise.resolve (summary target "Target block")
+        Js.Promise.resolve (W.Map [W.kw "page-uuid",W.Uuid target;
+          W.kw "page-title",W.String "Target block"; W.kw "block-page-uuid",W.Uuid parent])
     | "thread-api/get-page-route-info",_ ->
         Js.Promise.resolve (summary parent "Containing Page")
     | "thread-api/get-block-page-info",_ ->
@@ -1040,6 +1047,8 @@ let test_reference_preview (h : host) =
           W.kw "block/children", W.Array [summary child "Nested block"] ]])
     | "thread-api/get-page-blocks-tree",_ ->
         if !failed_tree then h.reject_promise "preview tree transport"
+        else if !large_preview then Js.Promise.resolve (W.Array (List.init 201 (fun index ->
+          summary (Printf.sprintf "00000000-0000-0000-0001-%012d" index) "Row")))
         else Js.Promise.resolve (if !empty then W.Array [] else body)
     | "thread-api/get-render-snapshots",[_;request] ->
         let keys = Option.value (Option.map W.elems (W.get request "resources")) ~default:[] in
@@ -1054,9 +1063,9 @@ let test_reference_preview (h : host) =
           | _ -> failwith "Invalid tree reference count batch")
     | _ -> Js.Promise.resolve (h.base_handler name args));
     on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
-  let* preview = Popups_state.fetch_preview h.repo target in
+  let* preview = fetch_preview target in
   check "A block preview uses its containing page for the header, not the block's title"
-    (preview.Popups_state.pc_title="Containing Page"
+    (!parent_lookups=0 && preview.Popups_state.pc_title="Containing Page"
      && Option.bind preview.pc_page (fun page -> page.Model.page_uuid)=Some parent);
   check "A block preview retains its target as the insertion root and keeps descendants"
     (preview.pc_root_uuid=Some target
@@ -1107,8 +1116,18 @@ let test_reference_preview (h : host) =
   in
   let* () = check_embed 49 in
   let* () = check_embed 201 in
+  large_preview := true;
+  requested_counts := [];
+  let* closed = Popups_state.fetch_preview ~current:(fun () -> !requested_counts = []) h.repo target in
+  check "Closing during the first preview count request stops the remaining batches"
+    (closed = None && List.length !requested_counts = 1);
+  requested_counts := [];
+  let* complete = fetch_preview target in
+  check "An open preview retains all rows and finishes every count batch"
+    (List.length complete.pc_blocks = 201 && List.length !requested_counts = 3);
+  large_preview := false;
   let lookups = !parent_lookups in
-  let* page = Popups_state.fetch_preview h.repo "Containing Page" in
+  let* page = fetch_preview "Containing Page" in
   check "Named page previews retain their own root without looking up a block parent"
     (page.pc_root_uuid=Some parent && page.pc_title="Containing Page"
      && !parent_lookups=lookups);
@@ -1124,17 +1143,17 @@ let test_reference_preview (h : host) =
      && not (Pane_items.same_document (pane document) (pane { document with title = "Renamed" })));
   empty := true;
   let batches = List.length !requested_counts in
-  let* blank = Popups_state.fetch_preview h.repo "Containing Page" in
+  let* blank = fetch_preview "Containing Page" in
   check "Empty previews keep page metadata without requesting any reference counts"
     (blank.pc_blocks=[] && blank.pc_ref_counts=Some []
      && blank.pc_title="Containing Page" && List.length !requested_counts=batches);
   empty := false; failed_counts := true;
-  let* partial = Popups_state.fetch_preview h.repo target in
+  let* partial = fetch_preview target in
   check "A failed count resource retains the preview body without inventing zero counts"
     (partial.pc_ref_counts=None && partial.pc_blocks<>[] && partial.pc_title="Containing Page");
   failed_tree := true;
   let* rejected =
-    (let* _ = Popups_state.fetch_preview h.repo target in Js.Promise.resolve false)
+    (let* _ = fetch_preview target in Js.Promise.resolve false)
     |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
   check "A failed preview tree is rejected instead of displaying an empty valid page" rejected;
   Runtime.worker := previous_worker;
@@ -1574,6 +1593,14 @@ let test_external_paste_text_transforms () =
     ("[logseq](" ^ url ^ ")") inserted;
   eqs "bare url link replacement preserves trailing text"
     ("[logseq](" ^ url ^ ") is awesome") result;
+  List.iter (fun text ->
+    let lines = text ^ "\n\n" ^ text in
+    eqs "Unicode multiline paste" lines (A.paste_source_text ~text:lines ~html:"");
+    let inserted, result = paste_result (text ^ " tail") 0 (String.length text) ~text:youtube in
+    let link = "[" ^ text ^ "](" ^ youtube ^ ")" in
+    eqs "Unicode selection becomes link label" link inserted;
+    eqs "Unicode selection preserves suffix" (link ^ " tail") result)
+    [(U.jamo ^ " " ^ U.e_nfd); (U.rtl_spaced); (U.yosh ^ U.woman_technologist_medium ^ U.un_flag)];
   let selected_source = "great song - Obaluaê!" in
   let inserted, result =
     paste_result selected_source 0 (String.length "great song") ~text:youtube
@@ -4208,6 +4235,73 @@ let test_property_history (h : host) =
   h.restore saved;
   Js.Promise.resolve ()
 
+let test_page_ref_races (h : host) =
+  let worker = Option.get !Runtime.worker in
+  let first = "00000000-0000-4000-8000-000000000101"
+  and second = "00000000-0000-4000-8000-000000000102" in
+  let requests = ref [] and opened = ref [] in
+  let open_known uuid info = opened := (uuid, info) :: !opened in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", [_; W.Uuid uuid] ->
+        Js.Promise.make (fun ~resolve ~reject:_ ->
+          requests := (uuid, (fun info -> resolve info [@u])) :: !requests)
+    | _ -> worker.invoke_fn name args)};
+  let click = Page_navigation.navigate_to_page ~open_known in
+  click first;
+  click first;
+  click second;
+  check "Double clicking an unresolved reference sends a single lookup"
+    (List.map fst !requests = [second; first]);
+  let info = W.Map [W.kw "page-uuid", W.Uuid second; W.kw "page-title", W.String "Second"] in
+  List.assoc second !requests info;
+  let* () = h.wait_ms 0 in
+  List.assoc first !requests (W.Map [W.kw "page-uuid", W.Uuid first]);
+  let* () = h.wait_ms 0 in
+  check "A stale lookup cannot replace the newer destination or its route info"
+    (!opened = [second, Some info]);
+  let hash = Ui_services.nav_hash () in
+  let pulls = ref 0 and fail_route = ref false in
+  let annotation = Edn.parse
+    {|{:logseq.property/ls-type :annotation :logseq.property/asset {:db/id 42}
+       :logseq.property.pdf/hl-value {:page 7 :position
+         {:bounding {:x1 1 :y1 2 :x2 3 :y2 4 :width 100 :height 200}}}}|} in
+  let asset = "00000000-0000-4000-8000-000000000103" in
+  let url = "https://example.com/" ^ asset ^ ".pdf" in
+  let previous = !Pdf_state.current and highlight = !Pdf_state.ref_hl
+  and notify = !Pdf_state.open_request in
+  Pdf_state.open_request := ignore;
+  Pdf_state.set_current None;
+  let opened_highlight () =
+    Option.bind !Pdf_state.current (fun pdf -> pdf.Model.pdf_block_uuid) = Some asset
+    && Option.map (fun hl -> hl.Model.hl_page) !Pdf_state.ref_hl = Some 7
+    && Ui_services.nav_hash () = hash in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-route-info", _ ->
+        if !fail_route then h.reject_promise "route unavailable"
+        else Js.Promise.resolve (W.Map [W.kw "route/pdf-annotation", annotation])
+    | "thread-api/pull", _ -> incr pulls; Js.Promise.resolve annotation
+    | "thread-api/entity", [_; W.Int 42] ->
+        Js.Promise.resolve (W.Map [W.kw "block/uuid", W.Uuid asset;
+                                   W.kw "logseq.property.asset/external-url", W.String url])
+    | _ -> worker.invoke_fn name args)};
+  Page_navigation.navigate_to_page first;
+  let* () = h.wait_ms 10 in
+  check "A PDF reference opens its highlight without another block lookup"
+    (!pulls = 0 && opened_highlight ());
+  Pdf_state.set_current None;
+  fail_route := true;
+  Page_navigation.navigate_to_page first;
+  let* () = h.wait_ms 10 in
+  check "A failed route lookup still opens a PDF annotation"
+    (!pulls = 1 && opened_highlight ());
+  Pdf_state.current := previous;
+  Pdf_state.ref_hl := highlight;
+  Pdf_state.open_request := notify;
+  Runtime.worker := Some worker;
+  Js.Promise.resolve ()
+
 let test_alias_tab (h : host) =
   let module L = Layout_model in
   let st = Layout_state.get () in
@@ -4217,7 +4311,7 @@ let test_alias_tab (h : host) =
   let alias = W.Map [W.kw "alias-source-uuid", W.Uuid uuid] in
   Runtime.signal_set st.layout (L.open_workspace layout (L.Page "Roadmap"));
   Ui_services.nav_replace_hash (Runtime.nav_hash "#/page/Roadmap");
-  let* () = Router.navigate ~sidebar_page:(Some alias) (Model.Page "Roadmap") in
+  let* () = Router.navigate ~route_info:alias (Model.Page "Roadmap") in
   check "Opening an alias redirects to its original page"
     (Router.parse_hash () = Model.Page uuid);
   Runtime.send (Action.Navigate_to (Model.Page uuid));
@@ -7103,6 +7197,8 @@ let test_route_document_title (h : host) =
   in
   check_zoom_title "zoom repairs an unpaired surrogate without adding an ellipsis" 0
     ("---" ^ Js.String.fromCharCode 0xd800 ^ "x") ("---" ^ Js.String.fromCharCode 0xfffd ^ "x");
+  check_zoom_title "zoom keeps a fitting flag" 44 (U.un_flag ^ "x") (U.un_flag ^ "...");
+  check_zoom_title "zoom keeps a fitting joined emoji" 41 (U.woman_technologist_medium ^ "x") (U.woman_technologist_medium ^ "...");
   check_zoom_title "zoom keeps a fitting emoji" 46 {js|😀x|js} {js|😀...|js};
   check_zoom_title "zoom never splits a surrogate pair" 47 {js|😀x|js} "...";
   check_zoom_title "zoom never splits a combining sequence" 47 (U.e_nfd ^ "x") "...";
@@ -7883,15 +7979,21 @@ let test_tag_alias_completion (h : host) =
       ; W.kw "block/title", W.String "Project"
       ; W.kw "block/alias", W.List [ alias ] ]
   in
+  let class_reads = ref 0 in
+  let private_row = W.Map [W.kw "db/id", W.Int 100; W.kw "db/ident", W.kw "logseq.class/Journal";
+    W.kw "block/title", W.String "Journal"] in
   ignore (Fake_worker.install (fun name args ->
     match name with
-    | "thread-api/get-all-classes" -> W.List [class_row]
+    | "thread-api/get-all-classes" -> incr class_reads; W.List [class_row; private_row]
     | "thread-api/get-case-page" -> alias
     | "thread-api/convert-page-to-tag" -> converted := true; W.Nil
     | _ -> worker_handler h name args));
   set_editing ~uuid:"b1" ~buffer:"Notes #Mile " ~caret:12 ~base:"";
   Popups_state.open_ac ~tpos:6 ~autopair:false popup Popups_state.Tag_search;
   let* () = h.wait_ms 25 in
+  check "Tag completion reads classes once and keeps private names out of suggestions"
+    (!class_reads = 1 && List.mem "Journal" !(popup.tag_exact_titles)
+     && List.length !(popup.tag_titles) = 2);
   (match (Popups_state.get popup).Popups_state.ac with
    | Some ac ->
        Popups_state.ac_update popup ac "Mile ";
@@ -8187,8 +8289,10 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_template_does_not_save_search_title h in
   let* () = test_slash_cancellation_titles h in
   let* () = test_authoritative_route_miss h in
-  let* () = test_composition h in
-  let* () = test_save_debounce h in
+  let* () = test_composition h ~preview:"zh" ~commit:"中" in
+  let* () = test_composition h ~preview:U.jamo ~commit:(U.ga ^ U.e_nfd ^ U.woman_technologist_medium) in
+  let* () = test_save_debounce h "x" "y" in
+  let* () = test_save_debounce h (U.yosh ^ U.woman_technologist_medium) (U.hebrew ^ U.e_nfd) in
   let* () = test_leading_blank_line h in
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in
@@ -8271,6 +8375,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
   let* () = test_property_history h in
+  let* () = test_page_ref_races h in
   let* () = test_alias_tab h in
   let* () = test_page_delete_history h in
   let* () = test_queued_history_origin h in

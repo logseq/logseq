@@ -521,7 +521,11 @@ let sort_by_order (ents : entity list) : entity list =
     | Some (Uuid u) | Some (String u) -> u
     | _ -> ""
   in
-  List.stable_sort (compare_block_order ~order_of ~uuid_of) ents
+  ents
+  |> List.map (fun e -> (order_of e, uuid_of e, e))
+  |> List.stable_sort
+       (compare_block_order ~order_of:(fun (o, _, _) -> o) ~uuid_of:(fun (_, u, _) -> u))
+  |> List.map (fun (_, _, e) -> e)
 
 
 (* entity-plus/lookup-kv-then-entity :block/_parent — raw children minus

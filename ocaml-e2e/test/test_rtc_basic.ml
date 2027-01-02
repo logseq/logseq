@@ -13,7 +13,7 @@ let () =
         (int_of_float (Js.Math.random () *. 65536.) land 0xffff)
     in
     let page_names =
-      [ "rtc-test-page0"; "rtc-test-page1"; "rtc-test-page2"; "rtc-test-page3" ]
+      List.map Const.name [ "rtc-test-page0"; "rtc-test-page1"; "rtc-test-page2"; "rtc-test-page3" ]
     in
     (* open 2 app instances, add a rtc graph, check this graph available on
        other instance *)
@@ -113,19 +113,19 @@ let () =
     (* Page reference created *)
     let* tx =
       Rtc.with_wait_tx_updated env1 (fun () ->
-          Ls_page.new_page env1 "test-page-reference")
+          Ls_page.new_page env1 (Const.name "test-page-reference"))
     in
     let* _ =
       Rtc.wait_tx_update_to env2 (Option.value ~default:0 tx.Rtc.remote_tx)
     in
     let test_page =
-      Printf.sprintf "random page %.0f" (Js.Math.random () *. 1e12)
+      Const.name (Printf.sprintf "random page %.0f" (Js.Math.random () *. 1e12))
     in
     let block_title = Printf.sprintf "test ref [[%s]]" test_page in
     let* tx =
       Rtc.with_wait_tx_updated env1 (fun () ->
           let* () = Block.new_block env1 block_title in
-          Block.new_block env1 "add new-block to ensure last block saved")
+          Block.new_block env1 (Const.text "add new-block to ensure last block saved"))
     in
     let* _ =
       Rtc.wait_tx_update_to env2 (Option.value ~default:0 tx.Rtc.remote_tx)

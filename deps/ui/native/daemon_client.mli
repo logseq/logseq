@@ -5,6 +5,7 @@ val graphs_dir : unit -> string
 val mkdir_p : string -> unit
 val graph_name : string -> string
 val encode_graph : string -> string
+val read_worker_log : string -> (string, unit) result
 val listed_graph_name : string -> string option
 val open_graph_folder : string -> unit
 val sha256_hex : String.t -> string
