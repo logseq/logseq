@@ -1506,8 +1506,8 @@ let resize_handle ~start_resize inst (c : V.column) : t =
               let request = !fit_request and gen = !(inst.V.data_gen) in
               let current () =
                 let live = V.get inst in
-                request = !fit_request && V.fetch_fresh inst gen && live.view_uuid = view
-                && live.table_resize = None && live.sized == s.sized in
+                request = !fit_request && V.fetch_fresh inst gen
+                && V.table_fit_current ~started:s live in
               fit_rows inst s ~current (fun full ->
                 fitted_labels full c ~current (fun labels ->
                   Option.iter (save (V.get inst)) (fitted_column_width ~apple full c labels)))

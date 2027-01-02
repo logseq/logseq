@@ -464,6 +464,10 @@ let finish_table_resize (s : vstate) ~owner ~commit =
       else { s with table_resize = None }
   | _ -> s
 
+let table_fit_current ~started live =
+  live.view_uuid = started.view_uuid && live.table_resize = None
+  && Smap.equal Int.equal live.sized started.sized
+
 (* -- wire encode/decode of persisted table state -- *)
 
 let sorting_to_wire sorting =
