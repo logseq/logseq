@@ -48,6 +48,12 @@
  (modes native)
  (libraries unicode_samples logseq_ui_native unix threads.posix))
 
+(test
+ (name popup_safe_area_test)
+ (modules popup_safe_area_test)
+ (modes native)
+ (libraries logseq_ui_native lui.store unix threads.posix))
+
 (executable
  (name local_services_probe)
  (modules local_services_probe)

@@ -880,7 +880,86 @@ let settings_upgrade_probe () =
   B.close_session broker session;
   print_endline "PASS settings upgrades retain compatible values and use declared defaults"
 
+let plugin_info_workspace_operations_probe () =
+  let module B = Plugin_broker in
+  let previous = !B.workspace_hook in
+  let operations_of json =
+    match Json.get "workspace" json with
+    | Some workspace -> (
+        match Json.get "operations" workspace with
+        | Some (Json.Array items) ->
+            Array.to_list items
+            |> List.map (function
+                 | Json.String name -> name
+                 | _ -> failwith "non-string workspace operation")
+        | _ -> failwith "missing workspace.operations")
+    | None -> failwith "missing workspace field in plugin info"
+  in
+  let fetch_plugin_info grants =
+    let broker = B.create () in
+    let plugin = get (plugin_id "workspace-cap-probe") in
+    let session = B.open_session broker plugin grants in
+    let services : B.services =
+      { current = (fun () -> true)
+      ; get_editing_context = (fun () -> Ui_task.resolve (Error Unsupported)) }
+    in
+    let invocation = B.begin_invocation broker session services in
+    let observed = observe (B.dispatch broker session invocation Get_plugin_info) in
+    flush ();
+    let reply = get (Option.get !observed) in
+    B.close_session broker session;
+    reply_value reply
+  in
+  let fetch_via_quickjs grants =
+    let broker = B.create () in
+    let plugin = get (plugin_id "workspace-cap-qjs") in
+    let session = B.open_session broker plugin grants in
+    let runtime = get (Quickjs_runtime.create broker session) in
+    let source =
+      {|export async function run(host) {
+          const info = await host.getPluginInfo();
+          const has = info.workspace.operations.includes("Workspace.openPane");
+          return [{ kind: "insertText", text: String(has) + ":" + String(info.workspace.granted) }];
+        }|}
+    in
+    Fun.protect ~finally:(fun () -> Quickjs_runtime.close runtime; flush ()) (fun () ->
+      let callback = get (Quickjs_runtime.load runtime ~source) in
+      let services : B.services =
+        { current = (fun () -> true)
+        ; get_editing_context = (fun () -> Ui_task.resolve (Ok context)) }
+      in
+      let invocation = B.begin_invocation broker session services in
+      let observed = observe (Quickjs_runtime.invoke_command runtime invocation callback) in
+      until runtime (fun () -> Option.is_some !observed);
+      match get (Option.get !observed) |> actions with
+      | [Insert_text text] -> text
+      | _ -> failwith "unexpected quickjs plugin info result")
+  in
+  Fun.protect ~finally:(fun () -> B.workspace_hook := previous) (fun () ->
+    B.workspace_hook := None;
+    let without_hook = fetch_plugin_info [Editor_command] in
+    let ops_without = operations_of without_hook in
+    if List.mem "Workspace.openPane" ops_without then
+      failwith "Workspace.openPane must be omitted when workspace_hook is unavailable";
+    if not (List.mem "UI.pane" ops_without && List.mem "Workspace.snapshot" ops_without) then
+      failwith "existing workspace operations missing when workspace_hook is None";
+    if fetch_via_quickjs [Editor_command] <> "false:true" then
+      failwith "QuickJS getPluginInfo advertised Workspace.openPane without workspace_hook";
+
+    B.workspace_hook := Some (fun ~titles:_ _ _ _ -> Ok Json.Null);
+    let with_hook = fetch_plugin_info [Editor_command] in
+    let ops_with = operations_of with_hook in
+    if not (List.mem "Workspace.openPane" ops_with) then
+      failwith "Workspace.openPane must be advertised when workspace_hook is installed";
+    let with_hook_ungranted = fetch_plugin_info [] in
+    if not (List.mem "Workspace.openPane" (operations_of with_hook_ungranted)) then
+      failwith "Workspace.openPane support should be discoverable independently of grants";
+    if fetch_via_quickjs [Editor_command] <> "true:true" then
+      failwith "QuickJS getPluginInfo omitted Workspace.openPane when workspace_hook is installed");
+  print_endline "PASS plugin info advertises Workspace.openPane iff workspace_hook is installed"
+
 let () =
+  plugin_info_workspace_operations_probe ();
   settings_upgrade_probe ();
   invocation_survival_probe ();
   callback_slot_probe ();

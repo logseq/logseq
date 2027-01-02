@@ -207,7 +207,11 @@ type request =
   | Show_toast of string * string
 type reply =
   | Editing_context of editing_context
-  | Plugin_info of plugin_id * capability list
+  | Plugin_info of {
+      info_plugin : plugin_id;
+      info_capabilities : capability list;
+      workspace_open_pane : bool;
+    }
   | Editing_state of editing_context option
   | Block of entity option
   | Page of entity option
@@ -1833,19 +1837,22 @@ let capability_name = function
 
 let reply_value = function
   | Editing_context context -> editing_context_value context
-  | Plugin_info (id, capabilities) ->
+  | Plugin_info { info_plugin = id; info_capabilities = capabilities; workspace_open_pane } ->
       let normalized_capabilities = List.sort_uniq Stdlib.compare capabilities in
+      let operations =
+        [ "UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "UI.registerLayout"
+        ; "Workspace.snapshot"; "Workspace.onChanged"
+        ; "Workspace.activateTab"; "Workspace.closeTab"; "Workspace.moveTab"; "Workspace.focusPane"
+        ; "Workspace.closePane"; "Workspace.newTab"; "Workspace.split"; "Workspace.addSidebarWidget"
+        ; "Flashcards.addReviewWidget"; "DB.watchQuery"; "Workspace.registerSidebar"; "Workspace.registerLayout"
+        ; "Workspace.registerTabBadge"; "Flashcards.registerAnswerFooter" ]
+        @ (if workspace_open_pane then [ "Workspace.openPane" ] else [])
+      in
       Json.Object ["id", Json.String id; "runtime", Json.String "quickjs";
         "workspace", Json.Object [
           "version", Json.Number 1.;
           "granted", Json.Bool (List.mem Editor_command capabilities);
-          "operations", Json.Array (Array.map (fun op -> Json.String op)
-            [|"UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "UI.registerLayout";
-              "Workspace.snapshot"; "Workspace.onChanged";
-              "Workspace.activateTab"; "Workspace.closeTab"; "Workspace.moveTab"; "Workspace.focusPane";
-              "Workspace.closePane"; "Workspace.newTab"; "Workspace.split"; "Workspace.addSidebarWidget";
-              "Flashcards.addReviewWidget"; "DB.watchQuery"; "Workspace.registerSidebar"; "Workspace.registerLayout";
-              "Workspace.registerTabBadge"; "Flashcards.registerAnswerFooter"|])];
+          "operations", Json.Array (Array.of_list (List.map (fun op -> Json.String op) operations))];
         "grantedCapabilities", Json.Array (Array.of_list
           (List.map (fun capability -> Json.String (capability_name capability)) normalized_capabilities))]
   | Editing_state (Some context) -> editing_context_value context
