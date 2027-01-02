@@ -1,0 +1,12 @@
+name: Nightly CLI sync stress
+
+on:
+  schedule:
+    - cron: '37 18 * * *' # 02:37 Asia/Shanghai
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    uses: logseq/logseq/.github/workflows/cli-sync-stress.yml@refactor/lui
