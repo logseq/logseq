@@ -290,6 +290,10 @@ let controls_top_inset buttons row_height =
   | Native { width = 0; height = 0 } -> 0
   | Native _ | Drawn _ -> if row_height > 0 then row_height else header_height
 
+let mac_top_inset left top =
+  if left <= 0 && top <= 0 then 0
+  else max header_height top
+
 let controls_row_height buttons available =
   (* Reserve Home, More and Split so navigation doesn't change the frame layout. *)
   let actions = 3 * button_size in
@@ -683,6 +687,8 @@ let shell_contents (ms : Model.t Signal.signal) : t =
   let st = Sidebar.ensure ms in
   let titlebar_left = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
+  let titlebar_top = Host.titlebar_top_signal
+    ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   let inset = Logseq_el.own context (Signal.map (max 12) titlebar_left) in
   let layout = Layout_state.ensure ms in
   Native_plugins.observe_layout context ms layout;
@@ -711,23 +717,22 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     {buttons; available; row_height}) !controls in
   (* Reserve the overlay titlebar strip when native window controls (macOS
      traffic lights or custom desktop caption buttons) occupy the top edge,
-     so viewport-fraction plugin popups never obscure window controls. *)
+     using layout-unit insets so zoomed-out plugin popups never obscure
+     native window controls. *)
+  let mac_inset =
+    Logseq_el.own context (Signal.map2 mac_top_inset titlebar_left titlebar_top)
+  in
   let popup_top_inset =
     match separate_controls with
     | None ->
-        Logseq_el.own context
-          (Signal.map
-             (fun left -> if left > 0 then float_of_int header_height else 0.)
-             titlebar_left)
+        Logseq_el.own context (Signal.map float_of_int mac_inset)
     | Some { buttons; row_height; _ } ->
         let controls_inset =
           Logseq_el.own context (Signal.map2 controls_top_inset buttons row_height)
         in
         Logseq_el.own context
-          (Signal.map2
-             (fun left controls ->
-               float_of_int (max (if left > 0 then header_height else 0) controls))
-             titlebar_left controls_inset)
+          (Signal.map2 (fun mac controls -> float_of_int (max mac controls))
+             mac_inset controls_inset)
   in
   (* Fixed sidebar elements are positioned relative to the window, outside the panes. *)
   let floating_left, titlebar = match separate_controls with

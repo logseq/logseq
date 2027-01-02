@@ -21048,6 +21048,165 @@ color8 = "#888888"
     Sys.remove path;
     ignore (poll 3.))
 
+let test_plugin_popup_zoomed_titlebar_safe_area () =
+  with_test_entry (fun () ->
+    let previous_width = Host.inner_width () in
+    let previous_height = Host.inner_height () in
+    let previous_source = !Runtime.model_source in
+    let previous_chrome_wired = !Plugin_broker.chrome_wired in
+    let previous_popup = !(Plugin_host.Popup_visible.st) in
+    let previous_dirty = !(Plugin_host.Dirty.st) in
+    let spin ready =
+      let deadline = Unix.gettimeofday () +. 10. in
+      let rec loop () =
+        Host.drain ();
+        if not (ready ()) then begin
+          if Unix.gettimeofday () > deadline then
+            failwith "zoomed popup safe-area test timeout";
+          Unix.sleepf 0.001;
+          loop ()
+        end
+      in
+      loop ()
+    in
+    let settle task =
+      let result = ref None in
+      let observer =
+        Ui_task.bind task (fun v -> result := Some (Ok v); Ui_task.resolve ())
+      in
+      ignore (Ui_task.catch observer (fun e -> result := Some (Error e); Ui_task.resolve ()));
+      spin (fun () -> Option.is_some !result);
+      match !result with
+      | Some (Ok (Ok v)) -> v
+      | Some (Ok (Error err)) -> failwith (Plugin_protocol.error_name err)
+      | Some (Error exn) -> raise exn
+      | None -> assert false
+    in
+    let plugin_id =
+      match Plugin_protocol.plugin_id "popup-zoom-safe-area" with
+      | Ok id -> id
+      | Error _ -> assert false
+    in
+    Plugin_broker.chrome_wired := true;
+    let source =
+      {|export async function run(host) {
+          await host.registerSurface({ kind: "popup", key: "full", title: "Full", width: 1, height: 1, chrome: "frameless" });
+          await host.setUiTree("full", { type: "text", content: "full" });
+          return [];
+        }|}
+    in
+    let loaded =
+      settle
+        (Plugin_host.load_command_plugin ~renderers:[] ~id:plugin_id
+           ~grants:[Plugin_protocol.Editor_command] ~source)
+    in
+    let store = Lui_store.create () in
+    let layout = Lui_layout.create () in
+    let backend =
+      { Lui_protocol.backend_profile =
+          Lui_protocol.profile Lui_protocol.MacOS Lui_protocol.GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true)
+      }
+    in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    reset_view_state ();
+    Sidebar_state.st_ref := None;
+    Sidebar_state.model_signal := None;
+    Plugin_host.Popup_visible.st := None;
+    Plugin_host.Dirty.st := None;
+    Chrome.set_window_controls None;
+    Host.set_titlebar_left 0.;
+    Host.set_titlebar_top 0.;
+    Host.set_window_size 1440. 900.;
+    let app =
+      Lui_app.create_with_extensions backend registry Model.initial
+        (fun _ next -> next)
+        (fun _ ms _ ->
+          Runtime.model_source := Some ms;
+          Chrome.shell ms)
+    in
+    Fun.protect
+      ~finally:(fun () ->
+        Plugin_host.close_popup ();
+        ignore (Lui_app.dispose app);
+        Plugin_host.unload_command_plugin loaded;
+        Plugin_host.Popup_visible.st := previous_popup;
+        Plugin_host.Dirty.st := previous_dirty;
+        Runtime.model_source := previous_source;
+        Plugin_broker.chrome_wired := previous_chrome_wired;
+        Host.set_titlebar_left 0.;
+        Host.set_titlebar_top 0.;
+        Chrome.set_window_controls None;
+        Host.set_window_size previous_width previous_height)
+      (fun () ->
+        ignore (Lui_app.start app);
+        ignore (Lui_app.flush app);
+        let cell = Option.get !(Plugin_host.Popup_visible.st) in
+        Runtime.signal_set cell (Some ("popup-zoom-safe-area", "full", None));
+        Plugin_host.bump ();
+        ignore (Lui_app.flush app);
+        let find_popup () =
+          Option.get
+            (List.find_opt
+               (fun id ->
+                 Lui_store.string_prop store id "style-class" = Some "cp__plugin-popup")
+               (Lui_store.preorder store))
+        in
+        let apply_events ~w ~h ~titlebar_h ~titlebar_l ~scale =
+          Native_embed.platform_event
+            (Printf.sprintf "window-size\n{\"width\":%d,\"height\":%d}" w h);
+          Native_embed.platform_event
+            (Printf.sprintf
+               "window-titlebar\n{\"height\":%.3f,\"left\":%.3f,\"right\":0.000}"
+               titlebar_h titlebar_l);
+          Host.drain ();
+          ignore (Lui_app.flush app);
+          Lui_layout.sync ~scale ~width:2880. ~height:1800. layout store
+        in
+        (* 100% content zoom on Retina (backing_scale = 2, scale = 2, 1440x900 layout) *)
+        apply_events ~w:1440 ~h:900 ~titlebar_h:48. ~titlebar_l:80. ~scale:2.;
+        let node = find_popup () in
+        let rect = Option.get (Lui_layout.rect layout node) in
+        check "100% zoom popup clears 48 window points (96 physical px)"
+          (Lui_store.float_prop store node "y" = Some 48.
+           && Lui_store.int_prop store node "height" = Some 852
+           && abs_float (rect.y -. 96.) <= 1.
+           && abs_float (rect.h -. 1704.) <= 1.);
+
+        (* 50% content zoom on Retina (backing_scale = 2, scale = 1, 2880x1800 layout;
+           48pt AppKit titlebar converts via window_to_layout to 96 layout units) *)
+        apply_events ~w:2880 ~h:1800 ~titlebar_h:96. ~titlebar_l:160. ~scale:1.;
+        let node = find_popup () in
+        let rect = Option.get (Lui_layout.rect layout node) in
+        check "50% zoom popup clears 96 layout units / 48 window points (96 physical px)"
+          (Lui_store.float_prop store node "y" = Some 96.
+           && Lui_store.int_prop store node "height" = Some 1704
+           && abs_float (rect.y -. 96.) <= 1.
+           && abs_float (rect.h -. 1704.) <= 1.);
+
+        (* Fullscreen at 50% content zoom (controls hidden -> 0 top inset) *)
+        apply_events ~w:2880 ~h:1800 ~titlebar_h:0. ~titlebar_l:0. ~scale:1.;
+        let node = find_popup () in
+        let rect = Option.get (Lui_layout.rect layout node) in
+        check "50% zoom fullscreen popup covers full viewport height"
+          (Lui_store.float_prop store node "y" = Some 0.
+           && Lui_store.int_prop store node "height" = Some 1800
+           && abs_float rect.y <= 1.
+           && abs_float (rect.h -. 1800.) <= 1.);
+
+        (* Defensive: non-zero height with zero left & right (hidden controls) still yields 0 *)
+        apply_events ~w:2880 ~h:1800 ~titlebar_h:96. ~titlebar_l:0. ~scale:1.;
+        let node = find_popup () in
+        check "hidden controls with zero left/right never retain stale top inset"
+          (Lui_store.float_prop store node "y" = Some 0.
+           && Lui_store.int_prop store node "height" = Some 1800));
+    print_endline "native zoomed plugin popup titlebar safe area: OK")
+
 let () =
+  test_plugin_popup_zoomed_titlebar_safe_area ();
   test_pdf_asset_link ();
   print_endline "native PDF link workspace and window gestures: OK"

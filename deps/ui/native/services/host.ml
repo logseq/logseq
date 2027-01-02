@@ -226,6 +226,25 @@ let titlebar_left_signal ~scheduler ~scope =
   Signal.on_dispose scope (fun () -> Hashtbl.remove titlebar_listeners id);
   Signal.own_signal scope (Signal.value state)
 
+let titlebar_top = ref 0
+let titlebar_top_listeners : (int, int -> unit) Hashtbl.t = Hashtbl.create 2
+let titlebar_top_listener_id = ref 0
+
+let set_titlebar_top top =
+  let top = max 0 (int_of_float (Float.ceil top)) in
+  if top <> !titlebar_top then begin
+    titlebar_top := top;
+    Hashtbl.iter (fun _ notify -> notify top) titlebar_top_listeners
+  end
+
+let titlebar_top_signal ~scheduler ~scope =
+  let state = Signal.state scheduler !titlebar_top in
+  incr titlebar_top_listener_id;
+  let id = !titlebar_top_listener_id in
+  Hashtbl.add titlebar_top_listeners id (Signal.set state);
+  Signal.on_dispose scope (fun () -> Hashtbl.remove titlebar_top_listeners id);
+  Signal.own_signal scope (Signal.value state)
+
 (* set by the native host: perform a dom-op / open-url / clipboard *)
 let disconnected _ _ = invalid_arg "Native host is disconnected"
 let host_op : (string -> string -> unit) ref = ref disconnected

@@ -174,6 +174,7 @@ let test_mounted_overlay_safe_area () =
       Plugin_host.close_popup ();
       Plugin_host.unload_command_plugin loaded;
       Host.set_titlebar_left 0.;
+      Host.set_titlebar_top 0.;
       Chrome.set_window_controls None;
       Host.set_host_op previous_host_op;
       Plugin_broker.chrome_wired := previous_chrome_wired)
@@ -233,6 +234,7 @@ let test_mounted_overlay_safe_area () =
         }
       in
       Host.set_titlebar_left 80.;
+      Host.set_titlebar_top 48.;
       Chrome.set_window_controls None;
       let app =
         Lui_app.create_with_extensions backend registry !model
@@ -259,25 +261,65 @@ let test_mounted_overlay_safe_area () =
         ignore (Lui_app.flush app)
       in
 
-      (* 1. Fullscreen (1.0 x 1.0) popup on macOS windowed host (titlebar_left = 80) *)
+      (* 1. Fullscreen (1.0 x 1.0) popup on macOS windowed host at 100% zoom *)
       open_popup "full" None;
       let node = Option.get (find_plugin_popup ()) in
-      check "macOS windowed full popup sits below 48px titlebar"
+      check "macOS 100% zoom full popup sits below 48px titlebar"
         (Lui_store.float_prop store node popup_x_prop = Some 0.
          && Lui_store.float_prop store node popup_y_prop = Some 48.
          && Lui_store.int_prop store node width_prop = Some 1440
          && Lui_store.int_prop store node height_prop = Some 852);
 
-      (* 2. Transitioning to macOS fullscreen (titlebar_left = 0) expands to full 900px *)
-      Host.set_titlebar_left 0.;
+      (* 1b. 50% content zoom on macOS (1440x900 window -> 2880x1800 layout,
+             48pt AppKit header / traffic lights -> 96 layout units) *)
+      Host.set_window_size 2880. 1800.;
+      Platform.emit_event "resize" Js.Json.null;
+      Host.set_titlebar_left 160.;
+      Host.set_titlebar_top 96.;
       ignore (Lui_app.flush app);
       let node = Option.get (find_plugin_popup ()) in
-      check "macOS fullscreen full popup uses full viewport height"
+      check "macOS 50% zoom full popup clears 96 layout units (48 window points)"
+        (Lui_store.float_prop store node popup_x_prop = Some 0.
+         && Lui_store.float_prop store node popup_y_prop = Some 96.
+         && Lui_store.int_prop store node width_prop = Some 2880
+         && Lui_store.int_prop store node height_prop = Some 1704);
+
+      (* 1c. 50% content zoom entering macOS fullscreen (controls hidden -> 0) *)
+      Host.set_titlebar_left 0.;
+      Host.set_titlebar_top 0.;
+      ignore (Lui_app.flush app);
+      let node = Option.get (find_plugin_popup ()) in
+      check "macOS 50% zoom fullscreen full popup uses full 1800 layout height"
+        (Lui_store.float_prop store node popup_y_prop = Some 0.
+         && Lui_store.int_prop store node height_prop = Some 1800);
+
+      (* 1d. 200% content zoom on macOS (1440x900 window -> 720x450 layout,
+             48pt AppKit header -> 24 layout units; still clears 48-unit topbar) *)
+      Host.set_window_size 720. 450.;
+      Platform.emit_event "resize" Js.Json.null;
+      Host.set_titlebar_left 40.;
+      Host.set_titlebar_top 24.;
+      ignore (Lui_app.flush app);
+      let node = Option.get (find_plugin_popup ()) in
+      check "macOS 200% zoom full popup still clears 48-unit header bar"
+        (Lui_store.float_prop store node popup_y_prop = Some 48.
+         && Lui_store.int_prop store node width_prop = Some 720
+         && Lui_store.int_prop store node height_prop = Some 402);
+
+      (* 2. Returning to 100% zoom and entering macOS fullscreen expands to 900px *)
+      Host.set_window_size 1440. 900.;
+      Platform.emit_event "resize" Js.Json.null;
+      Host.set_titlebar_left 0.;
+      Host.set_titlebar_top 0.;
+      ignore (Lui_app.flush app);
+      let node = Option.get (find_plugin_popup ()) in
+      check "macOS 100% zoom fullscreen full popup uses full viewport height"
         (Lui_store.float_prop store node popup_y_prop = Some 0.
          && Lui_store.int_prop store node height_prop = Some 900);
 
       (* 3. Returning to windowed mode + resizing viewport updates size & position reactively *)
       Host.set_titlebar_left 80.;
+      Host.set_titlebar_top 48.;
       Host.set_window_size 1200. 700.;
       Platform.emit_event "resize" Js.Json.null;
       ignore (Lui_app.flush app);
@@ -309,6 +351,7 @@ let test_mounted_overlay_safe_area () =
       (* 6. Custom desktop window controls (non-macOS overlay titlebar) also reserve top inset,
             and fullscreen Native {width=0; height=0} releases it *)
       Host.set_titlebar_left 0.;
+      Host.set_titlebar_top 0.;
       Chrome.set_window_controls (Some (Chrome.Drawn false));
       Option.get !Platform_native.document_refresh ();
       open_popup "full" None;
