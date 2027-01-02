@@ -296,6 +296,21 @@
  (libraries lui threads.posix unix
    logseq_native_interaction logseq_ui_native lui.store lui.host lui.window sdl3 lui.sdl3 logseq_native_entry logseq_ocaml_host_platform lui.metal lui.scene lui.raster))
 
+(rule
+ (target linux_portal_settings_mock.exe)
+ (enabled_if (= %{system} linux))
+ (action
+  (bash
+   "cc $(pkg-config --cflags gio-2.0) %{dep:linux_portal_settings_mock.c} $(pkg-config --libs gio-2.0) -o %{target}")))
+
+(test
+ (name linux_portal_settings_test)
+ (modules linux_portal_settings_test)
+ (enabled_if (= %{system} linux))
+ (deps linux_portal_settings_mock.exe)
+ (action (run %{test} %{dep:linux_portal_settings_mock.exe}))
+ (libraries logseq_native_entry logseq_ocaml_host_platform sdl3 lui.sdl3 unix))
+
 (library
  (name logseq_native_interaction)
  (wrapped false)

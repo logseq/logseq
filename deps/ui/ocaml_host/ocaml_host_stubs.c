@@ -5170,9 +5170,416 @@ CAMLprim value logseq_has_chooser_schema(value unit_v) {
   return Val_bool(schema != NULL);
 }
 
-CAMLprim value logseq_pump_settings(value unit_v) {
-  if (gnome_settings) g_main_context_iteration(NULL, FALSE);
-  return Val_unit;
+/* XDG Desktop Portal org.freedesktop.portal.Settings client over dynamically
+   loaded libdbus-1.so.3 (no libdbus dev headers or GLib/GTK dependency). */
+typedef struct LogseqDBusConnection LogseqDBusConnection;
+typedef struct LogseqDBusMessage LogseqDBusMessage;
+
+typedef struct {
+  const char *name;
+  const char *message;
+  unsigned int dummy1 : 1;
+  unsigned int dummy2 : 1;
+  unsigned int dummy3 : 1;
+  unsigned int dummy4 : 1;
+  unsigned int dummy5 : 1;
+  void *padding1;
+  void *extra_pad;
+} LogseqDBusError;
+
+typedef struct {
+  void *dummy1;
+  void *dummy2;
+  uint32_t dummy3;
+  int dummy4;
+  int dummy5;
+  int dummy6;
+  int dummy7;
+  int dummy8;
+  int dummy9;
+  int dummy10;
+  int dummy11;
+  int pad1;
+  void *pad2;
+  void *pad3;
+  void *extra_pad[2];
+} LogseqDBusMessageIter;
+
+#define LOGSEQ_DBUS_TYPE_UINT32              ((int)'u')
+#define LOGSEQ_DBUS_TYPE_STRING              ((int)'s')
+#define LOGSEQ_DBUS_TYPE_VARIANT             ((int)'v')
+#define LOGSEQ_DBUS_MESSAGE_TYPE_METHOD_RETURN 2
+#define LOGSEQ_DBUS_MESSAGE_TYPE_SIGNAL        4
+#define LOGSEQ_PORTAL_TIMEOUT_MS             250
+
+static const char LOGSEQ_PORTAL_BUS_NAME[] = "org.freedesktop.portal.Desktop";
+static const char LOGSEQ_PORTAL_OBJECT_PATH[] = "/org/freedesktop/portal/desktop";
+static const char LOGSEQ_PORTAL_SETTINGS_IFACE[] = "org.freedesktop.portal.Settings";
+static const char LOGSEQ_PORTAL_APPEARANCE_NS[] = "org.freedesktop.appearance";
+static const char LOGSEQ_PORTAL_MATCH_RULE[] =
+    "type='signal',sender='org.freedesktop.portal.Desktop',"
+    "interface='org.freedesktop.portal.Settings',member='SettingChanged',"
+    "path='/org/freedesktop/portal/desktop'";
+
+typedef struct {
+  void *handle;
+  bool loaded;
+  bool failed;
+  LogseqDBusConnection *(*connection_open_private)(const char *, LogseqDBusError *);
+  void (*connection_close)(LogseqDBusConnection *);
+  void (*connection_unref)(LogseqDBusConnection *);
+  void (*connection_set_exit_on_disconnect)(LogseqDBusConnection *, int);
+  int (*connection_get_is_connected)(LogseqDBusConnection *);
+  void (*connection_flush)(LogseqDBusConnection *);
+  int (*connection_read_write)(LogseqDBusConnection *, int);
+  LogseqDBusMessage *(*connection_pop_message)(LogseqDBusConnection *);
+  LogseqDBusMessage *(*connection_send_with_reply_and_block)(
+      LogseqDBusConnection *, LogseqDBusMessage *, int, LogseqDBusError *);
+  int (*bus_register)(LogseqDBusConnection *, LogseqDBusError *);
+  void (*bus_add_match)(LogseqDBusConnection *, const char *, LogseqDBusError *);
+  LogseqDBusMessage *(*message_new_method_call)(
+      const char *, const char *, const char *, const char *);
+  void (*message_unref)(LogseqDBusMessage *);
+  int (*message_get_type)(LogseqDBusMessage *);
+  int (*message_is_signal)(LogseqDBusMessage *, const char *, const char *);
+  const char *(*message_get_path)(LogseqDBusMessage *);
+  int (*message_iter_init)(LogseqDBusMessage *, LogseqDBusMessageIter *);
+  int (*message_iter_get_arg_type)(LogseqDBusMessageIter *);
+  void (*message_iter_get_basic)(LogseqDBusMessageIter *, void *);
+  int (*message_iter_next)(LogseqDBusMessageIter *);
+  void (*message_iter_recurse)(LogseqDBusMessageIter *, LogseqDBusMessageIter *);
+  void (*message_iter_init_append)(LogseqDBusMessage *, LogseqDBusMessageIter *);
+  int (*message_iter_append_basic)(LogseqDBusMessageIter *, int, const void *);
+  void (*error_init)(LogseqDBusError *);
+  void (*error_free)(LogseqDBusError *);
+  int (*error_is_set)(const LogseqDBusError *);
+} LogseqPortalDBus;
+
+typedef struct {
+  int initialized;
+  int color_scheme;    /* -1 = unknown/no preference, 0 = light, 1 = dark */
+  int reduced_motion;  /* -1 = unknown, 0 = no preference, 1 = reduced motion */
+  bool use_legacy_read;
+  LogseqDBusConnection *conn;
+} LogseqPortalState;
+
+enum {
+  LOGSEQ_PORTAL_READ_OK = 0,
+  LOGSEQ_PORTAL_READ_NOT_FOUND = 1,
+  LOGSEQ_PORTAL_READ_UNKNOWN_METHOD = 2,
+  LOGSEQ_PORTAL_READ_UNAVAILABLE = 3
+};
+
+static pthread_mutex_t portal_mutex = PTHREAD_MUTEX_INITIALIZER;
+static LogseqPortalDBus portal_dbus = {0};
+static LogseqPortalState portal_state = {
+  .initialized = 0,
+  .color_scheme = -1,
+  .reduced_motion = -1,
+  .use_legacy_read = false,
+  .conn = NULL,
+};
+
+static bool portal_load_dbus_locked(void) {
+  if (portal_dbus.loaded) return true;
+  if (portal_dbus.failed) return false;
+  void *handle = dlopen("libdbus-1.so.3", RTLD_NOW | RTLD_LOCAL);
+  if (!handle) {
+    portal_dbus.failed = true;
+    return false;
+  }
+  portal_dbus.handle = handle;
+  portal_dbus.connection_open_private = dlsym(handle, "dbus_connection_open_private");
+  portal_dbus.connection_close = dlsym(handle, "dbus_connection_close");
+  portal_dbus.connection_unref = dlsym(handle, "dbus_connection_unref");
+  portal_dbus.connection_set_exit_on_disconnect =
+      dlsym(handle, "dbus_connection_set_exit_on_disconnect");
+  portal_dbus.connection_get_is_connected =
+      dlsym(handle, "dbus_connection_get_is_connected");
+  portal_dbus.connection_flush = dlsym(handle, "dbus_connection_flush");
+  portal_dbus.connection_read_write = dlsym(handle, "dbus_connection_read_write");
+  portal_dbus.connection_pop_message = dlsym(handle, "dbus_connection_pop_message");
+  portal_dbus.connection_send_with_reply_and_block =
+      dlsym(handle, "dbus_connection_send_with_reply_and_block");
+  portal_dbus.bus_register = dlsym(handle, "dbus_bus_register");
+  portal_dbus.bus_add_match = dlsym(handle, "dbus_bus_add_match");
+  portal_dbus.message_new_method_call = dlsym(handle, "dbus_message_new_method_call");
+  portal_dbus.message_unref = dlsym(handle, "dbus_message_unref");
+  portal_dbus.message_get_type = dlsym(handle, "dbus_message_get_type");
+  portal_dbus.message_is_signal = dlsym(handle, "dbus_message_is_signal");
+  portal_dbus.message_get_path = dlsym(handle, "dbus_message_get_path");
+  portal_dbus.message_iter_init = dlsym(handle, "dbus_message_iter_init");
+  portal_dbus.message_iter_get_arg_type = dlsym(handle, "dbus_message_iter_get_arg_type");
+  portal_dbus.message_iter_get_basic = dlsym(handle, "dbus_message_iter_get_basic");
+  portal_dbus.message_iter_next = dlsym(handle, "dbus_message_iter_next");
+  portal_dbus.message_iter_recurse = dlsym(handle, "dbus_message_iter_recurse");
+  portal_dbus.message_iter_init_append = dlsym(handle, "dbus_message_iter_init_append");
+  portal_dbus.message_iter_append_basic = dlsym(handle, "dbus_message_iter_append_basic");
+  portal_dbus.error_init = dlsym(handle, "dbus_error_init");
+  portal_dbus.error_free = dlsym(handle, "dbus_error_free");
+  portal_dbus.error_is_set = dlsym(handle, "dbus_error_is_set");
+
+  if (!portal_dbus.connection_open_private ||
+      !portal_dbus.connection_close ||
+      !portal_dbus.connection_unref ||
+      !portal_dbus.connection_set_exit_on_disconnect ||
+      !portal_dbus.connection_get_is_connected ||
+      !portal_dbus.connection_flush ||
+      !portal_dbus.connection_read_write ||
+      !portal_dbus.connection_pop_message ||
+      !portal_dbus.connection_send_with_reply_and_block ||
+      !portal_dbus.bus_register ||
+      !portal_dbus.bus_add_match ||
+      !portal_dbus.message_new_method_call ||
+      !portal_dbus.message_unref ||
+      !portal_dbus.message_get_type ||
+      !portal_dbus.message_is_signal ||
+      !portal_dbus.message_get_path ||
+      !portal_dbus.message_iter_init ||
+      !portal_dbus.message_iter_get_arg_type ||
+      !portal_dbus.message_iter_get_basic ||
+      !portal_dbus.message_iter_next ||
+      !portal_dbus.message_iter_recurse ||
+      !portal_dbus.message_iter_init_append ||
+      !portal_dbus.message_iter_append_basic ||
+      !portal_dbus.error_init ||
+      !portal_dbus.error_free ||
+      !portal_dbus.error_is_set) {
+    dlclose(handle);
+    memset(&portal_dbus, 0, sizeof(portal_dbus));
+    portal_dbus.failed = true;
+    return false;
+  }
+  portal_dbus.loaded = true;
+  return true;
+}
+
+static void portal_close_connection_locked(void) {
+  if (!portal_state.conn) return;
+  portal_dbus.connection_close(portal_state.conn);
+  portal_dbus.connection_unref(portal_state.conn);
+  portal_state.conn = NULL;
+}
+
+/* color-scheme: 1 = prefer dark, 2 = prefer light, 0/other = no preference. */
+static int portal_decode_color_scheme(uint32_t value) {
+  if (value == 1u) return 1;
+  if (value == 2u) return 0;
+  return -1;
+}
+
+/* reduced-motion: 1 = reduced motion, 0 = no preference, other = unknown. */
+static int portal_decode_reduced_motion(uint32_t value) {
+  if (value == 1u) return 1;
+  if (value == 0u) return 0;
+  return -1;
+}
+
+/* Unwrap D-Bus variant nesting around a uint32 payload. ReadOne and
+   SettingChanged return v(u) (depth 1); legacy Read returns v(v(u)) (depth 2). */
+static bool portal_read_variant_u32(LogseqDBusMessageIter *iter,
+                                    int min_depth, int max_depth,
+                                    uint32_t *out) {
+  LogseqDBusMessageIter cur = *iter;
+  int depth = 0;
+  while (depth < max_depth &&
+         portal_dbus.message_iter_get_arg_type(&cur) == LOGSEQ_DBUS_TYPE_VARIANT) {
+    LogseqDBusMessageIter sub = {0};
+    portal_dbus.message_iter_recurse(&cur, &sub);
+    cur = sub;
+    depth++;
+  }
+  if (depth < min_depth) return false;
+  if (portal_dbus.message_iter_get_arg_type(&cur) != LOGSEQ_DBUS_TYPE_UINT32)
+    return false;
+  uint32_t value = 0;
+  portal_dbus.message_iter_get_basic(&cur, &value);
+  *out = value;
+  return true;
+}
+
+static int portal_call_read_locked(LogseqDBusConnection *conn,
+                                   const char *method, const char *key,
+                                   int min_depth, int max_depth,
+                                   uint32_t *out) {
+  LogseqDBusMessage *call = portal_dbus.message_new_method_call(
+      LOGSEQ_PORTAL_BUS_NAME,
+      LOGSEQ_PORTAL_OBJECT_PATH,
+      LOGSEQ_PORTAL_SETTINGS_IFACE,
+      method);
+  if (!call) return LOGSEQ_PORTAL_READ_UNAVAILABLE;
+
+  const char *ns = LOGSEQ_PORTAL_APPEARANCE_NS;
+  LogseqDBusMessageIter it = {0};
+  portal_dbus.message_iter_init_append(call, &it);
+  if (!portal_dbus.message_iter_append_basic(&it, LOGSEQ_DBUS_TYPE_STRING, &ns) ||
+      !portal_dbus.message_iter_append_basic(&it, LOGSEQ_DBUS_TYPE_STRING, &key)) {
+    portal_dbus.message_unref(call);
+    return LOGSEQ_PORTAL_READ_UNAVAILABLE;
+  }
+
+  LogseqDBusError err = {0};
+  portal_dbus.error_init(&err);
+  LogseqDBusMessage *reply = portal_dbus.connection_send_with_reply_and_block(
+      conn, call, LOGSEQ_PORTAL_TIMEOUT_MS, &err);
+  portal_dbus.message_unref(call);
+
+  if (!reply) {
+    int status = LOGSEQ_PORTAL_READ_UNAVAILABLE;
+    if (portal_dbus.error_is_set(&err) && err.name != NULL) {
+      if (strcmp(err.name, "org.freedesktop.DBus.Error.UnknownMethod") == 0) {
+        status = LOGSEQ_PORTAL_READ_UNKNOWN_METHOD;
+      } else if (strncmp(err.name, "org.freedesktop.portal.Error.", 29) == 0) {
+        status = LOGSEQ_PORTAL_READ_NOT_FOUND;
+      }
+    }
+    portal_dbus.error_free(&err);
+    return status;
+  }
+  portal_dbus.error_free(&err);
+
+  int status = LOGSEQ_PORTAL_READ_NOT_FOUND;
+  LogseqDBusMessageIter reply_it = {0};
+  if (portal_dbus.message_get_type(reply) == LOGSEQ_DBUS_MESSAGE_TYPE_METHOD_RETURN &&
+      portal_dbus.message_iter_init(reply, &reply_it) &&
+      portal_read_variant_u32(&reply_it, min_depth, max_depth, out)) {
+    status = LOGSEQ_PORTAL_READ_OK;
+  }
+  portal_dbus.message_unref(reply);
+  return status;
+}
+
+static int portal_read_setting_locked(LogseqDBusConnection *conn,
+                                      const char *key, uint32_t *out) {
+  if (!portal_state.use_legacy_read) {
+    int status = portal_call_read_locked(conn, "ReadOne", key, 1, 1, out);
+    if (status != LOGSEQ_PORTAL_READ_UNKNOWN_METHOD) return status;
+    portal_state.use_legacy_read = true;
+  }
+  return portal_call_read_locked(conn, "Read", key, 1, 2, out);
+}
+
+static void portal_handle_message_locked(LogseqDBusMessage *msg) {
+  if (portal_dbus.message_get_type(msg) != LOGSEQ_DBUS_MESSAGE_TYPE_SIGNAL) return;
+  if (!portal_dbus.message_is_signal(msg, LOGSEQ_PORTAL_SETTINGS_IFACE, "SettingChanged"))
+    return;
+  const char *path = portal_dbus.message_get_path(msg);
+  if (!path || strcmp(path, LOGSEQ_PORTAL_OBJECT_PATH) != 0) return;
+
+  LogseqDBusMessageIter it = {0};
+  if (!portal_dbus.message_iter_init(msg, &it)) return;
+  if (portal_dbus.message_iter_get_arg_type(&it) != LOGSEQ_DBUS_TYPE_STRING) return;
+  const char *ns = NULL;
+  portal_dbus.message_iter_get_basic(&it, &ns);
+  if (!ns || strcmp(ns, LOGSEQ_PORTAL_APPEARANCE_NS) != 0) return;
+
+  if (!portal_dbus.message_iter_next(&it)) return;
+  if (portal_dbus.message_iter_get_arg_type(&it) != LOGSEQ_DBUS_TYPE_STRING) return;
+  const char *key = NULL;
+  portal_dbus.message_iter_get_basic(&it, &key);
+  if (!key) return;
+
+  if (!portal_dbus.message_iter_next(&it)) return;
+  uint32_t raw = 0;
+  if (!portal_read_variant_u32(&it, 1, 1, &raw)) return;
+
+  if (strcmp(key, "color-scheme") == 0) {
+    int next = portal_decode_color_scheme(raw);
+    int prev = __atomic_load_n(&portal_state.color_scheme, __ATOMIC_RELAXED);
+    if (next != prev) {
+      __atomic_store_n(&portal_state.color_scheme, next, __ATOMIC_RELAXED);
+      SDL_Event event = { .type = SDL_EVENT_SYSTEM_THEME_CHANGED };
+      SDL_PushEvent(&event);
+    }
+  } else if (strcmp(key, "reduced-motion") == 0) {
+    __atomic_store_n(&portal_state.reduced_motion,
+                     portal_decode_reduced_motion(raw), __ATOMIC_RELAXED);
+  }
+}
+
+static void portal_pump_settings_locked(void) {
+  LogseqDBusConnection *conn = portal_state.conn;
+  if (!conn) return;
+  int connected = portal_dbus.connection_read_write(conn, 0);
+  for (int drained = 0; drained < 64; drained++) {
+    LogseqDBusMessage *msg = portal_dbus.connection_pop_message(conn);
+    if (!msg) break;
+    if (portal_dbus.message_is_signal(msg, "org.freedesktop.DBus.Local", "Disconnected")) {
+      connected = 0;
+    } else {
+      portal_handle_message_locked(msg);
+    }
+    portal_dbus.message_unref(msg);
+  }
+  if (!connected || !portal_dbus.connection_get_is_connected(conn)) {
+    portal_close_connection_locked();
+  }
+}
+
+static void portal_ensure_initialized(void) {
+  if (__atomic_load_n(&portal_state.initialized, __ATOMIC_ACQUIRE)) return;
+  caml_release_runtime_system();
+  pthread_mutex_lock(&portal_mutex);
+  if (!__atomic_load_n(&portal_state.initialized, __ATOMIC_RELAXED)) {
+    /* Require an explicit session bus address so headless sessions never
+       autolaunch an X11 bus. */
+    const char *session_bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+    if (session_bus && *session_bus && portal_load_dbus_locked()) {
+      LogseqDBusError err = {0};
+      portal_dbus.error_init(&err);
+      LogseqDBusConnection *conn =
+          portal_dbus.connection_open_private(session_bus, &err);
+      if (conn) {
+        portal_dbus.connection_set_exit_on_disconnect(conn, 0);
+        if (!portal_dbus.error_is_set(&err) &&
+            portal_dbus.bus_register(conn, &err) &&
+            !portal_dbus.error_is_set(&err)) {
+          portal_state.conn = conn;
+          /* Subscribe before reading initial values so live updates cannot race. */
+          portal_dbus.bus_add_match(conn, LOGSEQ_PORTAL_MATCH_RULE, NULL);
+          portal_dbus.connection_flush(conn);
+
+          uint32_t raw = 0;
+          int status = portal_read_setting_locked(conn, "color-scheme", &raw);
+          if (status == LOGSEQ_PORTAL_READ_OK) {
+            __atomic_store_n(&portal_state.color_scheme,
+                             portal_decode_color_scheme(raw), __ATOMIC_RELAXED);
+          }
+          if (status != LOGSEQ_PORTAL_READ_UNAVAILABLE &&
+              status != LOGSEQ_PORTAL_READ_UNKNOWN_METHOD) {
+            raw = 0;
+            if (portal_read_setting_locked(conn, "reduced-motion", &raw) ==
+                LOGSEQ_PORTAL_READ_OK) {
+              __atomic_store_n(&portal_state.reduced_motion,
+                               portal_decode_reduced_motion(raw), __ATOMIC_RELAXED);
+            }
+          }
+          if (!portal_dbus.connection_get_is_connected(conn)) {
+            portal_close_connection_locked();
+          }
+        } else {
+          portal_dbus.connection_close(conn);
+          portal_dbus.connection_unref(conn);
+        }
+      }
+      portal_dbus.error_free(&err);
+    }
+    __atomic_store_n(&portal_state.initialized, 1, __ATOMIC_RELEASE);
+  }
+  pthread_mutex_unlock(&portal_mutex);
+  caml_acquire_runtime_system();
+}
+
+CAMLprim value logseq_pump_settings(value pump_glib_v) {
+  CAMLparam1(pump_glib_v);
+  if (pthread_mutex_trylock(&portal_mutex) == 0) {
+    portal_pump_settings_locked();
+    pthread_mutex_unlock(&portal_mutex);
+  }
+  if (Bool_val(pump_glib_v) && gnome_settings) {
+    g_main_context_iteration(NULL, FALSE);
+  }
+  CAMLreturn(Val_unit);
 }
 
 static void gnome_scheme_changed(GSettings *settings, gchar *key, gpointer data) {
@@ -5192,6 +5599,16 @@ static GSettings *gnome_interface_settings(void) {
   return settings;
 }
 #endif
+
+CAMLprim value logseq_portal_prefers_dark(value unit_v) {
+  CAMLparam1(unit_v);
+#if defined(__linux__)
+  portal_ensure_initialized();
+  int scheme = __atomic_load_n(&portal_state.color_scheme, __ATOMIC_RELAXED);
+  if (scheme >= 0) CAMLreturn(caml_alloc_some(Val_bool(scheme == 1)));
+#endif
+  CAMLreturn(Val_none);
+}
 
 CAMLprim value logseq_gnome_prefers_dark(value unit_v) {
 #if defined(__linux__)
@@ -5277,19 +5694,23 @@ CAMLprim value logseq_native_open_blank_browser(value unit_v) {
 }
 
 CAMLprim value logseq_native_reduced_motion(value unit_v) {
-  (void)unit_v;
+  CAMLparam1(unit_v);
 #ifdef __APPLE__
   id workspace = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("NSWorkspace"),
       sel_registerName("sharedWorkspace"));
-  return Val_bool(((bool (*)(id, SEL))objc_msgSend)(workspace,
-      sel_registerName("accessibilityDisplayShouldReduceMotion")));
+  CAMLreturn(Val_bool(((bool (*)(id, SEL))objc_msgSend)(workspace,
+      sel_registerName("accessibilityDisplayShouldReduceMotion"))));
 #elif defined(_WIN32)
   BOOL enabled;
   if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0))
-    return Val_true;
-  return Val_bool(!enabled);
+    CAMLreturn(Val_true);
+  CAMLreturn(Val_bool(!enabled));
+#elif defined(__linux__)
+  portal_ensure_initialized();
+  int reduced = __atomic_load_n(&portal_state.reduced_motion, __ATOMIC_RELAXED);
+  CAMLreturn(Val_bool(reduced == 1));
 #else
-  return Val_false;
+  CAMLreturn(Val_false);
 #endif
 }
 

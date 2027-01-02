@@ -1672,9 +1672,12 @@ let () =
     (Sys.getenv_opt "XDG_CURRENT_DESKTOP") in
   let sdl_prefers_dark () =
     Omarchy_theme.prefers_dark (fun () ->
-      let theme = Sdl3.Sdl.SystemTheme.get () in
-      theme = Sdl3.Sdl.system_theme_dark ||
-      (gnome && theme = Sdl3.Sdl.system_theme_unknown && gnome_prefers_dark ()))
+      Native_window.resolve_linux_prefers_dark
+        ~omarchy:None
+        ~sdl_theme:(Sdl3.Sdl.SystemTheme.get ())
+        ~portal:Native_window.portal_prefers_dark
+        ~gnome_desktop:gnome
+        ~gnome_dark:gnome_prefers_dark)
   in
   let init_sdl () =
     let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
