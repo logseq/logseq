@@ -908,9 +908,8 @@ let handle_mousemove st (ev : Svs.move_ev) =
   let v = S.get st in
   if v.S.open_ && ev.Svs.moved && ev.Svs.inside_cmdk then
     match ev.Svs.item_index with
-    | Some i when i <> v.S.hl -> S.set_hl st i true
-    | Some _ -> S.set_hl st v.S.hl true
-    | None -> ()
+    | Some i when i <> v.S.hl || not v.S.mouse -> S.set_hl st i true
+    | _ -> ()
 
 (* The host owns modal placement, focus trapping, and dismissal. *)
 let modal_shell svs st =
