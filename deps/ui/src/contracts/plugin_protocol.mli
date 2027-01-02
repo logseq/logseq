@@ -267,6 +267,7 @@ val decode_network_request : Json.t -> (network_request, error) result
 val network_headers_value : (string * string) list -> Json.t
 val network_response_value : network_response -> Json.t
 val validate_value : Json.t -> (unit, error) result
+val validate_ui_value : Json.t -> (unit, error) result
 val plugin_id : string -> (plugin_id, error) result
 val plugin_id_value : plugin_id -> string
 val callback_id : owner:int -> callback_id

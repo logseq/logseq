@@ -833,7 +833,7 @@ let network_response_value response =
     ; "body", Json.String response.network_response_body
     ]
 
-let validate_value value =
+let validate_value_with ~max_depth ~max_nodes ~max_message_bytes ~max_string_bytes value =
   let nodes = ref 0 and bytes = ref 0 in
   let string text =
     let* size = text_bytes text in
@@ -873,6 +873,17 @@ let validate_value value =
           loop fields
   in
   visit 0 value
+
+let validate_value value =
+  validate_value_with ~max_depth ~max_nodes ~max_message_bytes ~max_string_bytes value
+
+let validate_ui_value value =
+  validate_value_with
+    ~max_depth:ui_max_depth
+    ~max_nodes:ui_max_nodes
+    ~max_message_bytes:ui_max_message_bytes
+    ~max_string_bytes:ui_max_string_bytes
+    value
 
 let plugin_id id =
   if String.length id = 0 || String.length id > 128 then Error Invalid_request
@@ -1630,12 +1641,15 @@ let valid_socket_url url =
 let valid_channel_id id = Float.is_integer id && id > 0. && id <= 2147483647.
 
 (* UI tree updates carry declarative trees whose wire size/depth budget is
-   bounded separately from generic 16-level / 64KiB RPC messages and whose
-   schema, UI-node depth, and UI-node count are authoritatively enforced by
-   Plugin_ui.decode. *)
+   bounded separately from generic 16-level / 64KiB RPC messages. Validate the
+   wire envelope under the UI budget (catching total-bytes DoS, non-finite
+   floats, invalid UTF-8, duplicate keys, and wire depth/node bounds for both
+   QuickJS and webview transports) before Plugin_ui.decode enforces UI schema,
+   UI-node depth, and UI-node count. *)
 let decode_set_ui_tree value =
   match value with
   | Json.Array [|Json.String key; tree|] when valid_surface_key key || valid_opening_key key ->
+      let* () = validate_ui_value value in
       Ok (Set_ui_tree (key, tree))
   | _ -> Error Invalid_request
 

@@ -234,6 +234,20 @@ let cases = [
       await host.updateSetting("cycle", root);
       return [];
     }|} (Error Invalid_request);
+  case "repeated rejected UI tree marshaling is charged to CPU budget"
+    {|const rows = [];
+      for (let i = 0; i < 500; i++) {
+        const row = [];
+        for (let j = 0; j < 110; j++) row.push(j);
+        rows.push(row);
+      }
+      rows.push("x".repeat(65537));
+      export async function run(host){
+        for (let i = 0; i < 200; i++) {
+          try { await host.setUiTree("board", rows); } catch (_) {}
+        }
+        return [];
+      }|} (Error Resource_limit);
 ]
 
 let execute case =
@@ -925,6 +939,35 @@ let ui_tree_budget_probe () =
     if decode_request ~operation:37 (Json.Array [| Json.String bad_key; deep_64 |]) <> Error Invalid_request then
       failwith ("op 37 accepted invalid surface key: " ^ bad_key))
     [ ""; "bad/key"; ":0"; ":abc" ];
+  (* Op 37 still enforces UI wire bounds for non-QuickJS callers (e.g. webview):
+     >1 MiB total bytes, >256 JSON depth, >64 KiB string, Float.nan/infinity,
+     and duplicate JSON object keys must all fail closed. *)
+  let huge_ui_children =
+    Array.init 20 (fun _ -> Json.Object [ "type", Json.String "text"; "content", Json.String (String.make 60000 'x') ])
+  in
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "column"; "children", Json.Array huge_ui_children ] |])
+     <> Error Resource_limit then
+    failwith "op 37 did not reject >1 MiB UI tree payload";
+  let deep_over_wire = nest_column 130 (Json.Object [ "type", Json.String "text"; "content", Json.String "leaf" ]) in
+  if decode_request ~operation:37 (Json.Array [| Json.String "board"; deep_over_wire |]) <> Error Resource_limit then
+    failwith "op 37 did not reject >256 JSON depth UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "text"; "content", Json.String (String.make 65537 'x') ] |])
+     <> Error Resource_limit then
+    failwith "op 37 did not reject >64 KiB string in UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "text"; "content", Json.String "x"; "size", Json.Number Float.nan ] |])
+     <> Error Invalid_request then
+    failwith "op 37 did not reject Float.nan in UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "column"; "gap", Json.Number Float.infinity; "children", Json.Array [||] ] |])
+     <> Error Invalid_request then
+    failwith "op 37 did not reject Float.infinity in UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "text"; "content", Json.String "a"; "content", Json.String "b" ] |])
+     <> Error Invalid_request then
+    failwith "op 37 did not reject duplicate object keys in UI tree payload";
   let rec nest_generic depth =
     if depth = 0 then Json.String "leaf"
     else Json.Object [ "next", nest_generic (depth - 1) ]

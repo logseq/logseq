@@ -993,15 +993,23 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         const WireLimits *limits = pending->budget_class == BUDGET_UI_TREE
             ? &bridge->ui_limits : &bridge->rpc_limits;
         Budget budget = {0};
+        double marshal_cpu_before = thread_cpu();
         payload = to_json(bridge, pending->arguments, 0, &budget, limits);
+        bridge->execution += thread_cpu() - marshal_cpu_before;
+        if (bridge->interrupted || bridge->execution >= CPU_BUDGET ||
+            monotonic() >= bridge->wall_deadline) {
+            bridge->error = RESOURCE;
+            if (JS_HasException(bridge->context)) clear_exception(bridge);
+            CAMLreturn(failed_event(bridge->error));
+        }
         if (bridge->error >= 0) {
             int err = bridge->error;
             if ((err == INVALID || err == RESOURCE) &&
-                !budget.fatal && !bridge->interrupted && !JS_HasException(bridge->context)) {
+                !budget.fatal && !JS_HasException(bridge->context)) {
                 /* Marshaling validation/budget rejections belong to this single
                    host request: settle only its promise and keep the runtime
                    recoverable. True runaway guards (CPU/wall deadlines, OOM,
-                   interrupted execution) remain fatal below. */
+                   interrupted execution) remain fatal above/below. */
                 bridge->error = -1;
                 payload = Val_unit;
                 if (pending->callback_slot) {
@@ -1061,8 +1069,13 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     }
     Budget budget = {0};
+    double result_cpu_before = thread_cpu();
     payload = to_json(bridge, result, 0, &budget, &bridge->rpc_limits);
+    bridge->execution += thread_cpu() - result_cpu_before;
     JS_FreeValue(bridge->context, result);
+    if (bridge->interrupted || bridge->execution >= CPU_BUDGET ||
+        monotonic() >= bridge->wall_deadline)
+        bridge->error = RESOURCE;
     if (bridge->error >= 0) {
         if (JS_HasException(bridge->context)) clear_exception(bridge);
         CAMLreturn(failed_event(bridge->error));

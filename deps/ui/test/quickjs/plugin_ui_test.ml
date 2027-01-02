@@ -401,7 +401,21 @@ let () =
    (match Plugin_protocol.decode_request ~operation:37 (Json.Array [| str "bad/key"; depth_64 |]) with
     | Error Plugin_protocol.Invalid_request ->
         incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects invalid surface key\n%!"
-    | _ -> failwith "setUiTree protocol decode accepted invalid surface key"));
+    | _ -> failwith "setUiTree protocol decode accepted invalid surface key");
+   (match Plugin_protocol.decode_request ~operation:37 (Json.Array [| str "board"; nest 130 0 |]) with
+    | Error Plugin_protocol.Resource_limit ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects >256 JSON depth\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted >256 JSON depth");
+   (match Plugin_protocol.decode_request ~operation:37
+            (Json.Array [| str "board"; obj ["type", str "text"; "content", str "x"; "size", num Float.nan] |]) with
+    | Error Plugin_protocol.Invalid_request ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects non-finite float\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted non-finite float");
+   (match Plugin_protocol.decode_request ~operation:37
+            (Json.Array [| str "board"; obj ["type", str "text"; "content", str "a"; "content", str "b"] |]) with
+    | Error Plugin_protocol.Invalid_request ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects duplicate keys\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted duplicate keys"));
   (* width cap: more children than max_children *)
   check_decode "children cap enforced"
     (obj ["type", str "column"; "children",
