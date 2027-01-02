@@ -375,14 +375,14 @@ let () =
   in
   (match Plugin_ui.decode
      (stack_with "column"
-        [ "hoverBackground", str "surface-hover"
+        [ "hoverBackground", str "accent"
         ; "hoverBorderColor", str "#112233aa"
         ; "hoverOpacity", num 0.85
         ; "pressedBackground", str "#223344"
         ; "pressedOpacity", num 0.6
         ; "cursor", str "pointer" ]) with
    | Ok (Plugin_ui.Column c)
-     when c.hover_background = Some "surface-hover"
+     when c.hover_background = Some "accent"
        && c.hover_border_color = Some "#112233aa"
        && c.hover_opacity = Some 0.85
        && c.pressed_background = Some "#223344"
@@ -394,16 +394,16 @@ let () =
   (match Plugin_ui.decode
      (stack_with "row"
         [ "hoverBackground", str "#abcdef"
-        ; "hoverBorderColor", str "accent-11"
+        ; "hoverBorderColor", str "border"
         ; "hoverOpacity", num 0.
-        ; "pressedBackground", str "surface-pressed"
+        ; "pressedBackground", str "secondary"
         ; "pressedOpacity", num 1.
         ; "cursor", str "text" ]) with
    | Ok (Plugin_ui.Row r)
      when r.hover_background = Some "#abcdef"
-       && r.hover_border_color = Some "accent-11"
+       && r.hover_border_color = Some "border"
        && r.hover_opacity = Some 0.
-       && r.pressed_background = Some "surface-pressed"
+       && r.pressed_background = Some "secondary"
        && r.pressed_opacity = Some 1.
        && r.cursor = Some `text ->
        incr pass_count; Printf.printf "PASS row hover/pressed/cursor decoded\n%!"

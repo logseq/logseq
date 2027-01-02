@@ -5,14 +5,14 @@ import { activate, logseq, ui } from '../src/LSPlugin.quickjs.ts'
 test('column and row declarative hover/pressed/cursor props validate and serialize', async () => {
   for (const builder of [ui.column, ui.row]) {
     const node = builder({
-      hoverBackground: 'surface-hover',
+      hoverBackground: 'accent',
       hoverBorderColor: '#112233aa',
       hoverOpacity: 0.85,
       pressedBackground: '#223344',
       pressedOpacity: 0,
       cursor: 'pointer',
     }, [ui.text('card')])
-    assert.equal(node.hoverBackground, 'surface-hover')
+    assert.equal(node.hoverBackground, 'accent')
     assert.equal(node.hoverBorderColor, '#112233aa')
     assert.equal(node.hoverOpacity, 0.85)
     assert.equal(node.pressedBackground, '#223344')
@@ -40,7 +40,7 @@ test('column and row declarative hover/pressed/cursor props validate and seriali
   }
 
   // Reactive StateRef props unwrap cleanly at serialization time
-  const hoverBg = logseq.state('surface-hover')
+  const hoverBg = logseq.state('accent')
   const cursor = logseq.state('pointer')
   const hoverOpacity = logseq.state(0.9)
   const published = []
@@ -52,9 +52,9 @@ test('column and row declarative hover/pressed/cursor props validate and seriali
         cursor,
       }, [
         ui.row({
-          pressedBackground: '#112233',
+          pressedBackground: 'secondary',
           pressedOpacity: 0.7,
-          hoverBorderColor: 'accent-11',
+          hoverBorderColor: 'border',
           cursor: 'text',
         }, [ui.text('item')]),
       ])
@@ -71,12 +71,12 @@ test('column and row declarative hover/pressed/cursor props validate and seriali
     },
   })
   assert.equal(published.length, 2)
-  assert.equal(published[0].hoverBackground, 'surface-hover')
+  assert.equal(published[0].hoverBackground, 'accent')
   assert.equal(published[0].hoverOpacity, 0.9)
   assert.equal(published[0].cursor, 'pointer')
-  assert.equal(published[0].children[0].pressedBackground, '#112233')
+  assert.equal(published[0].children[0].pressedBackground, 'secondary')
   assert.equal(published[0].children[0].pressedOpacity, 0.7)
-  assert.equal(published[0].children[0].hoverBorderColor, 'accent-11')
+  assert.equal(published[0].children[0].hoverBorderColor, 'border')
   assert.equal(published[0].children[0].cursor, 'text')
   assert.equal(published[1].hoverBackground, '#334455')
   assert.equal(published[1].hoverOpacity, 0.75)

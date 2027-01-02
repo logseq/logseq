@@ -431,16 +431,16 @@ let hover_styles_probe application scheduler =
   let styled_row =
     base_row
       ~hover_background:"#223344"
-      ~hover_border_color:"accent-11"
+      ~hover_border_color:"border"
       ~hover_opacity:0.9
-      ~pressed_background:"surface-pressed"
+      ~pressed_background:"secondary"
       ~pressed_opacity:0.7
       ~cursor:`text
       [| probe_text "row" |]
   in
   let styled_column =
     base_column
-      ~hover_background:"surface-hover"
+      ~hover_background:"accent"
       ~hover_border_color:"#334455"
       ~hover_opacity:0.85
       ~pressed_background:"#112233"
@@ -461,7 +461,7 @@ let hover_styles_probe application scheduler =
       | [] -> failwith (label ^ ": missing child row node")
     in
     check (label ^ " column emits HoverBackground")
-      (prop_of col_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "surface-hover"));
+      (prop_of col_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "accent"));
     check (label ^ " column emits HoverBorder")
       (prop_of col_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "#334455"));
     check (label ^ " column emits HoverOpacity")
@@ -475,11 +475,11 @@ let hover_styles_probe application scheduler =
     check (label ^ " row emits HoverBackground")
       (prop_of row_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#223344"));
     check (label ^ " row emits HoverBorder")
-      (prop_of row_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent-11"));
+      (prop_of row_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "border"));
     check (label ^ " row emits HoverOpacity")
       (prop_of row_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.9));
     check (label ^ " row emits PressedBackground")
-      (prop_of row_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "surface-pressed"));
+      (prop_of row_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "secondary"));
     check (label ^ " row emits PressedOpacity")
       (prop_of row_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.7));
     check (label ^ " row emits Cursor")
@@ -553,7 +553,7 @@ let hover_styles_probe application scheduler =
   let col_base = base_column [||] in
   List.iter (fun (name, variant) ->
     check ("column fingerprint changes on " ^ name) (fp col_base <> fp variant))
-    [ "hover_background", base_column ~hover_background:"surface-hover" [||]
+    [ "hover_background", base_column ~hover_background:"accent" [||]
     ; "hover_border_color", base_column ~hover_border_color:"#334455" [||]
     ; "hover_opacity", base_column ~hover_opacity:0.8 [||]
     ; "pressed_background", base_column ~pressed_background:"#112233" [||]
@@ -567,7 +567,7 @@ let hover_styles_probe application scheduler =
   let row_base = base_row [||] in
   List.iter (fun (name, variant) ->
     check ("row fingerprint changes on " ^ name) (fp row_base <> fp variant))
-    [ "hover_background", base_row ~hover_background:"surface-hover" [||]
+    [ "hover_background", base_row ~hover_background:"accent" [||]
     ; "hover_border_color", base_row ~hover_border_color:"#334455" [||]
     ; "hover_opacity", base_row ~hover_opacity:0.8 [||]
     ; "pressed_background", base_row ~pressed_background:"#112233" [||]
@@ -578,7 +578,7 @@ let hover_styles_probe application scheduler =
    | Plugin_ui.Column c ->
        check "scale_node preserves column hover/pressed/cursor"
          (c.gap = 8 && c.padding = 16
-          && c.hover_background = Some "surface-hover"
+          && c.hover_background = Some "accent"
           && c.hover_border_color = Some "#334455"
           && c.hover_opacity = Some 0.85
           && c.pressed_background = Some "#112233"
@@ -589,9 +589,9 @@ let hover_styles_probe application scheduler =
             check "scale_node preserves row hover/pressed/cursor"
               (r.gap = 8 && r.padding = 16
                && r.hover_background = Some "#223344"
-               && r.hover_border_color = Some "accent-11"
+               && r.hover_border_color = Some "border"
                && r.hover_opacity = Some 0.9
-               && r.pressed_background = Some "surface-pressed"
+               && r.pressed_background = Some "secondary"
                && r.pressed_opacity = Some 0.7
                && r.cursor = Some `text)
         | _ -> failwith "scaled child is not a Row")
