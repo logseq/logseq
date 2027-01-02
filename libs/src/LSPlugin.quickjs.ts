@@ -1241,21 +1241,43 @@ function commitHandlers(
 type PaneActions = { actions: Map<number, UiEventHandler>; fields: Map<string, number> }
 let nextPaneAction = 0
 
+// Wire JSON depth cap for serialized UI trees. Plugin_ui allows up to 64
+// nested UI nodes; container nodes add 2 JSON levels ({ children: [...] }) and
+// canvas nodes add 3 ({ children: [{ child }] }), plus leaf props and callback
+// slots. Keeping this at 254 aligns with Plugin_protocol.ui_max_depth (256)
+// once the outer [key, tree] tuple and { slot } callback wrapper are included,
+// so valid 64-level UI trees are never prematurely blocked before Plugin_ui.
+const uiTreeMaxDepth = 254
+
 async function serializeUiTree(
   node: unknown,
   depth: number,
   path: string[],
   pending: Map<string, UiEventHandler> | PaneActions,
-  reads: Set<object>
+  reads: Set<object>,
+  ancestors: Set<object> = new Set()
 ): Promise<Data> {
-  if (depth > 64) failure('Resource_limit')
+  if (depth > uiTreeMaxDepth) failure('Resource_limit')
   if (
     node !== null &&
     typeof node === 'object' &&
     stateRefs.has(node as object)
   ) {
+    if (ancestors.has(node as object)) failure('Invalid_request')
     reads.add(node)
-    return serializeUiTree((node as StateRef<unknown>).value, depth, path, pending, reads)
+    ancestors.add(node as object)
+    try {
+      return await serializeUiTree(
+        (node as StateRef<unknown>).value,
+        depth,
+        path,
+        pending,
+        reads,
+        ancestors
+      )
+    } finally {
+      ancestors.delete(node as object)
+    }
   }
   if (typeof node === 'function') {
     if ('actions' in pending) {
@@ -1281,34 +1303,62 @@ async function serializeUiTree(
   }
   if (Array.isArray(node)) {
     if (node.length > 512) failure('Resource_limit')
-    const out: Data[] = []
-    for (let index = 0; index < node.length; index++)
-      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending, reads))
-    return out
+    if (ancestors.has(node)) failure('Invalid_request')
+    ancestors.add(node)
+    try {
+      const out: Data[] = []
+      for (let index = 0; index < node.length; index++)
+        out.push(
+          await serializeUiTree(
+            node[index],
+            depth + 1,
+            [...path, String(index)],
+            pending,
+            reads,
+            ancestors
+          )
+        )
+      return out
+    } finally {
+      ancestors.delete(node)
+    }
   }
   if (typeof node === 'object') {
     const prototype = Object.getPrototypeOf(node)
     if (prototype !== Object.prototype && prototype !== null)
       failure('Invalid_request')
-    const out: { [key: string]: Data } = Object.create(null)
-    for (const key of Object.keys(node as object)) {
-      if (bytes(key) > 128) failure('Resource_limit')
-      /* Optional props authored as undefined are omitted, matching data(). */
-      const value = (node as { [key: string]: unknown })[key]
-      if (value === undefined) continue
-      if (key === 'actionKey' && (node as UiProps).type === 'button') continue
-      let child = [...path, key]
-      // Only an explicit target can keep a press live across list edits.
-      // Continuous input events retain their path.
-      if (key === 'onPress') {
-        const target = (node as UiProps).actionKey
-        child = typeof target === 'string'
-          ? [path[0], 'button', target]
-          : [path[0], 'press', String(++nextPaneAction)]
+    if (ancestors.has(node as object)) failure('Invalid_request')
+    ancestors.add(node as object)
+    try {
+      const out: { [key: string]: Data } = Object.create(null)
+      for (const key of Object.keys(node as object)) {
+        if (bytes(key) > 128) failure('Resource_limit')
+        /* Optional props authored as undefined are omitted, matching data(). */
+        const value = (node as { [key: string]: unknown })[key]
+        if (value === undefined) continue
+        if (key === 'actionKey' && (node as UiProps).type === 'button') continue
+        let child = [...path, key]
+        // Only an explicit target can keep a press live across list edits.
+        // Continuous input events retain their path.
+        if (key === 'onPress') {
+          const target = (node as UiProps).actionKey
+          child = typeof target === 'string'
+            ? [path[0], 'button', target]
+            : [path[0], 'press', String(++nextPaneAction)]
+        }
+        out[key] = await serializeUiTree(
+          value,
+          depth + 1,
+          child,
+          pending,
+          reads,
+          ancestors
+        )
       }
-      out[key] = await serializeUiTree(value, depth + 1, child, pending, reads)
+      return out
+    } finally {
+      ancestors.delete(node as object)
     }
-    return out
   }
   failure('Invalid_request')
 }
@@ -1381,8 +1431,8 @@ async function publishTree(
     if (!('actions' in pending)) rollbackHandlers(surface, pending)
     // The native Resource_limit code retires the entire runtime. A rejected
     // view is recoverable and should leave its siblings running.
-    else if (error instanceof PluginError && error.code === 'Resource_limit')
-      throw new RangeError('Pane tree exceeds the size or depth limit.')
+    if (error instanceof PluginError && error.code === 'Resource_limit')
+      throw new RangeError('Surface tree exceeds the size or depth limit.')
     throw error
   }
 }

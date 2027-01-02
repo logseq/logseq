@@ -218,6 +218,36 @@ let cases = [
     {|export function run(){
       function loop(){Promise.resolve().then(loop)} loop(); return [];
     }|} (Error Resource_limit);
+  case "non-UI RPC enforces generic max_depth = 16"
+    {|export async function run(host){
+      let value = "leaf";
+      for (let i = 0; i < 16; i++) value = { next: value };
+      await host.updateSetting("deep", value);
+      return [];
+    }|} (Error Resource_limit);
+  case "deeply cyclic host request argument rejected cleanly"
+    {|export async function run(host){
+      const root = {};
+      let cursor = root;
+      for (let i = 0; i < 10; i++) { cursor.next = {}; cursor = cursor.next; }
+      cursor.cycle = root;
+      await host.updateSetting("cycle", root);
+      return [];
+    }|} (Error Invalid_request);
+  case "repeated rejected UI tree marshaling is charged to CPU budget"
+    {|const rows = [];
+      for (let i = 0; i < 500; i++) {
+        const row = [];
+        for (let j = 0; j < 110; j++) row.push(j);
+        rows.push(row);
+      }
+      rows.push("x".repeat(65537));
+      export async function run(host){
+        for (let i = 0; i < 200; i++) {
+          try { await host.setUiTree("board", rows); } catch (_) {}
+        }
+        return [];
+      }|} (Error Resource_limit);
 ]
 
 let execute case =
@@ -625,7 +655,14 @@ let host_method_probe () =
     let arguments = method_.Plugin_protocol.host_method_arguments in
     let callback = method_.Plugin_protocol.host_method_callback_argument in
     if arguments < 0 || callback < -1 || callback >= arguments then
-      failwith ("invalid host method arity for " ^ method_.Plugin_protocol.host_method_name))
+      failwith ("invalid host method arity for " ^ method_.Plugin_protocol.host_method_name);
+    let expected_budget =
+      if method_.Plugin_protocol.host_method_name = "setUiTree"
+      then Plugin_protocol.Ui_tree_budget
+      else Plugin_protocol.Rpc_budget
+    in
+    if method_.Plugin_protocol.host_method_budget <> expected_budget then
+      failwith ("unexpected wire budget class for " ^ method_.Plugin_protocol.host_method_name))
     table;
   let expected =
     List.map (fun method_ ->
@@ -880,11 +917,337 @@ let settings_upgrade_probe () =
   B.close_session broker session;
   print_endline "PASS settings upgrades retain compatible values and use declared defaults"
 
+let ui_tree_budget_probe () =
+  (* Protocol decoder decouples setUiTree (op 37) from generic validate_value
+     while keeping surface-key validation and generic RPC depth enforcement. *)
+  let rec nest_column depth leaf =
+    if depth = 0 then leaf
+    else Json.Object [ "type", Json.String "column"; "children", Json.Array [| nest_column (depth - 1) leaf |] ]
+  in
+  let deep_64 = nest_column 64 (Json.Object [ "type", Json.String "text"; "content", Json.String "leaf" ]) in
+  (match decode_request ~operation:37 (Json.Array [| Json.String "board"; deep_64 |]) with
+   | Ok (Set_ui_tree ("board", tree)) -> (
+       match Plugin_ui.decode tree with
+       | Ok _ -> ()
+       | Error error -> failwith ("deep 64 UI tree failed Plugin_ui.decode: " ^ Plugin_ui.error_name error))
+   | Ok _ -> failwith "unexpected decoded request for op 37"
+   | Error error -> failwith ("op 37 rejected deep 64 UI tree: " ^ error_name error));
+  (match decode_request ~operation:37 (Json.Array [| Json.String ":42"; deep_64 |]) with
+   | Ok (Set_ui_tree (":42", _)) -> ()
+   | _ -> failwith "op 37 rejected valid opening key");
+  List.iter (fun bad_key ->
+    if decode_request ~operation:37 (Json.Array [| Json.String bad_key; deep_64 |]) <> Error Invalid_request then
+      failwith ("op 37 accepted invalid surface key: " ^ bad_key))
+    [ ""; "bad/key"; ":0"; ":abc" ];
+  (* Op 37 still enforces UI wire bounds for non-QuickJS callers (e.g. webview):
+     >1 MiB total bytes, >256 JSON depth, >64 KiB string, Float.nan/infinity,
+     and duplicate JSON object keys must all fail closed. *)
+  let huge_ui_children =
+    Array.init 20 (fun _ -> Json.Object [ "type", Json.String "text"; "content", Json.String (String.make 60000 'x') ])
+  in
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "column"; "children", Json.Array huge_ui_children ] |])
+     <> Error Resource_limit then
+    failwith "op 37 did not reject >1 MiB UI tree payload";
+  let deep_over_wire = nest_column 130 (Json.Object [ "type", Json.String "text"; "content", Json.String "leaf" ]) in
+  if decode_request ~operation:37 (Json.Array [| Json.String "board"; deep_over_wire |]) <> Error Resource_limit then
+    failwith "op 37 did not reject >256 JSON depth UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "text"; "content", Json.String (String.make 65537 'x') ] |])
+     <> Error Resource_limit then
+    failwith "op 37 did not reject >64 KiB string in UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "text"; "content", Json.String "x"; "size", Json.Number Float.nan ] |])
+     <> Error Invalid_request then
+    failwith "op 37 did not reject Float.nan in UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "column"; "gap", Json.Number Float.infinity; "children", Json.Array [||] ] |])
+     <> Error Invalid_request then
+    failwith "op 37 did not reject Float.infinity in UI tree payload";
+  if decode_request ~operation:37
+       (Json.Array [| Json.String "board"; Json.Object [ "type", Json.String "text"; "content", Json.String "a"; "content", Json.String "b" ] |])
+     <> Error Invalid_request then
+    failwith "op 37 did not reject duplicate object keys in UI tree payload";
+  let rec nest_generic depth =
+    if depth = 0 then Json.String "leaf"
+    else Json.Object [ "next", nest_generic (depth - 1) ]
+  in
+  if decode_request ~operation:40 (Json.Array [| Json.String "deep"; nest_generic 17 |]) <> Error Resource_limit then
+    failwith "generic RPC did not enforce max_depth = 16 in decode_request";
+
+  (* End-to-end QuickJS bridge probe on one live runtime:
+     1. Realistic nested board tree (JSON depth >= 24) succeeds.
+     2. Deep UI trees up to UI depth 60 (with callback) and 64 succeed.
+     3. Large board tree exceeding generic max_nodes (4096) & max_message_bytes (64KiB)
+        and string exceeding generic max_string_bytes (32KiB) succeed.
+     4. Non-UI RPC still enforces generic max_depth = 16.
+     5. Oversized / too-deep setUiTree payloads (both Plugin_ui and C wire limits)
+        reject ONLY that request's Promise without crashing/closing the runtime.
+     6. Deeply cyclic JS objects (both generic RPC and >16-deep setUiTree) reject
+        cleanly, and failed callback-taking requests do not leak callback slots.
+     7. Subsequent calls and a second invocation on the same runtime still succeed. *)
+  let broker = Plugin_broker.create () in
+  let plugin = get (plugin_id "ui-tree-budget-probe") in
+  let session = Plugin_broker.open_session broker plugin [ Editor_command ] in
+  let runtime = get (Quickjs_runtime.create broker session) in
+  Fun.protect ~finally:(fun () -> Quickjs_runtime.close runtime; flush ()) (fun () ->
+    let source =
+      {|let invocation = 0;
+        function jsonDepth(value) {
+          if (value === null || typeof value !== "object") return 0;
+          let deepest = 0;
+          const items = Array.isArray(value) ? value : Object.values(value);
+          for (const item of items) {
+            const d = 1 + jsonDepth(item);
+            if (d > deepest) deepest = d;
+          }
+          return deepest;
+        }
+        function wrapColumns(depth, leaf) {
+          let node = leaf;
+          for (let i = 0; i < depth; i++) node = { type: "column", children: [node] };
+          return node;
+        }
+        async function expectReject(promise, expected, label) {
+          let caught = null;
+          try {
+            await promise;
+          } catch (error) {
+            caught = error;
+          }
+          if (caught !== expected) {
+            throw new Error(label + ": expected " + expected + ", got " + String(caught));
+          }
+        }
+        export async function run(host) {
+          invocation++;
+          if (invocation === 1) {
+            await host.registerSurface({ key: "board", title: "Board", kind: "pane" });
+            const { slot } = await host.allocateCallback(() => []);
+
+            // 1. Realistic nested board tree reaching JSON depth >= 24 (including [key, tree]).
+            const cardLeaf = {
+              type: "column",
+              gap: 4,
+              children: [
+                {
+                  type: "rich-text",
+                  runs: [
+                    { kind: "text", text: "Card title", bold: true },
+                    { kind: "link", text: "Ref", target: { kind: "page", name: "Roadmap" } },
+                  ],
+                },
+                {
+                  type: "row",
+                  gap: 6,
+                  children: [
+                    {
+                      type: "column",
+                      children: [
+                        {
+                          type: "row",
+                          children: [
+                            { type: "button", label: "Open", onPress: { slot } },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            };
+            const card = {
+              type: "drag-source",
+              key: "card-1",
+              group: "board",
+              child: {
+                type: "column",
+                padding: 8,
+                cornerRadius: 6,
+                children: [
+                  { type: "row", children: [cardLeaf] },
+                ],
+              },
+            };
+            const lane = {
+              type: "column",
+              width: 280,
+              gap: 8,
+              children: [
+                { type: "text", content: "In Progress", weight: 600 },
+                {
+                  type: "drop-target",
+                  key: "lane-1",
+                  group: "board",
+                  child: {
+                    type: "column",
+                    gap: 6,
+                    children: [card],
+                  },
+                },
+              ],
+            };
+            const boardTree = {
+              type: "column",
+              padding: 12,
+              children: [
+                {
+                  type: "scroll",
+                  orientation: "horizontal",
+                  child: {
+                    type: "row",
+                    gap: 12,
+                    children: [
+                      { type: "column", children: [lane] },
+                    ],
+                  },
+                },
+              ],
+            };
+            const wireDepth = 1 + jsonDepth(boardTree);
+            if (wireDepth < 24) throw new Error("expected board wire depth >= 24, got " + wireDepth);
+            await host.setUiTree("board", boardTree);
+
+            // 2. Deep UI trees up to UI depth 60 (with callback) and 64 (exact Plugin_ui cap).
+            const tree60 = wrapColumns(60, { type: "button", label: "Deep", onPress: { slot } });
+            await host.setUiTree("board", tree60);
+            const tree64 = wrapColumns(64, { type: "text", content: "depth-64-ok" });
+            await host.setUiTree("board", tree64);
+
+            // 3. Large tree exceeding generic max_nodes (4096) and max_message_bytes (64KiB),
+            //    plus string exceeding generic max_string_bytes (32KiB) within UI 64KiB cap.
+            const bigColumns = [];
+            for (let c = 0; c < 6; c++) {
+              const cards = [];
+              for (let r = 0; r < 100; r++) {
+                cards.push({
+                  type: "column",
+                  gap: 4,
+                  padding: 6,
+                  children: [
+                    { type: "text", content: "Board card " + c + "-" + r + " with enough payload to exceed 64KiB" },
+                    { type: "divider" },
+                  ],
+                });
+              }
+              bigColumns.push({ type: "column", gap: 6, children: cards });
+            }
+            await host.setUiTree("board", { type: "row", gap: 12, children: bigColumns });
+            await host.setUiTree("board", { type: "text", content: "a".repeat(40000) });
+
+            // 4. Non-UI RPC still enforces generic max_depth = 16 and rejects recoverably.
+            let deepSetting = "leaf";
+            for (let i = 0; i < 16; i++) deepSetting = { next: deepSetting };
+            await expectReject(host.updateSetting("deep", deepSetting), "Resource_limit", "generic rpc depth");
+
+            // 5a. UI depth 65 passes wire cap, rejected by Plugin_ui.decode -> Invalid_request.
+            await expectReject(
+              host.setUiTree("board", wrapColumns(65, { type: "text", content: "too-deep-ui" })),
+              "Invalid_request",
+              "plugin_ui depth 65"
+            );
+            await host.setUiTree("board", { type: "text", content: "recovered-after-ui-depth" });
+
+            // 5b. Wire depth > 256 (140 nested columns = wire depth 282) rejected in C to_json -> Resource_limit.
+            await expectReject(
+              host.setUiTree("board", wrapColumns(140, { type: "text", content: "too-deep-wire" })),
+              "Resource_limit",
+              "wire depth > 256"
+            );
+            await host.setUiTree("board", { type: "text", content: "recovered-after-wire-depth" });
+
+            // 5c. Wire string > 64KiB rejected in C to_json -> Resource_limit, runtime survives.
+            await expectReject(
+              host.setUiTree("board", { type: "text", content: "x".repeat(65537) }),
+              "Resource_limit",
+              "wire string > 64KiB"
+            );
+            await host.setUiTree("board", { type: "text", content: "recovered-after-wire-string" });
+
+            // 5d. Wire message > 1MiB rejected in C to_json -> Resource_limit, runtime survives.
+            const hugeChildren = [];
+            for (let i = 0; i < 20; i++) hugeChildren.push({ type: "text", content: "m".repeat(60000) });
+            await expectReject(
+              host.setUiTree("board", { type: "column", children: hugeChildren }),
+              "Resource_limit",
+              "wire bytes > 1MiB"
+            );
+            await host.setUiTree("board", { type: "text", content: "recovered-after-wire-bytes" });
+
+            // 6a. Deeply cyclic JS object in generic RPC rejected cleanly.
+            const rpcCycle = {};
+            let rpcCursor = rpcCycle;
+            for (let i = 0; i < 8; i++) { rpcCursor.next = {}; rpcCursor = rpcCursor.next; }
+            rpcCursor.back = rpcCycle;
+            await expectReject(host.updateSetting("cycle", rpcCycle), "Invalid_request", "generic rpc cycle");
+
+            // 6b. Deeply cyclic JS object (>16 levels deep) in setUiTree rejected cleanly.
+            const deepRoot = { type: "column", children: [] };
+            let ancestor = null;
+            let cur = deepRoot;
+            for (let i = 0; i < 14; i++) {
+              const next = { type: "column", children: [] };
+              cur.children.push(next);
+              cur = next;
+              if (i === 2) ancestor = next;
+            }
+            cur.children.push(ancestor);
+            await expectReject(host.setUiTree("board", deepRoot), "Invalid_request", "deep setUiTree cycle");
+
+            // 6c. Callback-taking request failing to_json must not leak its callback slot.
+            await expectReject(
+              host.registerEditorCommand({ get key() { throw new Error("boom"); }, label: "Bad" }, () => []),
+              "Invalid_request",
+              "callback-taking accessor rejection"
+            );
+
+            await host.setUiTree("board", { type: "text", content: "first-invocation-ok" });
+            return [];
+          }
+          // 7. Second invocation on the same live runtime still works cleanly.
+          await host.setUiTree("board", { type: "text", content: "second-invocation-ok" });
+          return [];
+        }|}
+    in
+    match Quickjs_runtime.load runtime ~source with
+    | Error error -> failwith ("ui_tree_budget_probe load: " ^ error_name error)
+    | Ok callback ->
+        let services : Plugin_broker.services =
+          { get_editing_context = (fun () -> Ui_task.resolve (Ok context))
+          ; current = (fun () -> true) }
+        in
+        let invoke () =
+          let invocation = Plugin_broker.begin_invocation broker session services in
+          let observed = observe (Quickjs_runtime.invoke_command runtime invocation callback) in
+          until runtime (fun () -> Option.is_some !observed);
+          Option.get !observed
+        in
+        (match invoke () with
+         | Ok program when actions program = [] -> ()
+         | Ok _ -> failwith "ui_tree_budget_probe first invocation unexpected actions"
+         | Error error -> failwith ("ui_tree_budget_probe first invocation: " ^ error_name error));
+        if Quickjs_runtime.callback_count runtime <> 1 then
+          failwith
+            (Printf.sprintf "expected exactly 1 live callback slot (no leak on rejected command), got %d"
+               (Quickjs_runtime.callback_count runtime));
+        (match Plugin_broker.surface_tree broker session ~key:"board" with
+         | Some (Plugin_ui.Text text) when text.content = "first-invocation-ok" -> ()
+         | _ -> failwith "board tree missing or unexpected after first invocation");
+        (match invoke () with
+         | Ok program when actions program = [] -> ()
+         | Ok _ -> failwith "ui_tree_budget_probe second invocation unexpected actions"
+         | Error error -> failwith ("ui_tree_budget_probe second invocation: " ^ error_name error));
+        (match Plugin_broker.surface_tree broker session ~key:"board" with
+         | Some (Plugin_ui.Text text) when text.content = "second-invocation-ok" -> ()
+         | _ -> failwith "board tree missing or unexpected after second invocation");
+        Printf.printf "PASS UI tree wire budget, deep trees, cycles, and recoverable rejections\n%!")
+
 let () =
   settings_upgrade_probe ();
   invocation_survival_probe ();
   callback_slot_probe ();
   host_method_probe ();
+  ui_tree_budget_probe ();
   channel_probe ();
   network_probe ();
   media_redirect_probe ();
