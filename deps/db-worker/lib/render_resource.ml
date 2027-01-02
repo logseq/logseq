@@ -2495,6 +2495,12 @@ let view_watch_keys db (view_uuid : string) (owner : entity option)
               scope_uuids db
                 (o.id :: Db_class.get_structured_children db o.id)
             in
+            let base =
+              if config.vc_group_sort <> Some "block/updated-at"
+                 && List.mem (watch_attr "block/updated-at") base then
+                List.filter ((<>) (watch_attr "block/updated-at")) base
+                @ List.map (fun u -> wk1 "class-updated-at" (Wire.Uuid u)) classes
+              else base in
             Watch_keys
               (base @ [ wkey [ Wire.keyword "class-tree" ] ]
                @ List.map (fun cu -> wk1 "class-membership" (Wire.Uuid cu)) classes)
