@@ -172,7 +172,8 @@ let rec fingerprint node buffer =
       opt color style.color; chr ',';
       str (if style.mono then "1" else "0"); chr ',';
       opt str style.align
-  | Button { variant; icon; children; on_navigate; _ } ->
+  | Button { variant; icon; children; on_navigate; navigation_target; _ } ->
+      if navigation_target then chr 'F';
       if Option.is_some on_navigate then chr 'N';
       chr 'B'; chr (match variant with
         | Plugin_ui.Default -> 'd' | Primary -> 'p' | Secondary -> 's' | Outline -> 'o'
@@ -881,7 +882,7 @@ let content_sized_button children elem =
   else elem
 
 
-let render_button ?(sidebar = false) ?navigate ~label ~variant ~icon ~on_press children =
+let render_button ?(sidebar = false) ?navigate ?autofocus ~label ~variant ~icon ~on_press children =
   let text = if children = [] && icon = None then label else "" in
   let icon = Option.map (fun name -> `app name) icon in
   let tooltip = if children = [] && Option.is_some icon then Some label else None in
@@ -890,7 +891,7 @@ let render_button ?(sidebar = false) ?navigate ~label ~variant ~icon ~on_press c
     | Next -> send "ArrowDown"
     | Key {key; _} -> send key) navigate in
   let standard variant =
-    Ui_components.button ?on_navigate ~text ~label ~variant ~size:`sm ?icon ?tooltip ~text_alignment:`center
+    Ui_components.button ?autofocus ?on_navigate ~text ~label ~variant ~size:`sm ?icon ?tooltip ~text_alignment:`center
       ?padding:(if children = [] then None else Some 0) ~on_press children in
   match variant with
   | Plugin_ui.Toned tone -> Ui_components.toned_button ~tone ~text ~label ?icon ?tooltip ~on_press children
@@ -1197,11 +1198,11 @@ let render_navigation ?(sidebar = false) dispatch nav =
   Ui_navigation.view ~sidebar ~nav ~on_select ?on_close ?on_reorder ~on_action
     ~close_label:(I18n.t "ui/close-tab") ()
 
-let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
+let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
   let open Plugin_ui in
   let render_children children =
     if not sidebar || path <> [] then
-      List.mapi (fun index child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index index]) child)
+      List.mapi (fun index child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
         (Array.to_list children)
     else
       let items = function
@@ -1215,7 +1216,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
          ~key:fst ~cmp:compare ~mount:(fun entry ->
            scoped (fun context ->
              let child = Logseq_el.own context (Signal.map snd entry) in
-             render_signaled ~sidebar:true dispatch child [] (Signal.get child)))]
+             render_signaled ?navigation_deadline ~sidebar:true dispatch child [] (Signal.get child)))]
   in
   let fire extract args =
     match slot_at (Signal.get tree_s) path extract with
@@ -1239,15 +1240,24 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
           | Some (Navigation nav) -> nav
           | _ -> initial) tree_s) in
         render_navigation ~sidebar dispatch nav)
-  | Button { label; variant; icon; children; on_navigate; _ } ->
+  | Button { label; variant; icon; children; on_navigate; navigation_target; _ } ->
+      (* Only a recent keyboard event in this mounted pane can move focus.
+         Consume it once, even if several buttons nominate themselves. *)
+      let autofocus = match navigation_deadline with
+        | Some deadline when navigation_target && Option.is_some on_navigate
+                             && Ui_services.time_now () < !deadline ->
+            deadline := 0.;
+            Some true
+        | _ -> None in
       let navigate = Option.map (fun _ key ->
+        Option.iter (fun deadline -> deadline := Ui_services.time_now () +. 250.) navigation_deadline;
         fire (function Button button -> button.on_navigate | _ -> None) (json_string "key" key)) on_navigate in
       let render label =
         content_sized_button children
-          (render_button ~sidebar ?navigate ~label ~variant ~icon
+          (render_button ~sidebar ?navigate ?autofocus ~label ~variant ~icon
             ~on_press:(fun () ->
               fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-            (List.mapi (fun index child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index index]) child)
+            (List.mapi (fun index child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
                (Array.to_list children))) in
       scoped (fun ctx ->
         let current = Logseq_el.own ctx (Signal.map (fun tree ->
@@ -1332,7 +1342,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
       overlay ~alignment:(overlay_align_of alignment) ?grow ?min_width ?min_height
         (List.mapi
            (fun index child ->
-             let rendered = render_signaled ~sidebar dispatch tree_s (path @ [Child_index index]) child in
+             let rendered = render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child in
              if index = 0 then rendered
              else
                match child with
@@ -1340,7 +1350,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
                | _ -> rendered)
            (Array.to_list children))
   | Aligned { child; _ } ->
-      render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child
+      render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child
   | Hoverable { child; opacity; _ } ->
       box
         ~opacity:(reactive (fun tree -> match at_path tree path with
@@ -1351,7 +1361,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
         ~on_pointer_leave:(fun () ->
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
-        [render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
+        [render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
   | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
@@ -1387,7 +1397,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
         reactive (fun token ->
           list ~key:("viewport-" ^ string_of_int token) ~scroll_end_pin:(anchor = `End) ~grow:1. ~min_height:0
             [reactive ~equal:(fun a b -> fingerprint_string a = fingerprint_string b)
-               (fun node -> render_signaled ~sidebar dispatch content [] node) content]) version)
+               (fun node -> render_signaled ?navigation_deadline ~sidebar dispatch content [] node) content]) version)
   | Scroll { child; orientation; viewport = None } ->
       let grow, min_width, min_height = flex_fill (sidebar || subtree_has_canvas child) in
       scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) ?grow ?min_width ?min_height
@@ -1629,7 +1639,7 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
                       positioned_canvas_node_signal ?on_frame key x_signal y_signal
                         (reactive
                            (fun zoom ->
-                             render_signaled ~sidebar dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
+                             render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
                            zoom_s))
                 | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
                     Lui_elements.scoped (fun child_ctx ->
@@ -1647,11 +1657,11 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
             canvas_container ?plugin_cursor ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, None -> canvas_container ?plugin_cursor ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Rich_text { runs } ->
-      render_inline_runs (render_signaled ~sidebar dispatch tree_s path) runs
+      render_inline_runs (render_signaled ?navigation_deadline ~sidebar dispatch tree_s path) runs
   | Drop_target target ->
-      render_drop_target (fun child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child) target
+      render_drop_target (fun child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child) target
   | Drag_source source ->
-      render_drag_source dispatch (fun child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index 0]) child) source
+      render_drag_source dispatch (fun child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)

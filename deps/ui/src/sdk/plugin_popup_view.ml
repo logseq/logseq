@@ -55,6 +55,7 @@ let surface_panel ?scope ?(fill = false) ?(frameless = false) surface_s =
         ignore
           (Plugin_host.invoke_surface_event ~writes ~id:surface.Plugin_host.surface_id
              ~slot ~args services reads) in
+  let navigation_deadline = Option.map (fun _ -> ref 0.) scope in
   let on_frame =
     let d = surface.surface_descriptor in
     match scope, Plugin_protocol.surface_opening d with
@@ -90,7 +91,7 @@ let surface_panel ?scope ?(fill = false) ?(frameless = false) surface_s =
             let tree_s = Logseq_el.own ctx
               (Signal.map (fun (_, tree) -> tree) entry) in
             let content =
-              [ Plugin_surface_view.render_signaled ~sidebar dispatch tree_s [] tree ] in
+              [ Plugin_surface_view.render_signaled ?navigation_deadline ~sidebar dispatch tree_s [] tree ] in
             if fill then
               (* box is a plain container, so a growing plugin tree inside
                  it has no flexible parent. Popup filling needs a real
