@@ -2591,9 +2591,12 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
   }
 }
 
-/* Match the header center and use the same inset above and left of Close. */
-static double logseq_window_buttons_right(id window, id content,
-                                          double header_height, bool align) {
+/* Match the header center and use the same inset above and left of Close.
+   Returns both the rightmost and bottommost button bounds in content-view
+   window points (0 when controls are hidden or detached in fullscreen). */
+static void logseq_window_buttons_bounds(id window, id content,
+                                         double header_height, bool align,
+                                         double *out_right, double *out_bottom) {
   CGRect bounds = logseq_get_rect(content, "bounds");
   bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
       content, sel_registerName("isFlipped"));
@@ -2603,14 +2606,18 @@ static double logseq_window_buttons_right(id window, id content,
                           : CGRectGetMaxY(bounds) - header_height / 2.);
   CGPoint (*convert)(id, SEL, CGPoint, id) =
       (CGPoint (*)(id, SEL, CGPoint, id))objc_msgSend;
-  double dx = 0., right = 0.;
+  double dx = 0., right = 0., bottom = 0.;
   for (long index = 0; index < 3; index++) {
     id button = ((id (*)(id, SEL, long))objc_msgSend)(
         window, sel_registerName("standardWindowButton:"), index);
+    if (button == nil) continue;
     id parent = ((id (*)(id, SEL))objc_msgSend)(
         button, sel_registerName("superview"));
-    if (parent == nil || ((bool (*)(id, SEL))objc_msgSend)(
-                            button, sel_registerName("isHidden"))) continue;
+    id button_window = ((id (*)(id, SEL))objc_msgSend)(
+        button, sel_registerName("window"));
+    if (parent == nil || button_window != window
+        || ((bool (*)(id, SEL))objc_msgSend)(
+             button, sel_registerName("isHiddenOrHasHiddenAncestor"))) continue;
     CGRect frame = logseq_get_rect(button, "frame");
     if (align) {
       CGPoint center = convert(parent, sel_registerName("convertPoint:fromView:"),
@@ -2626,12 +2633,22 @@ static double logseq_window_buttons_right(id window, id content,
             button, sel_registerName("setFrameOrigin:"), frame.origin);
       }
     }
-    CGPoint edge = convert(content, sel_registerName("convertPoint:fromView:"),
-                           CGPointMake(CGRectGetMaxX(frame), CGRectGetMidY(frame)),
-                           parent);
-    right = fmax(right, edge.x - CGRectGetMinX(bounds));
+    CGPoint p0 = convert(content, sel_registerName("convertPoint:fromView:"),
+                         CGPointMake(CGRectGetMinX(frame), CGRectGetMinY(frame)),
+                         parent);
+    CGPoint p1 = convert(content, sel_registerName("convertPoint:fromView:"),
+                         CGPointMake(CGRectGetMaxX(frame), CGRectGetMaxY(frame)),
+                         parent);
+    double r = fmax(p0.x, p1.x) - CGRectGetMinX(bounds);
+    double b0 = flipped ? (p0.y - CGRectGetMinY(bounds))
+                        : (CGRectGetMaxY(bounds) - p0.y);
+    double b1 = flipped ? (p1.y - CGRectGetMinY(bounds))
+                        : (CGRectGetMaxY(bounds) - p1.y);
+    right = fmax(right, r);
+    bottom = fmax(bottom, fmax(b0, b1));
   }
-  return right;
+  *out_right = right;
+  *out_bottom = bottom;
 }
 
 CAMLprim value logseq_native_titlebar_insets(value id_v, value header_height_v) {
@@ -2653,20 +2670,31 @@ CAMLprim value logseq_native_titlebar_insets(value id_v, value header_height_v) 
       unsigned long mask = ((unsigned long (*)(id, SEL))objc_msgSend)(
           window, sel_registerName("styleMask"));
       bool fullscreen = mask & (1L << 14) /* NSWindowStyleMaskFullScreen */;
-      double edge = logseq_window_buttons_right(window, content, header_h, !fullscreen);
+      double edge = 0.0, bottom = 0.0;
+      logseq_window_buttons_bounds(window, content, header_h, !fullscreen, &edge, &bottom);
       if (edge > 20.0 && edge < 200.0)
         left = floor(edge + after_gap + 0.5);
       else if (fullscreen)
         left = 0.;
-      CGRect window_frame = logseq_get_rect(window, "frame");
-      /* SDL3View lacks -[NSView contentLayoutRect]; the window-level
-         accessor answers the same rect. Values read mid-layout are
-         transient — clamp and quantize so the emitted inset never
-         oscillates during live-resize. */
-      CGRect layout = logseq_get_rect(window, "contentLayoutRect");
-      double chrome = window_frame.size.height - CGRectGetMaxY(layout);
-      if (chrome > 20.0 && chrome < 200.0)
-        height = floor(chrome + 0.5);
+      if (left <= 0.0) {
+        height = 0.0;
+      } else {
+        CGRect window_frame = logseq_get_rect(window, "frame");
+        /* SDL3View lacks -[NSView contentLayoutRect]; the window-level
+           accessor answers the same rect. Values read mid-layout are
+           transient — clamp and quantize so the emitted inset never
+           oscillates during live-resize. Keep height at least the aligned
+           header strip and actual button bottom clearance so zoomed-out
+           popups never overlap AppKit's traffic lights. */
+        CGRect layout = logseq_get_rect(window, "contentLayoutRect");
+        double chrome = window_frame.size.height - CGRectGetMaxY(layout);
+        double top = header_h;
+        if (chrome > 20.0 && chrome < 200.0)
+          top = fmax(top, floor(chrome + 0.5));
+        if (bottom > 10.0 && bottom < 200.0)
+          top = fmax(top, floor(bottom + after_gap + 0.5));
+        height = top;
+      }
     }
   }
   out = caml_alloc_tuple(3);
