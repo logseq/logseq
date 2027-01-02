@@ -10,6 +10,16 @@
 
 (defn- remove-empty-refs [refs] (remove nil? refs))
 
+(defn- query-property-value-block?
+  "True when `block` is the value of `:logseq.property/query`.
+  Query values are DSL/Clojure/EDN, so `[[...]]` is not a page reference.
+  Kept local so nbb-logseq tests can resolve it without the db helper."
+  [block]
+  (let [from (:logseq.property/created-from-property block)]
+    (boolean
+     (or (= :logseq.property/query from)
+         (= :logseq.property/query (:db/ident from))))))
+
 (defn- standalone-display-block
   [block]
   (let [raw-title (:block/title block)
@@ -86,8 +96,11 @@
           format (or format :markdown)
           parse-config (gp-mldoc/get-default-config (:repo options) format)
           ;; Disable extraction for display-type blocks as there isn't a reason to have
-          ;; it enabled yet and can cause visible bugs when '#' is used
-          blocks (if (:logseq.property.node/display-type block)
+          ;; it enabled yet and can cause visible bugs when '#' is used.
+          ;; Query property values are DSL/Clojure/EDN, not prose: [[...]] is
+          ;; destructuring or query syntax and must not create pages.
+          blocks (if (or (:logseq.property.node/display-type block)
+                         (query-property-value-block? block))
                    [block]
                    (let [ast (gp-mldoc/->edn title parse-config)]
                      ((or (:extract-blocks options) extract-blocks) ast title format options)))
@@ -176,7 +189,11 @@
   | `:parse-block` | Optional block parser wrapper, used by Desktop error reporting. |
   | `:extract-blocks` | Optional extraction wrapper passed through the default block parser. |"
   [{:block/keys [title level] :as block} options]
-  (let [block (if (nil? title)
+  (if (query-property-value-block? block)
+    (cond-> (dissoc block :block/format)
+      (some? level) (assoc :block/level level)
+      (string? title) (assoc :block/title title :block/refs []))
+    (let [block (if (nil? title)
                 block
                 (let [title (if (= :math (:logseq.property.node/display-type block))
                               (or (math-block-formula title) title)
@@ -217,4 +234,4 @@
         result (-> block
                    (merge (if level {:block/level level} {}))
                    (assoc :block/title title'))]
-    result))
+      result)))

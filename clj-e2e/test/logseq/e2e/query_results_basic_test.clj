@@ -112,6 +112,29 @@
   (select-view! "Table View")
   (is (= 1 (.count (w/-query ".custom-query-results .ls-table-row")))))
 
+(deftest query-value-clojure-destructuring-does-not-create-pages-test
+  (testing "updateBlock on a query value does not parse [[destructuring]] as page refs"
+    (util/goto-journals)
+    (let [page (ls-api-call! :editor.getCurrentPage)
+          page-name (get page "name")
+          query-class (ls-api-call! :editor.getTag "logseq.class/Query")
+          query-class-id (get query-class "id")
+          block (ls-api-call! :editor.appendBlockInPage page-name "Query block"
+                              {:properties {:block/tags #{query-class-id}}})
+          query-id (get block ":logseq.property/query")
+          destructuring "(for [[t]] [:span t])"
+          slash-title "(for [[a b] xs] [:span (/ a b)])]]"]
+      (is (some? query-id))
+      (ls-api-call! :editor.updateBlock query-id destructuring)
+      (is (nil? (ls-api-call! :editor.getPage "t"))
+          "Clojure destructuring must not create a ghost page")
+      (is (= destructuring
+             (get (ls-api-call! :editor.getBlock query-id) "title")))
+      (ls-api-call! :editor.updateBlock query-id slash-title)
+      (is (= slash-title
+             (get (ls-api-call! :editor.getBlock query-id) "title"))
+          "A [[.../...]] span in query/view code must save without Page name can't include /"))))
+
 (deftest query-set-literals-do-not-create-tags-test
   (seed-journals!)
   (is (nil? (ls-api-call! :editor.getTag "{")))

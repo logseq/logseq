@@ -65,7 +65,8 @@
 (defn- parse-new-input-block!
   [conn block options]
   (let [existing (when-let [id (:block/uuid block)] (d/entity @conn [:block/uuid id]))
-        block (merge (select-keys existing [:logseq.property.node/display-type])
+        block (merge (select-keys existing [:logseq.property.node/display-type
+                                            :logseq.property/created-from-property])
                      (dissoc block :block/refs))
         parsed (if (plain-input? block)
                  (assoc block :block/refs [] :block/tags [])
@@ -88,7 +89,10 @@
                             (:block/tags parsed))]
     ;; Desktop applies explicit metadata after parsing. Keep it alongside
     ;; canonical inline tags, including stable UUIDs in semantic history.
-    (assoc parsed :block/tags (vec (distinct (concat (:block/tags block) resolved-tags))))))
+    ;; created-from-property is parse-only so query values skip [[page ref]] extraction.
+    (-> parsed
+        (assoc :block/tags (vec (distinct (concat (:block/tags block) resolved-tags))))
+        (dissoc :logseq.property/created-from-property))))
 
 (defn- parse-input-op!
   [conn [op args :as entry] options]

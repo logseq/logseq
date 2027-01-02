@@ -16,6 +16,7 @@
             [logseq.db.frontend.content :as db-content]
             [logseq.db.frontend.db :as db-db]
             [logseq.db.frontend.entity-util :as entity-util]
+            [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.page :as outliner-page]
@@ -333,10 +334,11 @@
       {:block/uuid (:block/uuid page)
        :block/title (:block/title page)})))
 
-(defn- prepare-block-title! [conn e2ee? title]
+(defn- prepare-block-title! [conn e2ee? title existing]
   ;; E2EE titles are opaque ciphertext packages — they contain no resolvable
   ;; [[refs]] (and transit punctuation must never be parsed as refs).
-  (if e2ee?
+  ;; Query property values are DSL/Clojure/EDN, so [[...]] is not a page ref.
+  (if (or e2ee? (db-property/query-property-value-block? existing))
     {:block/title title}
     (let [refs (->> (page-ref-values title)
                   (keep #(resolve-page-ref! conn %))
@@ -373,7 +375,7 @@
   (let [id (if-let [value (:uuid node)] (uuid (string/lower-case value)) (random-uuid))]
     (if (d/entity @conn [:block/uuid id])
       {:block/uuid id}
-      (assoc (prepare-block-title! conn e2ee? (:title node)) :block/uuid id))))
+      (assoc (prepare-block-title! conn e2ee? (:title node) nil) :block/uuid id))))
 
 (defn- insert-tree! [conn target nodes position e2ee?]
   (let [nodes (vec nodes)
@@ -721,7 +723,7 @@
         (http/bad-request "invalid block-id or title")
         (do
           (authored-write! conn creator (fn [actor-conn] (outliner-core/save-block! actor-conn
-                                     (assoc (prepare-block-title! actor-conn e2ee? (:title body))
+                                     (assoc (prepare-block-title! actor-conn e2ee? (:title body) block)
                                             :block/uuid (:block/uuid block))
                                      :encrypted-title? e2ee? :encrypted-name (:name body))))
           (broadcast-change! self)
