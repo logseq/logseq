@@ -7979,15 +7979,21 @@ let test_tag_alias_completion (h : host) =
       ; W.kw "block/title", W.String "Project"
       ; W.kw "block/alias", W.List [ alias ] ]
   in
+  let class_reads = ref 0 in
+  let private_row = W.Map [W.kw "db/id", W.Int 100; W.kw "db/ident", W.kw "logseq.class/Journal";
+    W.kw "block/title", W.String "Journal"] in
   ignore (Fake_worker.install (fun name args ->
     match name with
-    | "thread-api/get-all-classes" -> W.List [class_row]
+    | "thread-api/get-all-classes" -> incr class_reads; W.List [class_row; private_row]
     | "thread-api/get-case-page" -> alias
     | "thread-api/convert-page-to-tag" -> converted := true; W.Nil
     | _ -> worker_handler h name args));
   set_editing ~uuid:"b1" ~buffer:"Notes #Mile " ~caret:12 ~base:"";
   Popups_state.open_ac ~tpos:6 ~autopair:false popup Popups_state.Tag_search;
   let* () = h.wait_ms 25 in
+  check "Tag completion reads classes once and keeps private names out of suggestions"
+    (!class_reads = 1 && List.mem "Journal" !(popup.tag_exact_titles)
+     && List.length !(popup.tag_titles) = 2);
   (match (Popups_state.get popup).Popups_state.ac with
    | Some ac ->
        Popups_state.ac_update popup ac "Mile ";
