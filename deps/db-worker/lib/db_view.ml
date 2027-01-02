@@ -1261,6 +1261,9 @@ let js_str (v : value) : string =
 
 let lowercase = Unicode.lowercase
 
+let normalize_value_for_sort (v : value) : value =
+  match v with String s -> String (lowercase s) | _ -> v
+
 let vmap_get (k : attr) (kvs : (value * value) list) : value option =
   List.find_map
     (fun (key, v) ->
@@ -1629,7 +1632,7 @@ let get_value_for_sort db (property : entity option) (db_ident : attr) :
          | _ -> None)
     | None ->
         (match get_property_value e with
-         | Some v when valid_type_for_sort v -> Some v
+         | Some v when valid_type_for_sort v -> Some (normalize_value_for_sort v)
          | _ -> None)
 
 type sorting_item = { s_id : attr; s_asc : bool }
@@ -1752,7 +1755,7 @@ let sort_by_single_property db (s : sorting_item) (entities : entity list)
         | None -> false
       in
       let use_datom_sort =
-        List.mem prop_ident [ "block/updated-at"; "block/created-at"; "block/title" ]
+        List.mem prop_ident [ "block/updated-at"; "block/created-at" ]
         && (not value_type_ref)
         && List.length entities > 10000
       in
@@ -2261,6 +2264,7 @@ let attr_values_with_default db (eid : entity_id) (schema : attr_schema) : value
 
 (* view/eid-sort-value *)
 let eid_sort_value db ~empty_id (schema : attr_schema) (eid : entity_id) : value option =
+  let result =
   if schema.s_ident = "block.temp/refs-count" then
     Some (Int64 (Int64.of_int (get_block_refs_count db eid)))
   else
@@ -2323,9 +2327,13 @@ let eid_sort_value db ~empty_id (schema : attr_schema) (eid : entity_id) : value
                     else ref_value_content db id
                 | _ -> None)
              else Some v0)
+  in
+  match schema.s_closed_order with
+  | Some _ -> result
+  | None -> Option.map normalize_value_for_sort result
 
 let avet_first_window_sort_attrs =
-  [ "block/updated-at"; "block/created-at"; "block/title"; "block/name" ]
+  [ "block/updated-at"; "block/created-at" ]
 
 (* Test instrumentation: index datoms consumed by avet scans — mirrors
    cljs view_test's instrumented d/datoms / d/rseek-datoms, keyed by

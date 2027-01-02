@@ -692,7 +692,52 @@ let closed_value_popup ~on_dismiss content =
 let value_attrs attrs = ("data-tooltip", "") :: attrs
 let edit_attrs attrs = ("data-table-edit", "true") :: value_attrs attrs
 
-let value_button ?data_attrs ?(placeholder = false) ?(table_view = false) ?(panel = false) ~text ~on_press () : t =
+let numeric_value_type ty = List.mem ty [ "number"; "raw-number" ]
+
+let file_size_units = [| "B"; "KB"; "MB"; "GB"; "TB" |]
+
+let trim_fixed_number s =
+  if not (String.contains s '.') then s
+  else
+    let len = String.length s in
+    let rec zeros i =
+      if i > 0 && s.[i - 1] = '0' then zeros (i - 1) else i
+    in
+    let i = zeros len in
+    let i = if i > 0 && s.[i - 1] = '.' then i - 1 else i in
+    String.sub s 0 i
+
+let format_file_size_value value =
+  let number =
+    match value with
+    | W.Int n -> Some (float_of_int n)
+    | W.Int64 n -> Some (Int64.to_float n)
+    | W.Float n -> Some n
+    | _ -> None
+  in
+  match number with
+  | Some size when Float.is_finite size ->
+      let rec unit_index index magnitude =
+        if magnitude >= 1024. && index < Array.length file_size_units - 1
+        then unit_index (index + 1) (magnitude /. 1024.)
+        else index
+      in
+      let index = unit_index 0 (Float.abs size) in
+      let scaled = size /. Float.pow 1024. (float_of_int index) in
+      let precision =
+        if index = 0 || Float.abs scaled >= 100. then 0
+        else if Float.abs scaled >= 10. then 1
+        else 2
+      in
+      trim_fixed_number (Printf.sprintf "%.*f" precision scaled)
+      ^ " " ^ file_size_units.(index)
+  | _ -> D.value_display value
+
+let scalar_value_display ident value =
+  if ident = "logseq.property.asset/size" then format_file_size_value value
+  else D.value_display value
+
+let value_button ?data_attrs ?(placeholder = false) ?(table_view = false) ?(panel = false) ?(align_end = false) ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
      batch, so keep a label plus the cljs "Empty" placeholder *)
@@ -710,9 +755,10 @@ let value_button ?data_attrs ?(placeholder = false) ?(table_view = false) ?(pane
   Ui_components.with_props
     ([Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400]
      @ if panel then [Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5rem"] else [])
-    (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
+    (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0
+       ~text_alignment:(if align_end then `end_ else `start) ~label:text
        ~style_class:(if empty then "pv-scalar pdf-export-exclude" else "pv-scalar")
-       ~main:`start ~min_height:0 ?min_width:(if table_view then Some 0 else None) ~padding:0
+       ~main:(if align_end then `end_ else `start) ~min_height:0 ?min_width:(if table_view then Some 0 else None) ~padding:0
        ~foreground:"var(--ls-primary-text-color)"
        ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [content])
 
@@ -799,7 +845,8 @@ let scalar_edit_cell ?bind_edit ?(panel = false) ?(register_control = true) ?(bo
   let display =
     let on_press _ = open_editor ~steal:true () in
     if initial = "" then empty_value_button row ~on_press ()
-    else value_button ~panel ~table_view ~text:initial ~on_press ()
+    else value_button ~panel ~table_view ~align_end:(numeric_value_type (D.row_type row'))
+        ~text:initial ~on_press ()
   in
   let display = if bottom_pill then
       Ui_components.with_props [Ui_components.Prop.height 20;
@@ -846,6 +893,7 @@ let scalar_edit_cell ?bind_edit ?(panel = false) ?(register_control = true) ?(bo
           (Ui_components.text_field ~height:(if bottom_pill then 20 else 28) ~padding_vertical:0
             ?min_width:(if bottom_pill then Some 48 else None)
             ?padding_horizontal:(if bottom_pill then Some 4 else None)
+            ~data_attrs:(if numeric_value_type (D.row_type row') then [ "style", "text-align:right" ] else [])
             ~autofocus:true ~submit_on_blur:true
             ~accessibility_identifier:field_id
             ~text:(reactive Fun.id (Signal.value buffer))
@@ -2799,7 +2847,12 @@ let rec view ?bind_edit ?bind_toggle ?panel_active ?(register_control = true) ?(
           | None -> Logseq_el.fragment (Render_inline.parse (D.value_display value)))
       | _ -> Logseq_el.fragment (Render_inline.parse (D.value_display value))
     in
-    display (D.row_effective_value row')
+    let value = D.row_effective_value row' in
+    if numeric_value_type ty then
+      Lui_elements.row ~grow:1. ~min_width:0 ~main:`end_
+        [ text ~value:(scalar_value_display ident (D.untag value)) ~white_space:`nowrap
+            ~overflow:`hidden ~text_overflow:`ellipsis [] ]
+    else display value
   else
     let cell =
     if ident = "logseq.property/icon" then icon_view ~register_control ctx row'
