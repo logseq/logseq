@@ -2504,6 +2504,23 @@ test('native-split-terminal-selection', { skip: process.platform !== 'darwin' },
     assert.equal(raw(), text + '\x03', 'pane shortcuts must not send escape sequences');
   }));
 
+test('opening the split picker loads the existing page once', () => withHost(async fixture => {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  await waitFor('journal', 15000, async () => (await send('state')).journalsStatus === 'loaded');
+  await send('navigate', { path: '#/page/Contents' });
+  await waitFor('Contents', 10000, async () => (await send('state')).page?.title === 'Contents');
+  await waitFor('Contents placeholder', 5000, async () => {
+    const { uuid } = (await send('state')).page;
+    return (await send('tree', { visible: true })).nodes.some(n => n.parentBlockUuid === uuid);
+  });
+  const reads = () => readFileSync(join(dirname(fixture.socketPath), 'host.log'), 'utf8')
+    .match(/invoke thread-api\/get-page-blocks-tree\b(?! done)/g)?.length ?? 0;
+  const before = reads();
+  await send('click', { target: { identifier: 'split-add' } });
+  await splitInput(send);
+  assert.equal(reads() - before, 1);
+}, { prepare: () => ({ LOGSEQ_BOOT_TRACE: '1' }) }));
+
 test('New split offers Contents before searching or visiting the page', () => withHost(async fixture => {
   const send = (op, fields) => request(fixture, op, fields);
   const nodes = async () => (await send('tree', { visible: true })).nodes;

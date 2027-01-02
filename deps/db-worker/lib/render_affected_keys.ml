@@ -116,9 +116,6 @@ let tagged_with_ident (e : entity) (ident : string) : bool =
   | Some tag_id ->
       List.exists (fun id -> id = tag_id) (entity_ref_ids e "block/tags")
 
-let page_e (e : entity) : bool =
-  match Ldb.value e "block/name" with Some (String _) -> true | _ -> false
-
 let journal_e (e : entity) : bool =
   Ldb.value e "block/journal-day" <> None
   || tagged_with_ident e "logseq.class/Journal"
@@ -250,8 +247,9 @@ let page_membership_key db_before db_after datoms : Wire.t list =
     List.exists
       (fun (d : datom) ->
          in_attrs d.a page_membership_attrs
-         && (in_attrs d.a page_identity_attrs
-             || entity_before_or_after page_e db_before db_after d.e))
+         && (d.a = "block/name"
+             || first_value_at db_before d.e "block/name" <> None
+             || first_value_at db_after d.e "block/name" <> None))
       datoms
   in
   if hit then [ k "page-membership" ] else []
