@@ -8,9 +8,13 @@
    the platform can update in place (text content, input value, checkbox
    state, progress) are lensed into the surface signal as reactive props,
    so a plugin re-render that only changes values never remounts nodes —
-   in particular a focused input keeps focus while typing. Changes to any
-   static prop (styles, layout, labels without signal variants) or to the
-   tree shape change the fingerprint and remount the panel. *)
+   in particular a focused input keeps focus while typing. Column, Row, and
+   Grid reconcile their children independently via Lui_elements.keyed
+   (by Node_key when keyed, Child_index when positional), and Canvas
+   reconciles its positioned children by key, so list updates — including
+   crossing zero keyed children — keep enclosing scrolls and surviving
+   siblings mounted. Changes to static container props or non-container
+   tree shape change the fingerprint and remount only the affected subtree. *)
 
 open Lui_elements
 
@@ -154,9 +158,6 @@ let rec subtree_has_canvas node =
   | Text _ | Navigation _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
 
-let container_has_keyed_children children =
-  Array.exists (fun child -> Option.is_some (Plugin_ui.node_key child)) children
-
 let rec fingerprint node buffer =
   let open Plugin_ui in
   let str s = Buffer.add_string buffer s in
@@ -166,20 +167,16 @@ let rec fingerprint node buffer =
   let flt v = str (string_of_float v) in
   let color c = num (String.length c); chr ':'; str c in
   let fingerprint_children children =
-    if container_has_keyed_children children then begin
-      (* Keyed container children reconcile independently through
-         Lui_elements.keyed, so inserting, removing, reordering or mutating
-         one child leaves ancestor containers (and any enclosing Scroll)
-         mounted. The canvas presence bit stays part of the container
-         fingerprint so ancestor flex_fill still reacts if a canvas mounts
-         or unmounts inside a keyed child. *)
-      chr 'k';
-      chr (if Array.exists subtree_has_canvas children then '1' else '0')
-    end else begin
-      chr 'u';
-      num (Array.length children);
-      Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-    end
+    (* Column, Row, and Grid children reconcile independently through one
+       unified Lui_elements.keyed collection (Node_key for keyed children,
+       Child_index for positional children). Keeping the container's own
+       fingerprint independent of its children means inserting, removing,
+       reordering, or crossing the 0 <-> 1 keyed-children boundary never
+       remounts the container, an enclosing Scroll, or unchanged siblings
+       such as a focused search input. Only the nested canvas presence bit
+       stays part of the container fingerprint so ancestor flex_fill reacts
+       if a canvas mounts or unmounts inside a descendant. *)
+    chr (if Array.exists subtree_has_canvas children then '1' else '0')
   in
   let inline_fp run =
     match run with
@@ -1225,13 +1222,7 @@ let sidebar_fingerprint (node : Plugin_ui.node) =
     | Grid g -> Grid {g with children = [||]}
     | Scroll s -> Scroll {s with child = Divider}
     | other -> other in
-  let keyed_flag = match inner with
-    | Column c -> container_has_keyed_children c.children
-    | Row r -> container_has_keyed_children r.children
-    | Grid g -> container_has_keyed_children g.children
-    | _ -> false in
-  (if keyed_flag then "k" else "u")
-  ^ (if subtree_has_canvas node then "1" else "0")
+  (if subtree_has_canvas node then "1" else "0")
   ^ fingerprint_string shape
 
 let render_input ~multiline ~search ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit () =
@@ -1319,13 +1310,7 @@ let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_
          render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s (path @ [segment]) (scale_node zoom child))]
   in
   let render_container_children container_kind children =
-    if container_has_keyed_children children then
-      render_keyed_children container_kind children
-    else if sidebar && path = [] then
-      render_sidebar_children ()
-    else
-      List.mapi (fun index child -> render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
-        (Array.to_list children)
+    render_keyed_children container_kind children
   in
   let render_scroll_child child =
     if sidebar && path = [] then
@@ -1370,12 +1355,17 @@ let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_
         Option.iter (fun deadline -> deadline := Ui_services.time_now () +. 250.) navigation_deadline;
         fire (function Button button -> button.on_navigate | _ -> None) (json_string "key" key)) on_navigate in
       let render label =
-        content_sized_button children
+        let current_children =
+          match at_path (Signal.get tree_s) path with
+          | Some (Button button) -> Array.map (scale_node zoom) button.children
+          | _ -> children
+        in
+        content_sized_button current_children
           (render_button ~sidebar ?navigate ?autofocus ~label ~variant ~icon
             ~on_press:(fun () ->
               fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
             (List.mapi (fun index child -> render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
-               (Array.to_list children))) in
+               (Array.to_list current_children))) in
       scoped (fun ctx ->
         let current = Logseq_el.own ctx (Signal.map (fun tree ->
           match at_path tree path with Some (Button b) -> b.label | _ -> label) tree_s) in
