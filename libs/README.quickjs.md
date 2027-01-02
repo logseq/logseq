@@ -465,6 +465,17 @@ Set `multiline: true` on `ui.input` for a growing text area. With an
 `onSubmit` handler, Enter submits and Shift+Enter adds a line. Moving
 focus to another control does not submit.
 
+`ui.column` and `ui.row` accept `minWidth`, `minHeight`, `maxHeight`, and
+`flexBasis` (integer logical pixels `0`–`4096`), `grow` (`0`–`16`), and
+`cross: 'start' | 'center' | 'end' | 'stretch'`. `ui.grid` also accepts
+`cross`, `minWidth`, `minHeight`, and `grow`. Explicit `grow`, `minWidth`,
+and `minHeight` take precedence over the host's canvas-ancestor flex fill.
+
+`ui.text` accepts `strikethrough` (boolean), `maxLines` (`1`–`64`),
+`whiteSpace` (`'normal' | 'nowrap' | 'pre-wrap'`), and `ellipsis` (boolean;
+clips overflow to enable single-line or clamped ellipsis). Inline text runs
+in `ui.richText` also accept `strikethrough`.
+
 ### Batch vector shapes on a canvas
 
 Use `ui.paintLayer({ key, shapes, x?, y? })` inside `ui.canvas` to draw
@@ -491,7 +502,7 @@ and `path` require at least one of `fill` or `stroke`; `strokeWidth`
 defaults to `1` and must be in `(0, 64]`. Panning, zooming and updating
 `shapes` update the mounted paint node in place without remounting, and
 SVG export emits native `<circle>`, `<rect>`, `<line>` and `<path>`
-elements.
+elements. The entire tree must still fit the host’s `setUiTree` wire budget.
 
 ### Render a custom sidebar
 

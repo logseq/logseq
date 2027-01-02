@@ -60,7 +60,7 @@ let open_graph ?(drain = true) repo =
     boot_mark "create-or-open issued";
     let* _ =
       Runtime.invoke2 "thread-api/create-or-open-db" (Wire.String repo)
-        (Wire.Map [])
+        (Wire.Map [ Wire.kw "return-schema?", Wire.Bool false ])
     in
     boot_mark "create-or-open replied";
     Sdk_config.read_config repo
@@ -89,6 +89,7 @@ let create_graph ?(remote = false) ?(background = false) ?(create_only = false) 
       (Wire.Map
          ([ (Wire.kw "config", Wire.String default_config)
           ; (Wire.kw "graph-git-sha", Wire.String (Version.revision ()))
+          ; (Wire.kw "return-schema?", Wire.Bool false)
           ]
           @ (match import_type with
              | Some import_type -> [ (Wire.kw "import-type", Wire.Keyword import_type) ]

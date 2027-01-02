@@ -293,7 +293,7 @@ let prepare st layout ready =
         let pending = ref true in
         let go () = if !pending then begin
           pending := false;
-          ready ();
+          Runtime.publish_together ready;
           Hashtbl.reset prepared
         end in
         ignore (Ui_services.timers_timeout go 200);

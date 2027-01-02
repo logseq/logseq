@@ -83,6 +83,41 @@ let test_delete_rewrites_only_node_references () =
   check "only bracketed node references are rewritten on deletion"
     (Ldb.string_value result "block/title" = Some ("Target " ^ literal ^ " Target"))
 
+let test_delete_sparse_refs () =
+  let open Db_test_util in
+  let conn = create_conn_with_blocks ~pages_and_blocks:
+    [ { page = { default_page with pg_title = Some "Page" };
+        blocks = List.map (fun title -> { default_block with b_title = Some title })
+          ["First"; "Second"; "A"; "B"] } ] () in
+  let find title = Option.get (find_block_by_content (db_of conn) title) in
+  let first = find "First" and second = find "Second" and a = find "A" and b = find "B" in
+  let link block = Page_ref.to_page_ref (Option.get (Ldb.uuid_value block "block/uuid")) in
+  ignore (Datascript.transact_conn conn
+    [ Add (Entity_id first.id, "block/title", String ("nested " ^ link second));
+      Add (Entity_id first.id, "block/refs", ref_of second);
+      Add (Entity_id a.id, "block/title", String (link first));
+      Add (Entity_id a.id, "block/refs", ref_of first);
+      Add (Entity_id b.id, "block/title", String (link second));
+      Add (Entity_id b.id, "block/refs", ref_of second) ]);
+  let db = db_of conn in
+  let tx = [retract_entity first.id; retract_entity second.id] in
+  let cleanup = update_refs_history db tx in
+  let retracts = List.filter_map (function
+    | Retract (Entity_id id, "block/refs", Some (Ref target)) -> Some (id, target)
+    | _ -> None) cleanup in
+  check "only surviving reference edges need retraction"
+    (retracts = [a.id, first.id; b.id, second.id]);
+  let wire = Db_transact.update_refs_history db
+    (List.map (fun e -> Wire.Array [Wire.Keyword "db/retractEntity"; Wire.Int e.id]) [first; second]) in
+  let verify label ops =
+    let updated = Datascript.db_with (tx @ ops) db in
+    let title e = Ldb.string_value (ent_of_ref_exn updated (Entity_id e.id)) "block/title" in
+    check (label ^ " rewrites inlined titles in deletion order")
+      (title a = Some "nested Second" && title b = Some "Second")
+  in
+  verify "native" cleanup;
+  verify "wire" (Db_transact.tx_ops_of_tx_data db wire)
+
 let test_delete_rewrites_edited_title () =
   let open Db_test_util in
   let conn = create_conn_with_blocks ~pages_and_blocks:
@@ -602,6 +637,14 @@ let test_latest_journals_stays_within_journal_day_index () =
       ()
   in
   let db = db_of conn in
+  let page = Option.get (find_page_by_title db "Alias target") in
+  let without_updates =
+    Datascript.db_with [ RetractAttr (Entity_id page.id, "block/updated-at") ] db in
+  check "recent pages exclude titles without an update time"
+    (List.for_all (fun e -> e.id <> page.id)
+       (Common_initial_data.get_recent_updated_pages without_updates));
+  check "journal view excludes future and non-journal datoms"
+    (List.map snd (Db_view.latest_journal_day_pairs db) = [Int64 20240101L]);
   let future_e =
     Option.get
       (Seq.uncons
@@ -1289,6 +1332,7 @@ let test_scheduled_deadline_range_tz_fixtures () =
 
 let cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "delete-rewrites-only-node-references" `Quick test_delete_rewrites_only_node_references;
+    Alcotest.test_case "delete-sparse-refs" `Quick test_delete_sparse_refs;
     Alcotest.test_case "delete-rewrites-edited-title" `Quick test_delete_rewrites_edited_title;
     Alcotest.test_case "delete-blocks-removes-reactions" `Quick test_delete_blocks_removes_reactions;
     Alcotest.test_case "delete-blocks-expands-property-value-children" `Quick test_delete_blocks_expands_property_value_children;

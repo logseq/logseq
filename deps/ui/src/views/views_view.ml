@@ -982,7 +982,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
              let effective_visible_rows =
                match visible_rows, inst.V.kind, data with
                | Some limit, _, _ -> Some limit
-               | None, (V.KQuery _ | V.KTagPage _ | V.KPropertyPage _), Wr.VFlat _
+               | None, (V.KQuery _ | V.KTagPage _ | V.KPropertyPage _), _
                  when state.V.display_type = "table" && state.V.query_view = None
                       && List.length uuids > 24 ->
                    Some 24
@@ -994,6 +994,14 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                  when state.V.display_type = "table" && state.V.query_view = None ->
                    remaining_rows := List.drop limit uuids;
                    List.take limit uuids
+               | Some limit, (Wr.VGrouped _ | Wr.VGroupedList _)
+                 when limit > 0 && not (ref_kind inst) && state.V.display_type = "table"
+                      && state.V.query_view = None && List.length row_uuids > limit ->
+                   let first = Wr.row_window data ~start:0 ~stop:limit in
+                   let initial = first.rows @ first.headers in
+                   let loaded = V.Sset.of_list initial in
+                   remaining_rows := List.filter (fun id -> not (V.Sset.mem id loaded)) uuids;
+                   initial
                | _ -> uuids in
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
@@ -1359,7 +1367,10 @@ let configured_query ~(page : Model.page) query : t =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
       Views_query.run ~page_title:page.page_title ~built_in:true ~resume inst
-        (load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst)
+        (fun configure ->
+          if Runtime.signal_get collapsed then
+            V.update inst (fun s -> { (configure s) with V.loading = false; data = Wr.VEmpty })
+          else load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst configure)
     end in
   let refresh_now () =
     cancel_pending ();
@@ -1383,11 +1394,17 @@ let configured_query ~(page : Model.page) query : t =
           cancel_pending ();
           refresh ~resume:(fun task -> if Ui_effect.alive ctx.Lui_ui.ui_scope then task ()) ()
       | _ -> ())));
-  let sub = Runtime.on_sync (fun _ -> refresh_when_idle ()) in
+  let sub = Runtime.on_sync (fun affected ->
+    if not (Runtime.signal_get collapsed) || V.data_watch_hit inst affected then refresh_when_idle ()) in
   ignore (Signal.own ctx.Lui_ui.ui_scope
     (Signal.subscribe ~emit_initial:false (Runtime.model_signal ()) (fun model ->
       if model.Model.context_revision <> !(inst.V.data_context_revision) then
-        refresh_when_idle ())));
+        (* The same splice can notify sync subscribers later in this turn.
+           Their fetch already uses the new model. A standalone publication
+           must still replace a request invalidated by its context change. *)
+        ignore (Ui_effect.timeout ~scope:ctx.ui_scope 0 (fun () ->
+          if (Runtime.model ()).Model.context_revision <> !(inst.V.data_context_revision)
+          then refresh_when_idle ())))));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     clear_collapse_timer ();
     cancel_pending ();
@@ -1866,11 +1883,13 @@ let load_more_rows inst =
 
 (* Fetch the unwindowed resource for destructive actions without replacing
    the visible prefix or hydrating the entire graph into the viewport. *)
-let ensure_full_action_rows inst on_done =
+let ensure_full_action_rows ?current inst on_done =
   let context_revision = (Runtime.model ()).Model.context_revision in
   let repo = Db.repo () in
   let route = Runtime.route () in
-  let gen = !(inst.V.data_gen) in
+  let current = match current with
+    | Some check -> check
+    | None -> let gen = !(inst.V.data_gen) in fun () -> V.fetch_fresh inst gen in
   let view_uuid = (V.get inst).V.view_uuid in
   let full_ctx () =
     match V.ctx_of inst with
@@ -1886,7 +1905,7 @@ let ensure_full_action_rows inst on_done =
   let fresh () =
     (Runtime.model ()).Model.context_revision = context_revision
     && Db.repo () = repo && Runtime.route () = route
-    && V.fetch_fresh inst gen
+    && current ()
     && (V.get inst).V.view_uuid = view_uuid
     && full_ctx () = ctx
   in
@@ -2064,7 +2083,7 @@ let install_ops () =
    the same context share their source editor and function macro results. *)
 (* A primed query is not live until it mounts, so it cannot observe database
    changes itself. Its first mount reuses the result only when none arrived. *)
-let view_data_revision = ref 0
+let view_data_revision = V.view_data_revision
 let primed_queries : (int, int) Hashtbl.t = Hashtbl.create 8
 
 let take_primed inst =
@@ -2469,12 +2488,12 @@ let refresh_live_insts affected =
       pending_refresh_keys := [];
       pending_refresh_unknown := false;
       Hashtbl.iter (fun _ inst ->
-        if V.resource_watch_hit inst affected then
-          let data_hit = V.data_watch_hit inst affected in
+        let catalog_hit = V.catalog_watch_hit inst affected in
+        let data_hit = V.data_watch_hit inst affected in
+        if catalog_hit || data_hit then
           match inst.V.kind with
-          | V.KQuery _ ->
-              (* Query settings live on the query block, which refresh already reads. *)
-              refresh inst
+          | V.KQuery _ -> refresh inst
+          | _ when not catalog_hit && (V.get inst).V.view_uuid <> "" -> refresh inst
           | _ ->
               load_views inst ~on_done:(fun () ->
                 if Hashtbl.mem live inst.V.id then begin

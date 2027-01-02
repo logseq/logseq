@@ -7,6 +7,10 @@ type text_style = {
   color : color option;
   mono : bool;
   align : string option;
+  strikethrough : bool;
+  max_lines : int option;
+  white_space : string option;
+  ellipsis : bool;
 }
 type overlay_alignment =
     Top_leading
@@ -96,21 +100,27 @@ type node =
       padding_vertical : int option; main : string option;
       cross : string option; background : color option;
       border_color : color option; border_width : int; corner_radius : int;
-      shadow : bool; width : int option; max_width : int option;
-      height : int option; width_viewport : float option;
-      height_viewport : float option; shrink : float option;
+      shadow : bool; width : int option; min_width : int option;
+      max_width : int option; height : int option; min_height : int option;
+      max_height : int option; width_viewport : float option;
+      height_viewport : float option; grow : float option;
+      shrink : float option; flex_basis : int option;
       children : node array;
     }
   | Row of { gap : int; padding : int; padding_horizontal : int option;
       padding_vertical : int option; main : string option;
       cross : string option; background : color option;
       border_color : color option; border_width : int; corner_radius : int;
-      shadow : bool; width : int option; max_width : int option;
-      height : int option; width_viewport : float option;
-      height_viewport : float option; shrink : float option;
+      shadow : bool; width : int option; min_width : int option;
+      max_width : int option; height : int option; min_height : int option;
+      max_height : int option; width_viewport : float option;
+      height_viewport : float option; grow : float option;
+      shrink : float option; flex_basis : int option;
       flex_wrap : bool; children : node array;
     }
-  | Grid of { columns : int; gap : int; padding : int; children : node array;
+  | Grid of { columns : int; gap : int; padding : int;
+      cross : string option; min_width : int option; min_height : int option;
+      grow : float option; children : node array;
     }
   | Scroll of { child : node; viewport : ([ `Start | `End ] * int) option; orientation : scroll_orientation; }
   | Divider
@@ -159,7 +169,7 @@ and inline_target =
   | Inline_block of string
 and inline_run =
     Inline_text of { text : string; bold : bool; italic : bool;
-      background : color option;
+      strikethrough : bool; background : color option;
     }
   | Inline_link of { text : string; badge : bool; target : inline_target; }
   | Inline_image of { url : string; alt : string; width : int option;

@@ -55,17 +55,10 @@ let lookup_title uuid =
            let key = repo, uuid in
            if not (Hashtbl.mem title_pending key) then begin
              Hashtbl.add title_pending key ();
-             let open Js.Promise in
-             ignore (Render_inline.ref_meta_for_edit repo uuid
-               |> then_ (fun result ->
-                 Hashtbl.remove title_pending key;
-                 if Option.is_some result && st.repo = Some repo then
-                   Runtime.signal_set st.gen (Runtime.signal_get st.gen + 1);
-                 resolve ())
-               |> catch (fun error ->
-                 Hashtbl.remove title_pending key;
-                 Ui_services.log_error ("Workspace title lookup failed", error);
-                 resolve ()))
+             Render_inline.queue_workspace_title repo uuid (fun found ->
+               Hashtbl.remove title_pending key;
+               if found && st.repo = Some repo then
+                 Runtime.signal_set st.gen (Runtime.signal_get st.gen + 1))
            end;
            None)
   | _ -> None

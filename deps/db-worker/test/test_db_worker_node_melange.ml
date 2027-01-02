@@ -1202,7 +1202,8 @@ let () =
                          , Wire.Array
                              [ str repo
                              ; kvs
-                                 [ "datoms", Wire.Array []
+                                 [ "return-schema?", Wire.Bool false
+                                 ; "datoms", Wire.Array []
                                  ; "sync-download-graph?", Wire.Bool true ] ] ))
                       true;
                  stop_daemon_opt daemon
@@ -1231,7 +1232,7 @@ let () =
                |> Fest.equal
                     (List.nth !invoke_calls 1
                      = ( "thread-api/create-or-open-db"
-                       , Wire.Array [ str repo; Wire.Map [] ] ))
+                       , Wire.Array [ str repo; kvs [ "return-schema?", Wire.Bool false ] ] ))
                     true;
                stop_daemon_opt daemon)));
 
@@ -1273,7 +1274,7 @@ let () =
                     (!invoke_calls
                      = [ ("thread-api/init", Wire.Array [])
                        ; ( "thread-api/create-or-open-db"
-                         , Wire.Array [ str repo; Wire.Map [] ] ) ])
+                         , Wire.Array [ str repo; kvs [ "return-schema?", Wire.Bool false ] ] ) ])
                     true;
                stop_daemon_opt daemon)));
 
@@ -1296,7 +1297,7 @@ let () =
           |> Fest.equal
                (List.nth !invoke_calls 1
                 = ( "thread-api/create-or-open-db"
-                  , Wire.Array [ str repo; Wire.Map [] ] ))
+                  , Wire.Array [ str repo; kvs [ "return-schema?", Wire.Bool false ] ] ))
                true;
               Fest.expect
               |> Fest.equal

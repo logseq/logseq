@@ -125,3 +125,4 @@ val initial_journal_window :
 val find_block :
   t -> scope:string -> uuid:String.t -> (int * block_row) option
 val key_for_uuid : t -> scope:string -> uuid:String.t -> string option
+val first_block_for_uuid : t -> string -> block_row option
