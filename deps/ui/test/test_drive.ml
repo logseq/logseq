@@ -3277,6 +3277,12 @@ let test_journal_reference_remount () =
     let* () = Properties_state.prime_tree_areas ~current:(fun () -> true) [embed] in
     check "Embedded journal children are primed before they first appear"
       (!areas = [W.Uuid sdk_u1]);
+    let background = {(block "pending-area") with block_db_collapsable=true} in
+    Properties_state.prime_tree_in_background [background];
+    Properties_state.refresh_affected [Subs_state.watch_key_uuid "entity" "other-note"];
+    let* () = (edit_flow_host ()).wait_ms 110 in
+    check "Unrelated edits preserve scheduled property prefetches"
+      (!areas = [W.Uuid "pending-area"]);
     let linked = W.Uuid sdk_u1 in
     let* unsaved = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~owner:linked ~kind in
     check "A journal prepares backlinks without starting default view creation"

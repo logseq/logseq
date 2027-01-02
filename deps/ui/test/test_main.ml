@@ -8328,6 +8328,38 @@ let test_views_table2 () =
 
 (* ---- Properties_data pure helpers ---- *)
 
+let test_checkbox_batch ~finish =
+  let open Promise_ext in
+  let worker = !Runtime.worker and model = !model_stub in
+  model_stub := { model with repo = Some "checkbox-test" };
+  let calls = ref [] in
+  ignore (Fake_worker.install (fun name args ->
+    calls := name :: !calls;
+    match name, args with
+    | "thread-api/pull-many", [_; _; Wire.Array ids] ->
+        Wire.Array (List.map (function
+          | Wire.List [_; Wire.Uuid "task"] ->
+              wmap ["db/id", Wire.Int 1; "block/tags", Wire.Array [
+                wmap ["db/id", Wire.Int 2;
+                      "logseq.property/checkbox-display-properties", Wire.Array [Wire.Int 3];
+                      "logseq.property/choice-exclusions", Wire.Array [wmap ["db/id", Wire.Int 4]]]]]
+          | _ -> Wire.Nil) ids)
+    | _ -> Wire.Nil));
+  ignore (
+    let* scopes = Js.Promise.all (Array.map (fun uuid ->
+      Properties_data.choice_checkbox_scope uuid 3) [| "task"; "other"; "task" |]) in
+    ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
+    let* disconnected = Properties_data.choice_checkbox_scope "task" 3 in
+    check "Closing a graph before a checkbox batch returns leaves the picker visible"
+      (disconnected = None);
+    Runtime.worker := worker;
+    model_stub := model;
+    check "Checkbox controls share a single worker request" (!calls = ["thread-api/pull-many"]);
+    check "Each checkbox keeps its own tag settings and exclusions"
+      (scopes = [| Some ([1; 2], [4]); None; Some ([1; 2], [4]) |]);
+    finish ();
+    Js.Promise.resolve ())
+
 let test_props_data () =
   let row =
     wmap
@@ -9134,6 +9166,7 @@ let () =
     [ (* Run before other scenarios queue debounced, global property refreshes. *)
       Shared_ui_regression_test.task_history_refetch_on_enable
         ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+    ; test_checkbox_batch
     ; test_zip_asset_exclusions
     ; test_startup_graph_resolution
     ; test_graph_creation_and_open

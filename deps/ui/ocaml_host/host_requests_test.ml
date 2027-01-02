@@ -17562,6 +17562,11 @@ let () = with_test_entry (fun () ->
   Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
     Js.Promise.resolve (match name with
       | "thread-api/pull" | "thread-api/entity" -> !owner
+      | "thread-api/pull-many" ->
+          (match args with
+           | [_; _; Wire.Array [Wire.List [Wire.Keyword "block/uuid"; Wire.Uuid "empty-property-owner"]]] ->
+               Wire.Array [!owner]
+           | _ -> failwith "Unexpected checkbox owner")
       | "thread-api/get-property-values" -> Wire.Array [low]
       | "thread-api/get-latest-journals" -> Wire.Array []
       | "thread-api/apply-outliner-ops" ->

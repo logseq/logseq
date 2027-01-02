@@ -1972,10 +1972,12 @@ let mounted_property_value_refresh ~profile =
   let source = ref (rows "Prior value") in
   let owner = "00000000-0000-4000-8000-000000000030" in
   let states = ref [] in
+  let fetches = ref 0 in
   let session = S.mount ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
     ~view:(fun context _ _ ->
       let subscribe key =
         Properties_state.area_state context ~key ~fetch:(fun publish ->
+          incr fetches;
           publish {Properties_state.empty_area_data with rows= !source};
           Js.Promise.resolve ())
       in
@@ -1996,13 +1998,39 @@ let mounted_property_value_refresh ~profile =
     ignore (Lui_app.dispose session.S.app)) (fun () ->
     Stub_dom.set_field window "setTimeout" (fun callback _ ->
       Queue.add callback timers; Queue.length timers);
+    let drain_timers () =
+      while not (Queue.is_empty timers) do Queue.take timers () done
+    in
     check "Mounted property areas show the prior value" (titles () = [["Prior value"]; ["Prior value"]; ["Prior value"]]);
+    let lookup target =
+      let initial = !fetches in
+      Properties_state.refresh_affected [Wire.Array [Wire.kw "page-lookup"; target]];
+      drain_timers ();
+      !fetches - initial in
+    check "Unrelated UUID lookups preserve mounted property areas"
+      (lookup (Wire.Uuid "00000000-0000-4000-8000-000000000034") = 0);
+    check "Owner UUID changes refresh each property area" (lookup (Wire.Uuid owner) = 3);
+    check "Displayed UUID changes refresh each property area" (lookup (Wire.Uuid value_uuid) = 3);
+    check "Page renames can change references by name" (lookup (Wire.String "page") = 3);
+    let child = "00000000-0000-4000-8000-000000000035" in
+    let inserted ?(extra=[]) parent =
+      let initial = !fetches in
+      Properties_state.refresh_affected
+        (Wire.Array [Wire.kw "page-lookup"; Wire.Uuid child] ::
+         Wire.Array [Wire.kw "entity"; Wire.Uuid child] ::
+         Wire.Array [Wire.kw "children"; Wire.Uuid parent] :: extra);
+      drain_timers ();
+      !fetches - initial in
+    check "A new child of the page itself does not affect its properties" (inserted owner = 0);
+    check "The first child of a displayed text value refreshes its outline" (inserted value_uuid = 3);
+    check "The same paste refreshes once per area with a page membership change"
+      (inserted ~extra:[Wire.Array [Wire.kw "page-membership"]] value_uuid = 3);
     List.iter (fun title ->
       source := rows title;
       let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
       Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
       Properties_state.refresh_affected (changed value_uuid);
-      while not (Queue.is_empty timers) do Queue.take timers () done;
+      drain_timers ();
       check "Mounted property areas refresh when a displayed value block changes"
         (titles () = [[title]; [title]; [title]]))
       ("Committed value" :: unicode_texts))
