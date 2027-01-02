@@ -5406,6 +5406,10 @@ let test_pane_document () =
       ; []; [ Wire.Array [ Wire.Keyword "page-membership" ] ] ]);
   check "a pane ignores other pages"
     (not (Pane_document.affected_by (changed "entity" "other") document));
+  check "a UUID lookup for an unrelated block does not refresh the pane"
+    (not (Pane_document.affected_by (changed "page-lookup" "other") document));
+  check "page name changes refresh the pane"
+    (Pane_document.affected_by [Wire.Array [Wire.Keyword "page-lookup"; Wire.String "renamed"]] document);
   check "new rows keep the pane frame"
     (Pane_document.same_frame document { document with blocks = [ child ] });
   check "a new title replaces the pane frame"

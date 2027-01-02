@@ -11910,9 +11910,10 @@ let () = with_test_entry (fun () ->
         match method_,args with
         | "thread-api/pull",[_;_;Wire.Keyword "logseq.property/empty-placeholder"] ->
             incr placeholder_reads;Js.Promise.resolve (map ["db/id",Wire.Int 99])
-        | "thread-api/pull",[_;_;Wire.Array [Wire.Keyword "block/uuid";Wire.Uuid uuid]] ->
-            Js.Promise.resolve (if uuid="new-property-owner" then property
-              else map ["block/uuid",Wire.Uuid uuid;"block/page",Wire.Int 10])
+        | "thread-api/pull",[_;_;Wire.Array [Wire.Keyword "block/uuid";Wire.Uuid "new-property-owner"]] ->
+            Js.Promise.resolve property
+        | "thread-api/get-page-route-info",[_;Wire.Uuid uuid] when Some uuid = !inserted ->
+            Js.Promise.resolve (map ["page-uuid",Wire.Uuid uuid;"block-page-uuid",Wire.Uuid "new-property-owner"])
         | "thread-api/apply-outliner-ops",[_;Wire.Array [Wire.Array
             [Wire.Keyword "insert-blocks";Wire.Array [Wire.List [block];Wire.Uuid owner;_]]];_] ->
             writes:=(owner,block)::!writes;
