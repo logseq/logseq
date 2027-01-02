@@ -17,7 +17,9 @@ let install registry =
   Pane_plugins.register Terminal ~icon:"terminal"
     ~create:(fun () -> Layout_model.Terminal (Ui_services.env_random_uuid ()))
     (Pane_plugins.terminal_view (fun ~frame id session ->
-      frame None
+      if String.contains session ':' && not (Terminal_pane.running session)
+      then frame None (Pane_plugins.unavailable ())
+      else frame None
       (Lui_elements.column ~grow:1. ~min_height:0 ~min_width:0 ~padding_horizontal:12
         ~padding_vertical:6 [Terminal_pane.view id session])))
 
