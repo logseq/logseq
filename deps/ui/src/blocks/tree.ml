@@ -366,6 +366,13 @@ let children_container ~scope ~persist ~library uuid
 let heading_attrs (b : Model.block) =
   Option.map (fun n -> [ "data-has-heading", string_of_int n ]) (block_heading_lvl b)
 
+(* data-long-form lets block.css set long-form paragraphs like a book page. *)
+let long_form_attrs ~long_form (b : Model.block) =
+  match heading_attrs b, long_form with
+  | attrs, false -> attrs
+  | Some attrs, true -> Some (("data-long-form", "true") :: attrs)
+  | None, true -> Some [ "data-long-form", "true" ]
+
 (* -- control wrap: collapse arrow + bullet -- *)
 
 let icon_el uuid icon : t =
@@ -482,8 +489,13 @@ let bullet_tooltip (b : Model.block) =
 
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
+(* Long-form text hides its bullets unless the graph config shows them. *)
+let hide_long_form_bullet long_form =
+  long_form && not (Settings_state.config_bool "ui/show-long-form-bullets?" ~default:false)
+
 let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
-    ?(wide_order_gutter = false) ?(flat = false) ?(depth = 0) ~scope ~collapse_scope ~library uuid
+    ?(wide_order_gutter = false) ?(flat = false) ?(depth = 0) ?(long_form = false)
+    ~scope ~collapse_scope ~library uuid
     (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   Settings_state.ensure ctx;
@@ -699,7 +711,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     Ui_parts.string_prop Lui_protocol.StyleClass
                 ~value:(reactive (fun collapsed _ ->
                   bullet_cls ^ if collapsed then " bullet-closed"
-                  else if Settings_state.document_mode () then " hide-inner-bullet"
+                  else if hide_long_form_bullet long_form || Settings_state.document_mode () then " hide-inner-bullet"
                   else "") cs (Settings_state.signal ()))
                 (Ui_components.with_props
                   (if order_list then [] else
@@ -790,7 +802,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     else
       let hovered = Signal.value (Lazy.force hover) in
       let opacity collapsed hovered empty =
-        if not (hovered || collapsed) && (empty || Settings_state.document_mode ())
+        if not (hovered || collapsed) && (empty || hide_long_form_bullet long_form || Settings_state.document_mode ())
         then 0. else 1.
       in
       Ui_parts.float_prop Lui_protocol.Opacity
@@ -1428,8 +1440,9 @@ let rec block_row
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
 and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
-    ?(flat = false) ?(depth = 0) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
+    ?(flat = false) ?(depth = 0) ?(long_form = false) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
+  let long_form = long_form || b.block_long_form in
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = S.editing_occurrence ctx ~scope uuid in
   let mirror = S.mirror_occurrence ctx ~scope uuid in
@@ -1502,6 +1515,8 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
             uuid ]
   in
   (* data-has-heading feeds block.css selectors — rides ~data_attrs *)
+  (* long-form paragraphs get space between them, like a page *)
+  (if long_form then Ui_components.with_props [Ui_components.Prop.padding_bottom 10] else Fun.id)
   (row ~key:("main-" ^ key)
       ~style_class:"block-main-container" ~gap:4 ~min_height:24
               ?accessibility_identifier:(pane_row_id ~scope uuid)
@@ -1511,9 +1526,9 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
         ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
           Signal.set hover false;
           Runtime.flush ()) row_hover)
-        ?data_attrs:(heading_attrs b)
+        ?data_attrs:(long_form_attrs ~long_form b)
         [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~wide_order_gutter
-            ~flat ~depth ~scope ~collapse_scope:scope ~library uuid b
+            ~flat ~depth ~long_form ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
             (content @ reactions)
         ]))
@@ -1565,7 +1580,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
 (* keyed-row variant of row_el: the .ls-block shell is a stable node
    (keyed reconcile needs a node per item) and the content inside it is
    rebuilt only when the row's own block record changes *)
-and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
+and row_sig ?page_title ?setup ?depth_signal ~inherited_query ~inherited_long_form ?wide_order_gutter
     ?(flat = false) ~depth ~editable ~library ~virtualize ?threading ?active_chain scope
     (source : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -1629,20 +1644,23 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
          let g, i = Render_inline.invalidation () in
          (b, g, i))
          bs (S.invalidation_sig ())) in
+    let inherited = Logseq_el.own ctx
+      (Signal.map2 (fun query long_form -> query, long_form) inherited_query inherited_long_form) in
     let route_inputs = Logseq_el.own ctx
-      (Signal.map2 (fun (b, g, i) query -> b, g, i, query, false) render_inputs inherited_query) in
+      (Signal.map2 (fun (b, g, i) (query, long_form) -> b, g, i, query, long_form, false)
+         render_inputs inherited) in
     let row_inputs = match wide_order_gutter with
       | None -> route_inputs
       | Some wide -> Logseq_el.own ctx
-          (Signal.map2 (fun (b, g, i, inherited_query, _) wide ->
-             b, g, i, inherited_query, (b.Model.block_order_list = Some "number" && wide))
+          (Signal.map2 (fun (b, g, i, inherited_query, long_form, _) wide ->
+             b, g, i, inherited_query, long_form, (b.Model.block_order_list = Some "number" && wide))
              route_inputs wide) in
     [ reactive
         ~equal:
-          (fun (((a : Model.block), ga, ia, qa, wa), sa) (((b : Model.block), gb, ib, qb, wb), sb) ->
-          a == b && ga = gb && qa = qb && wa = wb && sa = sb && not (gen_bumped a ia ib))
-        (fun ((b : Model.block), _g, _i, inherited_query, wide_order_gutter) _settings ->
-          row_main ~row_hover ?page_title ?extras ?inherited_query ~wide_order_gutter
+          (fun (((a : Model.block), ga, ia, qa, la, wa), sa) (((b : Model.block), gb, ib, qb, lb, wb), sb) ->
+          a == b && ga = gb && qa = qb && la = lb && wa = wb && sa = sb && not (gen_bumped a ia ib))
+        (fun ((b : Model.block), _g, _i, inherited_query, long_form, wide_order_gutter) _settings ->
+          row_main ~row_hover ?page_title ?extras ?inherited_query ~wide_order_gutter ~long_form
             ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
         row_inputs (S.title_settings_sig ())
     ; if_
@@ -1674,11 +1692,11 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
                  | Some extras -> Option.to_list (extras.below_block b)))) bs)
     ]
       @ (if flat then []
-         else [ row_children ?setup ~inherited_query ~depth ~editable ~library ~virtualize scope bs ])
+         else [ row_children ?setup ~inherited_query ~inherited_long_form ~depth ~editable ~library ~virtualize scope bs ])
       @ row_drop_indicators ~scope
           (Option.value b0.Model.block_uuid ~default:""))))))))
 
-and row_children ?setup ~inherited_query ~depth ~editable ~library ~virtualize scope
+and row_children ?setup ~inherited_query ~inherited_long_form ~depth ~editable ~library ~virtualize scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   (* gate only on show/hide: children membership changes go through the
@@ -1704,19 +1722,27 @@ and row_children ?setup ~inherited_query ~depth ~editable ~library ~virtualize s
       match query_owner block with Some _ as owner -> owner | None -> parent)
       bs inherited_query)
   in
+  (* A long-form block shows everything below it as prose. *)
+  let inherited_long_form =
+    Logseq_el.own ctx (Signal.map2 (fun (block : Model.block) parent ->
+      parent || block.block_long_form) bs inherited_long_form)
+  in
   (if_ ~test:show_sig
-    (children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
+    (children_dom ?setup ~inherited_query ~inherited_long_form ~depth ~editable ~library ~virtualize uuid scope bs)))
 
 and block_row_sig
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
     ?(virtualize = false) ?depth_signal ?(flat = false) ?page_title ?setup ?inherited_query
-    ?threading ?active_chain ?wide_order_gutter
+    ?inherited_long_form ?threading ?active_chain ?wide_order_gutter
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
   let inherited_query = match inherited_query with
     | Some source -> source
     | None -> Signal.constant ctx.Lui_ui.ui_scheduler None in
+  let inherited_long_form = match inherited_long_form with
+    | Some source -> source
+    | None -> Signal.constant ctx.Lui_ui.ui_scheduler false in
   (reactive
      ~equal:(fun (a : Model.block) (b : Model.block) ->
        a.Model.block_is_comments_area = b.Model.block_is_comments_area)
@@ -1724,7 +1750,7 @@ and block_row_sig
        if b.Model.block_is_comments_area then
          comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
        else
-         row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter ~flat ~depth
+         row_sig ?page_title ?setup ?depth_signal ~inherited_query ~inherited_long_form ?wide_order_gutter ~flat ~depth
            ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize ?threading ?active_chain scope bs)
      bs))
 
@@ -1744,7 +1770,7 @@ and estimate_children_height (b : Model.block) : float =
 (* the content of .block-children: cljs virtualizable-block-list is the
    render-children at every nesting level — a sibling list of >=64 gets
    its own windowed list inside .blocks-list-wrap *)
-and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uuid scope
+and child_list ?setup ?inherited_query ?inherited_long_form ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let kids = S.children_of (Signal.get bs) in
@@ -1766,14 +1792,14 @@ and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uui
                | Some (uuid, target_scope) when target_scope=scope -> Some uuid
                | _ -> None) (S.editing_target_sig ()))))
            ~estimate_height:(fun block -> 32. +. estimate_children_height block)
-           ~mount:(block_row_sig ?setup ?inherited_query ~depth:(depth + 1) ~scope ~editable
+           ~mount:(block_row_sig ?setup ?inherited_query ?inherited_long_form ~depth:(depth + 1) ~scope ~editable
                      ~library ~virtualize ~wide_order_gutter)
            (Logseq_el.own ctx (Signal.map S.children_of bs)) ]
      else if virtualize && List.length kids >= 64 then
        [ Virt_list.list ~key_of:block_key ~estimate_size:(fun _ -> 32.)
            ~initial_rows:48
            ~render:(fun block ->
-             block_row_sig ?setup ?inherited_query ~scope ~editable ~depth:(depth + 1)
+             block_row_sig ?setup ?inherited_query ?inherited_long_form ~scope ~editable ~depth:(depth + 1)
                ~library ~virtualize ~wide_order_gutter:(Signal.constant ctx.Lui_ui.ui_scheduler true)
                (Signal.constant ctx.Lui_ui.ui_scheduler block))
            (Array.of_list kids) ]
@@ -1784,10 +1810,10 @@ and child_list ?setup ?inherited_query ~depth ~editable ~library ~virtualize uui
        [ Lui_elements.keyed
            ~source:(Logseq_el.own ctx (Signal.map S.children_of bs))
            ~key:block_key ~cmp:String.compare
-           ~mount:(block_row_sig ?setup ?inherited_query ~depth:(depth + 1) ~scope ~editable
+           ~mount:(block_row_sig ?setup ?inherited_query ?inherited_long_form ~depth:(depth + 1) ~scope ~editable
                      ~library ~virtualize ~wide_order_gutter) ])))
 
-and children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope
+and children_dom ?setup ~inherited_query ~inherited_long_form ~depth ~editable ~library ~virtualize uuid scope
     (bs : Model.block Signal.signal) : t =
   let b = Signal.get bs in
   children_container ~scope ~persist:true ~library uuid bs
@@ -1796,10 +1822,10 @@ and children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize u
          [ Lazy_children.lazy_children ~key:("clist-" ^ uuid) ~uuid
              ~min_height:(estimate_children_height b)
              ~render:(fun () ->
-               child_list ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs) ]
+               child_list ?setup ~inherited_query ~inherited_long_form ~depth ~editable ~library ~virtualize uuid scope bs) ]
      else
        column ~key:("clist-" ^ uuid) ~style_class:"block-children" ~grow:1. ~min_width:0
-         [ child_list ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs ])
+         [ child_list ?setup ~inherited_query ~inherited_long_form ~depth ~editable ~library ~virtualize uuid scope bs ])
 
 and children_el ?extras ~depth ~editable ~library ~virtualize uuid scope
     (b : Model.block) : t =
@@ -1807,6 +1833,7 @@ and children_el ?extras ~depth ~editable ~library ~virtualize uuid scope
   let bs = Signal.constant ctx.Lui_ui.ui_scheduler b in
   let inherited_query = Signal.constant ctx.Lui_ui.ui_scheduler
     (query_owner b) in
+  let inherited_long_form = Signal.constant ctx.Lui_ui.ui_scheduler b.block_long_form in
   (if_
     ~test:
       (Logseq_el.own ctx
@@ -1817,7 +1844,7 @@ and children_el ?extras ~depth ~editable ~library ~virtualize uuid scope
                    b.block_default_collapsed v))
             (S.collapse_sig ())))
     (let setup = Option.map (fun extras _ source -> source, extras) extras in
-     children_dom ?setup ~inherited_query ~depth ~editable ~library ~virtualize uuid scope bs)))
+     children_dom ?setup ~inherited_query ~inherited_long_form ~depth ~editable ~library ~virtualize uuid scope bs)))
 
 (* Snapshot rows own a separate editing scope from the main outliner. *)
 and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
@@ -1999,6 +2026,8 @@ let () =
 
 (* Named signal arguments let a projected row borrow its live block and
    depth through the reactive prop form without remounting its editor. *)
-let projected_block_row ~page_title ~setup ~scope ~library ~depth_signal ~inherited_query_signal ~threading ~active_chain ~source =
+let projected_block_row ~page_title ~setup ~scope ~library ~depth_signal ~inherited_query_signal
+    ~inherited_long_form_signal ~threading ~active_chain ~source =
   block_row_sig ?page_title ~setup ~scope ~library ~flat:true ~depth_signal
-    ~inherited_query:inherited_query_signal ~threading ~active_chain source
+    ~inherited_query:inherited_query_signal ~inherited_long_form:inherited_long_form_signal
+    ~threading ~active_chain source

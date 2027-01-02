@@ -1659,6 +1659,29 @@ let blocks_with_ordered_list_props (blocks : Block_map.t list)
         blocks
   | None -> blocks
 
+(* A paragraph inserted beside (or as the first child of) a long-form block
+   continues long-form, as a numbered item continues its list. *)
+let blocks_with_long_form_props (blocks : Block_map.t list)
+    (target_block : entity) (sibling : bool) : Block_map.t list =
+  let target_block =
+    if sibling then Some target_block else Ldb.get_down target_block
+  in
+  let long_form =
+    match target_block with
+    | Some tb -> Ldb.value tb "logseq.property/long-form?" = Some (Bool true)
+    | None -> false
+  in
+  if not long_form then blocks
+  else
+    List.map
+      (fun b ->
+        match mget_uuid b "block/uuid" with
+        | Some _ when mget_int b "block/level" = Some 1
+                      && mget b "logseq.property/long-form?" = None ->
+            Block_map.put b "logseq.property/long-form?" (Bool true)
+        | _ -> b)
+      blocks
+
 let resolve_insert_list_types db blocks =
   let attr = "logseq.property/order-list-type" in
   let labels = List.filter_map (fun b -> match mget b attr with
@@ -3034,6 +3057,7 @@ let insert_blocks ?(temp_id = fun idx _ -> Int64 (Int64.of_int (-(idx + 1))))
             let blocks' =
               let bl = blocks_with_level blocks in
               let bl = if opts.inherit_list_type then blocks_with_ordered_list_props bl target_block sibling else bl in
+              let bl = if opts.inherit_list_type then blocks_with_long_form_props bl target_block sibling else bl in
               let bl =
                 if opts.update_timestamps then
                   List.map

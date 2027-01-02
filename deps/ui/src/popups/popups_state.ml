@@ -3310,6 +3310,7 @@ let block_entries ~show_file_in_folder ~delete_label =
   ; Ci_sep
   ; Ci_item (U.t "context-menu/make-a-flashcard", None, "make-flashcard")
   ; Ci_item (U.t "context-menu/toggle-number-list", None, "toggle-numbered-list")
+  ; Ci_item (U.t "context-menu/toggle-long-form", None, "toggle-long-form")
   ; Ci_sep
   ; Ci_item (U.t "editor/expand-block-children", Some ("meta+down", [ mod_; {js|↓|js} ]), "expand-children")
   ; Ci_item (U.t "editor/collapse-block-children", Some ("meta+up", [ mod_; {js|↑|js} ]), "collapse-children")
@@ -3371,6 +3372,7 @@ let multi_entries ~delete_label ?(allow_cut = true) ?(allow_delete = true) () =
   ; Ci_item (U.t "context-menu/make-a-flashcard", None, "make-flashcard")
   ; Ci_item (U.t "block.comments/add-comment", None, "add-comment")
   ; Ci_item (U.t "context-menu/toggle-number-list", None, "toggle-numbered-list")
+  ; Ci_item (U.t "context-menu/toggle-long-form", None, "toggle-long-form")
   ; Ci_item (U.t "editor/cycle-todo", Some ("meta+enter", [ mod_; {js|↵|js} ]), "cycle-todo")
   ; Ci_sep
   ; Ci_item (U.t "editor/expand-block-children", Some ("meta+down", [ mod_; {js|↓|js} ]), "expand-children")
@@ -3440,6 +3442,7 @@ let icon_of_cmd = function
   | "add-comment" -> "message-circle-plus"
   | "make-flashcard" -> "cards"
   | "toggle-numbered-list" -> "list-numbers"
+  | "toggle-long-form" -> "file-text"
   | "cycle-todo" -> "checkbox"
   | "expand-children" -> "chevrons-down"
   | "collapse-children" -> "chevrons-up"
@@ -3702,7 +3705,7 @@ let run_cm_item t label =
                  | None -> []))
        | None, Some _, _ -> ()));
       (match cm.tag, label with
-       | None, ("copy-ref" | "toggle-numbered-list" | "expand-children" | "collapse-children") ->
+       | None, ("copy-ref" | "toggle-numbered-list" | "toggle-long-form" | "expand-children" | "collapse-children") ->
            Editor_actions.clear_selection ()
        | _ -> ());
       close_cm t

@@ -98,6 +98,7 @@ let empty_block ~uuid ~title ~is_page : block =
   ; block_tags = []
   ; block_display_type = None
   ; block_order_list = None
+  ; block_long_form = false
   ; block_order_index = None
   ; block_order_marker = None
   ; block_order = None
@@ -288,7 +289,8 @@ let split_insert_blocks ?(above = false) ?(inherit_order_list = false)
               let source = if sibling || above then Some block else List.nth_opt block.block_children 0 in
               {new_block with
                block_order_list = Option.bind source (fun b -> b.block_order_list);
-               block_order_marker = Option.bind source (fun b -> b.block_order_marker)}
+               block_order_marker = Option.bind source (fun b -> b.block_order_marker);
+               block_long_form = Option.fold ~none:false ~some:(fun b -> b.block_long_form) source}
             else new_block in
           let numbered = inherit_order_list && Option.is_some new_block.block_order_list in
           if sibling || above then

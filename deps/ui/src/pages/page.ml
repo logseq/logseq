@@ -174,6 +174,50 @@ let is_block_route (page : Model.page) : bool =
 let block_page_breadcrumb (page : Model.page) : t list =
   zoom_breadcrumbs page
 
+(* Long-form word count: every block on a long-form page, otherwise the
+   blocks marked long-form and everything under them. Only loaded blocks
+   count, so a collapsed section that was never opened is left out. *)
+let words_in text =
+  let word = ref false and count = ref 0 in
+  String.iter (fun c ->
+      match c with
+      | ' ' | '\n' | '\t' | '\r' -> word := false
+      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '\128' .. '\255' ->
+          if not !word then (incr count; word := true)
+      | _ -> ())
+    text;
+  !count
+
+let long_form_word_count (page : Model.page) =
+  let rec count inside (blocks : Model.block list) =
+    List.fold_left (fun total (b : Model.block) ->
+        let inside = inside || b.Model.block_long_form in
+        let own = if inside then words_in b.block_title else 0 in
+        total + own + count inside b.block_children)
+      0 blocks in
+  count page.page_long_form page.page_blocks
+
+let group_thousands n =
+  let s = string_of_int n in
+  let len = String.length s in
+  String.concat ","
+    (List.rev
+       (let rec go i acc =
+          if i <= 0 then acc
+          else let start = max 0 (i - 3) in go start (String.sub s start (i - start) :: acc)
+        in
+        List.rev (go len [])))
+
+let word_count_el (page_signal : Model.page Signal.signal) : t =
+  reactive (fun (page : Model.page) ->
+      match long_form_word_count page with
+      | 0 -> Logseq_el.fragment []
+      | n ->
+          text ~key:"long-form-word-count" ~font_size:"0.8125rem"
+            ~foreground:"hsl(var(--muted-foreground))"
+            ~value:(I18n.tf "page/word-count" [ group_thousands n ]) [])
+    page_signal
+
 let title_ctx_row ~key (page : Model.page) (children : t list) : t =
   row ~key ~main:`space_between ~style_class:"ls-page-title-context"
     ~data_attrs:["data-page-uuid", Option.value page.page_uuid ~default:""]
@@ -1173,7 +1217,8 @@ let journal_section ?spacing ?body_spacing ~editing_title ms ~footer ~source : t
                 (fun (page, editing_title) ->
                   page_title_el {(Signal.get ms) with Model.editing_title} page)
                 title_source
-            ; pagebar_slots_el p0 ] ])
+            ; pagebar_slots_el p0 ]
+        ; word_count_el ps ])
     else
       column ~key:"journal-footer" ~margin_horizontal:(-8)
         ([ Ui_components.with_props [Ui_components.Prop.padding_bottom 102]
@@ -1458,8 +1503,12 @@ let wrap_attrs_of (m : Model.t) =
 
 
 let title_row (m : Model.t) (page : Model.page) : t =
+ Lui_elements.scoped (fun ctx ->
+  let page_signal = Signal.own_signal ctx.Lui_ui.ui_scope (Signal.map (fun (m : Model.t) ->
+      Option.value m.Model.route_page ~default:page) (Runtime.model_signal ())) in
   title_ctx_row ~key:"page-title-row" page
-    [ page_title_el m page; pagebar_slots_el page ]
+    [ column ~grow:1. ~min_width:0 [ page_title_el m page; word_count_el page_signal ]
+    ; pagebar_slots_el page ])
 
 (* reactive bodies mount a single node — display:contents keeps the segment
    transparent to .page-inner's grid so its children lay out like the

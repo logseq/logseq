@@ -22,6 +22,9 @@ type tree_opts =
   ; heading_to_list : bool
   ; include_properties : bool
   ; include_fenced_tags : bool
+  ; max_level : int option
+    (** Markdown "Max depth": outline blocks below this level are left
+        out. Long-form paragraphs always stay. *)
   }
 
 val default_tree_opts : tree_opts

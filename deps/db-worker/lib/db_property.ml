@@ -187,6 +187,8 @@ let built_in_property_specs : built_in_property list =
       [ "type", kw "map"; "hide?", Bool true ]
   ; bip "logseq.property/order-list-type" ~title:"List type"
       [ "type", kw "default"; "hide?", Bool true ]
+  ; bip "logseq.property/long-form?" ~title:"Long-form"
+      [ "type", kw "checkbox"; "hide?", Bool true ]
   ; bip "logseq.property.linked-references/includes" ~title:"Included references"
       [ "type", kw "node"; "cardinality", kw "many"; "hide?", Bool true ]
   ; bip "logseq.property.linked-references/excludes" ~title:"Excluded references"

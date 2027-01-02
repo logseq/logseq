@@ -1296,6 +1296,33 @@ let test_remove_block_property_op_rejects_lookup_ref_block_id () =
        false
      with _ -> true)
 
+(* A paragraph inserted after a long-form paragraph continues long-form. *)
+let test_insert_after_long_form_block_continues_long_form () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "Scene" };
+            blocks = [ { default_block with b_title = Some "Long-form paragraph" }
+                     ; { default_block with b_title = Some "Outline item" } ] } ]
+      ()
+  in
+  let paragraph = find_block conn "Long-form paragraph" in
+  (* The minimal fixture omits most built-in properties; set the value directly. *)
+  ldb_transact conn ~outliner_op:"save-block"
+    [ Add (Entity_id paragraph.id, "logseq.property/long-form?", Bool true) ];
+  let insert_after title new_title =
+    let new_uuid = gen_uuid () in
+    ignore (Outliner_core.insert_blocks_conn conn
+      [ [ "block/uuid", Uuid new_uuid; "block/title", String new_title ] ]
+      (Block_map.of_entity (find_block conn title))
+      { Outliner_core.default_insert_opts with sibling = true; keep_uuid = true } []);
+    Ldb.value (entity_by_uuid_exn conn new_uuid) "logseq.property/long-form?"
+  in
+  check "Enter after a long-form paragraph keeps long-form"
+    (insert_after "Long-form paragraph" "Next paragraph" = Some (Bool true));
+  check "Enter after an outline item stays an outline item"
+    (insert_after "Outline item" "Next item" = None)
+
 (* (deftest direct-plugin-many-page-property-appends-values-test ...) *)
 let test_direct_plugin_many_page_property_appends_values () =
   let conn =
@@ -3002,6 +3029,7 @@ let op_cases : unit Alcotest.test_case list =
     Alcotest.test_case "resolve-indent-outdent-parent-original-test" `Quick test_resolve_indent_outdent_parent_original;
     Alcotest.test_case "apply-ops-plugin-property-sequence-test" `Quick test_apply_ops_plugin_property_sequence;
     Alcotest.test_case "remove-block-property-op-rejects-lookup-ref-block-id-test" `Quick test_remove_block_property_op_rejects_lookup_ref_block_id;
+    Alcotest.test_case "insert-after-long-form-block-continues-long-form" `Quick test_insert_after_long_form_block_continues_long_form;
     Alcotest.test_case "direct-plugin-many-page-property-appends-values-test" `Quick test_direct_plugin_many_page_property_appends_values;
     Alcotest.test_case "apply-template-op-resolves-dynamic-variables-test" `Quick test_apply_template_op_resolves_dynamic_variables;
     Alcotest.test_case "apply-tagged-template-to-blank-target" `Quick test_apply_tagged_template_to_blank_target;

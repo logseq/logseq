@@ -6647,6 +6647,132 @@ let test_worker_export_replaces_block_refs () =
        true
      with _ -> false)
 
+(* Long-form text exports as plain paragraphs separated by blank lines;
+   ordinary blocks stay a dash list. *)
+let test_worker_export_long_form_as_paragraphs () =
+  let conn = Sqlite_export.create_conn () in
+  ignore
+    (Datascript.transact_conn_string conn
+       "[{:db/id -1 :block/title \"Scene\" :block/name \"scene\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
+         {:db/id -2 :block/title \"Outline note\" :block/uuid #uuid \"21111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -1 :block/order \"a\"}
+         {:db/id -3 :block/title \"First paragraph.\" :block/uuid #uuid \"31111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\" :logseq.property/long-form? true}
+         {:db/id -4 :block/title \"Nested paragraph.\" :block/uuid #uuid \"41111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -3 :block/order \"a\"}
+         {:db/id -5 :block/title \"Second paragraph.\" :block/uuid #uuid \"51111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\" :logseq.property/long-form? true}]");
+  let export uuid =
+    Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid)
+      Worker_export.Format_markdown
+      (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
+      (Map [])
+  in
+  let page = export "11111111-2222-3333-4444-555555555555" in
+  (* The exporter ends paragraph lines with Markdown's two-space break;
+     whitespace-only lines are still blank lines to Markdown readers. *)
+  let page =
+    String.concat "\n"
+      (List.map (fun l -> Unicode.trim l) (String.split_on_char '\n' page)) in
+  check "outline blocks keep their dash" (Ns_util.str_contains page "- Outline note");
+  check "long-form paragraphs lose the dash and indent"
+    (Ns_util.str_contains page "\n\nFirst paragraph.\n\nNested paragraph.\n\nSecond paragraph.");
+  check "no long-form paragraph is a list item"
+    (not (Ns_util.str_contains page "- First") && not (Ns_util.str_contains page "- Nested"));
+  List.iter (fun style ->
+      let out =
+        Worker_export.export_blocks_as_format (db_of conn)
+          (Uuid "11111111-2222-3333-4444-555555555555")
+          Worker_export.Format_markdown
+          (Map [ Keyword "indent-style", String style
+               ; Keyword "remove-options", List []
+               ; Keyword "other-options", Map [ Keyword "keep-only-level<=N", Int64 5L ] ])
+          (Map [])
+      in
+      if Sys.getenv_opt "SHOW_EXPORT" <> None then prerr_endline (style ^ "<<" ^ out ^ ">>");
+      check ("export with " ^ style ^ " keeps the paragraphs")
+        (Ns_util.str_contains out "Second paragraph."))
+    [ "dashes"; "spaces"; "no-indent" ];
+  (* A page holding only long-form text still exports at every depth. *)
+  let only = Sqlite_export.create_conn () in
+  ignore
+    (Datascript.transact_conn_string only
+       "[{:db/id -1 :block/title \"Prose\" :block/name \"prose\" :block/uuid #uuid \"61111111-2222-3333-4444-555555555555\" :logseq.property/long-form? true}
+         {:db/id -2 :block/title \"Only paragraph.\" :block/uuid #uuid \"71111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -1 :block/order \"a\"}]");
+  List.iter (fun (style, depth) ->
+      let other = match depth with
+        | Some n -> [ (Datascript.Keyword "keep-only-level<=N", Datascript.Int64 n) ]
+        | None -> [] in
+      let out =
+        Worker_export.export_blocks_as_format (db_of only)
+          (Uuid "61111111-2222-3333-4444-555555555555")
+          Worker_export.Format_markdown
+          (Map [ Keyword "indent-style", String style
+               ; Keyword "other-options", Map other ])
+          (Map [])
+      in
+      if Sys.getenv_opt "SHOW_EXPORT" <> None then prerr_endline (style ^ "<<" ^ out ^ ">>");
+      check ("prose-only page exports with " ^ style)
+        (Ns_util.str_contains out "Only paragraph."))
+    [ "dashes", None; "spaces", None; "spaces", Some 5L; "no-indent", Some 1L ];
+  (* An outline page with nested blocks and markup still exports with no
+     indentation and a depth limit. *)
+  let outline = Sqlite_export.create_conn () in
+  ignore
+    (Datascript.transact_conn_string outline
+       "[{:db/id -1 :block/title \"Think\" :block/name \"think\" :block/uuid #uuid \"81111111-2222-3333-4444-555555555555\"}
+         {:db/id -2 :block/title \"Lists\" :block/uuid #uuid \"91111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -1 :block/order \"a\"}
+         {:db/id -3 :block/title \"**Pew Research Center:** polling.<!---->\" :block/uuid #uuid \"a1111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -2 :block/order \"a\"}]");
+  List.iter (fun (style, depth) ->
+      let other = match depth with
+        | Some n -> [ (Datascript.Keyword "keep-only-level<=N", Datascript.Int64 n) ]
+        | None -> [] in
+      let out =
+        Worker_export.export_blocks_as_format (db_of outline)
+          (Uuid "81111111-2222-3333-4444-555555555555")
+          Worker_export.Format_markdown
+          (Map [ Keyword "indent-style", String style
+               ; Keyword "other-options", Map other ])
+          (Map [])
+      in
+      if Sys.getenv_opt "SHOW_EXPORT" <> None then prerr_endline ("OUTLINE " ^ style ^ "<<" ^ out ^ ">>");
+      check ("outline page exports with " ^ style) (Ns_util.str_contains out "Pew"))
+    [ "no-indent", Some 5L; "dashes", Some 5L ];
+  (* Max depth leaves out deeper outline blocks but keeps every long-form
+     paragraph, even one that follows a left-out block. *)
+  let depth_one style =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "11111111-2222-3333-4444-555555555555")
+      Worker_export.Format_markdown
+      (Map [ Keyword "indent-style", String style
+           ; Keyword "other-options", Map [ Keyword "keep-only-level<=N", Int64 1L ] ])
+      (Map [])
+  in
+  List.iter (fun style ->
+      let out = depth_one style in
+      check ("depth 1 with " ^ style ^ " keeps the top-level outline block")
+        (Ns_util.str_contains out "Outline note");
+      check ("depth 1 with " ^ style ^ " keeps long-form paragraphs, nested ones too")
+        (Ns_util.str_contains out "First paragraph."
+         && Ns_util.str_contains out "Nested paragraph."
+         && Ns_util.str_contains out "Second paragraph."))
+    [ "dashes"; "spaces"; "no-indent" ];
+  let mixed = Sqlite_export.create_conn () in
+  ignore
+    (Datascript.transact_conn_string mixed
+       "[{:db/id -1 :block/title \"Mixed\" :block/name \"mixed\" :block/uuid #uuid \"b1111111-2222-3333-4444-555555555555\"}
+         {:db/id -2 :block/title \"Top\" :block/uuid #uuid \"b2111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -1 :block/order \"a\"}
+         {:db/id -3 :block/title \"Deep\" :block/uuid #uuid \"b3111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -2 :block/order \"a\"}
+         {:db/id -4 :block/title \"Prose after deep.\" :block/uuid #uuid \"b4111111-2222-3333-4444-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\" :logseq.property/long-form? true}]");
+  let out =
+    Worker_export.export_blocks_as_format (db_of mixed)
+      (Uuid "b1111111-2222-3333-4444-555555555555")
+      Worker_export.Format_markdown
+      (Map [ Keyword "indent-style", String "dashes"
+           ; Keyword "other-options", Map [ Keyword "keep-only-level<=N", Int64 1L ] ])
+      (Map [])
+  in
+  check "depth 1 leaves out a level-2 outline block" (not (Ns_util.str_contains out "Deep"));
+  check "a paragraph after a left-out block stays" (Ns_util.str_contains out "Prose after deep.");
+  check "exporting a block inside long-form text stays a paragraph"
+    (not (Ns_util.str_contains (export "41111111-2222-3333-4444-555555555555") "-"))
+
 let test_worker_export_image_asset_markdown () =
   let conn = Sqlite_export.create_conn () in
   let asset_uuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" in
@@ -7279,6 +7405,8 @@ let cases =
       test_structured_markup_export_contract
   ; Alcotest.test_case "worker-export-replaces-block-refs-with-worker-db-test" `Quick
       test_worker_export_replaces_block_refs
+  ; Alcotest.test_case "worker-export-long-form-as-paragraphs" `Quick
+      test_worker_export_long_form_as_paragraphs
   ; Alcotest.test_case "worker-export-image-asset-markdown-test" `Quick
       test_worker_export_image_asset_markdown
   ; Alcotest.test_case "epoch-ms-value-of-transit-stays-numeric-test" `Quick

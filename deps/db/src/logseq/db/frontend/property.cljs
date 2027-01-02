@@ -250,6 +250,9 @@
      :logseq.property/order-list-type {:title "List type"
                                        :schema {:type :default
                                                 :hide? true}}
+     :logseq.property/long-form? {:title "Long-form"
+                                  :schema {:type :checkbox
+                                           :hide? true}}
      :logseq.property.linked-references/includes {:title "Included references"
                                                   :schema {; could be :entity to support blocks(objects) in the future
                                                            :type :node

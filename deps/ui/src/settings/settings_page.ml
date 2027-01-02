@@ -223,6 +223,9 @@ let editor_pane ctx =
     ; cfg_row ~key:"fullb"
         ~label:(T.t "settings.editor/show-full-blocks")
         ~cfg:"ui/show-full-blocks?" ~default:false ()
+    ; cfg_row ~key:"long-form-bullets"
+        ~label:(T.t "settings.editor/show-long-form-bullets")
+        ~cfg:"ui/show-long-form-bullets?" ~default:false ()
     ; C.toggle_row ~key:"task-history"
         ~label:(T.t "settings.editor/show-task-history")
         ~detail:[toggle_detail ~key:"task-history-desc" "settings.editor/show-task-history-desc"]

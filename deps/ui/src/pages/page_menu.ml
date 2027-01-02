@@ -175,6 +175,17 @@ let page_items (p : Model.page) =
               Runtime.flush ()) ]
     | _ -> []
   in
+  (* Long-form shows the page's blocks as paragraphs without bullets. *)
+  let long_form =
+    match p.page_uuid with
+    | Some uuid ->
+        [ icon_item "long-form"
+            (I18n.t (if p.page_long_form then "page/show-as-outline" else "page/show-as-long-form"))
+            "file-text" (fun () ->
+              Runtime.send (Action.Page_menu_set None);
+              ignore (Page_ops.set_long_form uuid (not p.page_long_form))) ]
+    | None -> []
+  in
   let copy_url = if Platform.desktop then
       [icon_item "copy-url" (I18n.t "page/copy-url") "link" (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
@@ -201,7 +212,7 @@ let page_items (p : Model.page) =
             Page_ops.open_recycle ()) ]
   else if zoomed_block then fav @ publish_page
   else
-    fav @ rename @ copy_url @ export_page @ publish_page @ public @ del @ convert @ dev
+    fav @ rename @ long_form @ copy_url @ export_page @ publish_page @ public @ del @ convert @ dev
     @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)

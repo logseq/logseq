@@ -498,6 +498,21 @@ let reference_rows ?zoom_root owner : Tree.row_setup =
   Signal.on_dispose owner.Lui_ui.ui_scope (fun () -> Runtime.off_sync subscription);
   reference_row ~zoom_root:zoom_state rows
 
+(* A guide beside long-form prose is hidden: prose reads as paragraphs,
+   not as an outline. The guide belongs to prose when its owner, any block
+   above that owner, or the page is long-form. *)
+let prose_guide projection (row : P.block_row) guide =
+  let long_form a = a.P.ancestor_block.Model.block_long_form in
+  let page_long_form = match P.row_for_key projection row.header_key with
+    | Some (P.Header section) -> section.page.Model.page_long_form
+    | _ -> false in
+  let id = guide_key guide in
+  let rec above = function
+    | [] -> None
+    | a :: rest -> if guide_key { ancestor = a; inset = 0 } = id then Some rest else above rest in
+  page_long_form || long_form guide.ancestor
+  || List.exists long_form (Option.value (above row.ancestors) ~default:row.ancestors)
+
 let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
@@ -538,6 +553,14 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
     let highlight hovered =
       if Option.exists (fun (owner, _) -> owner = key) hovered then "var(--lx-gray-10, var(--ls-primary-text-color))"
       else "transparent" in
+    (* Owned by this segment's scope, which can end before the row's. *)
+    let own_here signal = Signal.own_signal ctx.Lui_ui.ui_scope signal in
+    let prose = own_here (Signal.map2 (fun guide (row, projection) ->
+        prose_guide projection (block_of_row row) guide)
+      guide (own_here (Signal.map2 (fun row projection -> row, projection)
+        source state.Outline_viewport_state.projection))) in
+    let color config chain guide prose =
+      if prose then "transparent" else color config chain guide in
     let absolute = Ui_components.Prop.position `absolute in
     let bottom = Ui_components.Prop.inset_bottom 0. in
     (* A parent's own guide starts just below its bullet. *)
@@ -548,7 +571,7 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
           ~value:(reactive (fun config -> Tree.guide_line_left ~width:(width config) 2.) threading)
           (Ui_parts.int_prop Lui_protocol.WidthValue ~value:(reactive width threading)
             (box ~key:"guide-line" ~style_class:"block-children-indent-guide"
-               ~background:(reactive color threading active_chain guide) []))) in
+               ~background:(reactive color threading active_chain guide prose) []))) in
     let rail =
       Ui_components.with_props
         [absolute; bottom; Ui_components.Prop.inset_top 0.; Ui_components.Prop.inset_left 0.
@@ -591,6 +614,14 @@ let block_row ~setup ~state ~library ~threading ~active_chain ~source : t =
       ~inherited_query:(reactive (fun row ->
         List.find_map (fun ancestor -> Tree.query_owner ancestor.P.ancestor_block)
           (block_of_row row).ancestors) source)
+      ~inherited_long_form:(reactive (fun row projection ->
+        let row = block_of_row row in
+        let page_long_form = match P.row_for_key projection row.header_key with
+          | Some (P.Header section) -> section.page.Model.page_long_form
+          | _ -> false in
+        page_long_form
+        || List.exists (fun ancestor -> ancestor.P.ancestor_block.Model.block_long_form)
+             row.ancestors) source state.Outline_viewport_state.projection)
       ~source:block_source in
   let projection = state.Outline_viewport_state.projection in
   let embed_page_title row projection =

@@ -626,6 +626,17 @@ let built_in_properties : builtin_property list =
     ; properties = []
     }
   ;
+    { ident = "logseq.property/long-form?"
+    ; title = Some "Long-form"
+    ; attribute = None
+    ; schema = [ "type", Keyword "checkbox"
+      ; "hide?", Bool true ]
+    ; queryable = None
+    ; closed_values = []
+    ; rtc_ignore = false
+    ; properties = []
+    }
+  ;
     { ident = "logseq.property.linked-references/includes"
     ; title = Some "Included references"
     ; attribute = None
