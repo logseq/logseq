@@ -731,16 +731,25 @@ let view_keys db_before db_after entity_ids : Wire.t list =
       (fun entity_id -> view_key_at db_after entity_id)
       entity_ids
 
-(* Tag additions and removals already invalidate class membership. For a
-   timestamp-only change, notify the sort watches on the remaining tags. *)
-let class_updated_keys db datoms =
-  datoms
+(* Membership changes invalidate independently. The remaining scopes for
+   timestamp sorts come from one bounded read of the updated row. *)
+let updated_scope_keys db changes =
+  let keys = ref [] and tags = Hashtbl.create 8 in
+  let collect (d : datom) =
+    match d.a with
+    | "block/tags" -> Option.iter (fun id -> Hashtbl.replace tags id ()) (value_id d.v)
+    | "block/name" -> keys := k "page-updated-at" :: !keys
+    | attr when Ldb.user_property_namespace attr ->
+        keys := kv "property-updated-at" (Wire.keyword attr) :: !keys
+    | _ -> () in
+  changes
   |> List.filter (fun (d : datom) -> d.a = "block/updated-at")
   |> datom_entity_ids
-  |> List.concat_map (fun id -> ref_ids_at db id "block/tags")
-  |> Sync_state.distinct_by Fun.id
-  |> List.filter_map (ref_uuid_at db)
-  |> List.map (fun uuid -> kv "class-updated-at" (Wire.Uuid uuid))
+  |> List.iter (fun id -> Seq.iter collect (datoms db Eavt ~e:id ()));
+  Hashtbl.fold (fun id () acc ->
+      match ref_uuid_at db id with
+      | Some uuid -> kv "class-updated-at" (Wire.Uuid uuid) :: acc
+      | None -> acc) tags !keys
 
 let class_membership_keys db_before db_after datoms : Wire.t list =
   datoms
@@ -827,7 +836,7 @@ let affected_keys (tx_report : tx_report) : Wire.t list =
   @ bidirectional_keys db_before db_after datoms touched_entity_ids
   @ view_keys db_before db_after touched_entity_ids
   @ class_membership_keys db_before db_after datoms
-  @ class_updated_keys db_after datoms
+  @ updated_scope_keys db_after datoms
   @ (if class_tree_changed then [ k "class-tree" ] else [])
   @ ref_target_keys db_before db_after datoms
   @ (if ref_scope_changed then [ k "ref-scope" ] else [])

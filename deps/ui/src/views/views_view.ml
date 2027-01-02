@@ -2486,12 +2486,12 @@ let refresh_live_insts affected =
       pending_refresh_keys := [];
       pending_refresh_unknown := false;
       Hashtbl.iter (fun _ inst ->
-        if V.resource_watch_hit inst affected then
-          let data_hit = V.data_watch_hit inst affected in
+        let catalog_hit = V.catalog_watch_hit inst affected in
+        let data_hit = V.data_watch_hit inst affected in
+        if catalog_hit || data_hit then
           match inst.V.kind with
-          | V.KQuery _ ->
-              (* Query settings live on the query block, which refresh already reads. *)
-              refresh inst
+          | V.KQuery _ -> refresh inst
+          | _ when not catalog_hit && (V.get inst).V.view_uuid <> "" -> refresh inst
           | _ ->
               load_views inst ~on_done:(fun () ->
                 if Hashtbl.mem live inst.V.id then begin

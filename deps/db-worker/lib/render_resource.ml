@@ -2458,7 +2458,7 @@ let view_value_watch_keys (config : view_config) (view_partition : string)
     keys @ [ watch_attr "block/parent"; watch_attr "block/order" ]
   else keys
 
-let property_class_membership_keys db (property : entity) : Wire.t list =
+let property_class_uuids db (property : entity) =
   let direct_classes =
     Db_view.property_declaring_class_ids db property.id |> Db_reference.IdSet.elements
   in
@@ -2467,9 +2467,7 @@ let property_class_membership_keys db (property : entity) : Wire.t list =
       (fun class_id -> class_id :: Db_class.get_structured_children db class_id)
       direct_classes
   in
-  List.map
-    (fun class_uuid -> wk1 "class-membership" (Wire.Uuid class_uuid))
-    (scope_uuids db relevant_classes)
+  scope_uuids db relevant_classes
 
 let view_watch_keys db (view_uuid : string) (owner : entity option)
     (feature_type : string) (config : view_config) (view_partition : string) : watch =
@@ -2481,39 +2479,46 @@ let view_watch_keys db (view_uuid : string) (owner : entity option)
       @ [ watch_entity view_uuid ]
       @ (match owner_uuid with Some u -> [ watch_entity u ] | None -> [])
     in
+    let scoped timestamps =
+      let updated = watch_attr "block/updated-at" in
+      if config.vc_group_sort <> Some "block/updated-at" && List.mem updated base
+      then List.filter ((<>) updated) base @ timestamps ()
+      else base in
+    let class_keys tag = List.map (fun u -> wk1 tag (Wire.Uuid u)) in
+    let class_watch classes extra =
+      let base = scoped (fun () -> class_keys "class-updated-at" classes @ extra) in
+      base @ [ wkey [ Wire.keyword "class-tree" ] ] @ class_keys "class-membership" classes in
     match feature_type with
     | "linked-references" -> (
         match owner, owner_uuid with
         | Some owner, Some owner_uuid ->
+            (* refs is emitted for every changed referencing block. *)
+            let base = scoped (fun () ->
+              Db_view.get_block_alias db owner.id
+              |> List.filter_map (entity_uuid_opt db)
+              |> List.map (fun u -> wk1 "refs" (Wire.Uuid u))) in
             Watch_keys (base @ linked_reference_watch_keys owner_uuid owner)
         | _ -> Watch_keys base)
-    | "all-pages" -> Watch_keys (base @ [ wkey [ Wire.keyword "page-membership" ] ])
+    | "all-pages" ->
+        let base = scoped (fun () -> [ wkey [ Wire.keyword "page-updated-at" ] ]) in
+        Watch_keys (base @ [ wkey [ Wire.keyword "page-membership" ] ])
     | "class-objects" -> (
         match owner with
         | Some o ->
-            let classes =
-              scope_uuids db
-                (o.id :: Db_class.get_structured_children db o.id)
-            in
-            let base =
-              if config.vc_group_sort <> Some "block/updated-at"
-                 && List.mem (watch_attr "block/updated-at") base then
-                List.filter ((<>) (watch_attr "block/updated-at")) base
-                @ List.map (fun u -> wk1 "class-updated-at" (Wire.Uuid u)) classes
-              else base in
-            Watch_keys
-              (base @ [ wkey [ Wire.keyword "class-tree" ] ]
-               @ List.map (fun cu -> wk1 "class-membership" (Wire.Uuid cu)) classes)
+            let classes = scope_uuids db (o.id :: Db_class.get_structured_children db o.id) in
+            Watch_keys (class_watch classes [])
         | None -> Watch_keys base)
     | "property-objects" -> (
         match owner with
         | Some o -> (
             match Ldb.ident_of o with
             | Some ident ->
-                Watch_keys
-                  (base @ [ wk1 "property-membership" (Wire.keyword ident)
-                          ; wkey [ Wire.keyword "class-tree" ] ]
-                   @ property_class_membership_keys db o)
+                let classes = property_class_uuids db o in
+                let keys =
+                  if Ldb.user_property_namespace ident then
+                    class_watch classes [wk1 "property-updated-at" (Wire.keyword ident)]
+                  else base @ [ wkey [ Wire.keyword "class-tree" ] ] @ class_keys "class-membership" classes in
+                Watch_keys (wk1 "property-membership" (Wire.keyword ident) :: keys)
             | None ->
                 fail "View property owner has no ident"
                   [ ( Wire.keyword "owner-uuid"

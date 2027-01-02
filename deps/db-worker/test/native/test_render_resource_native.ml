@@ -3357,7 +3357,37 @@ let test_class_view_updated_at_scope () =
   tx conn (Printf.sprintf
     "[{:db/id -1 :block/uuid %s :block/title \"Child\" :block/tags :logseq.class/Tag :logseq.property.class/extends %d}
       [:db/add %d :block/tags -1]]" (quid (next_uuid ())) owner page);
-  check "a subclass member timestamp changes the sort" (hit (watch ()) "page" 30)
+  check "a subclass member timestamp changes the sort" (hit (watch ()) "page" 30);
+  let property_id = entity_id (db_of conn) (u "property-page") in
+  tx conn (Printf.sprintf "[[:db/add %d :logseq.property.class/properties %d]]" owner property_id);
+  let scope feature view =
+    let key = wkey [ kw "view-data"; wu view; Wire.Map [kw "feature-type", kw feature] ] in
+    (call_resource (db_of conn) key).watch_keys in
+  let properties = scope "property-objects" (add_view ~owner:(u "property-page") conn "property-objects") in
+  check "an unrelated timestamp leaves the property view alone" (not (hit properties "property-visible-child" 40));
+  check "a direct property value changes the timestamp sort" (hit properties "property-filtered-child" 50);
+  check "the declaring class changes the property sort" (hit properties "view-row" 60);
+  check "an inherited property changes the sort" (hit properties "page" 70);
+  let pages = scope "all-pages" (add_view conn "all-pages") in
+  check "a block timestamp leaves the page view alone" (not (hit pages "property-visible-child" 80));
+  check "a page timestamp changes the page sort" (hit pages "page" 90);
+  let refs = scope "linked-references" (add_view ~owner:(u "page") conn "linked-references") in
+  check "a non-reference timestamp leaves linked references alone" (not (hit refs "property-visible-child" 100));
+  let reference = entity_id (db_of conn) (u "reference-block") in
+  tx conn (Printf.sprintf "[[:db/add %d :block/refs %d]]" reference page);
+  check "a referring row timestamp changes the sort" (hit refs "reference-block" 110);
+  let alias = entity_id (db_of conn) (u "class-page") in
+  tx conn (Printf.sprintf
+    "[[:db/add %d :block/alias %d] [:db/retract %d :block/refs %d] [:db/add %d :block/refs %d]]"
+    page alias reference page reference alias);
+  let aliases = scope "linked-references" (add_view ~owner:(u "page") conn "linked-references") in
+  check "a row referencing an alias changes the sort" (hit aliases "reference-block" 120);
+  let view = entity_id (db_of conn) (u "view-a") in
+  tx conn (Printf.sprintf
+    "[[:db/add %d :logseq.property.view/group-by-property :block/tags]
+      [:db/add %d :logseq.property.view/sort-groups-by-property :block/updated-at]]" view view);
+  check "timestamp-sorted group labels keep the global watch"
+    (hit (watch ()) "property-visible-child" 130)
 
 (* class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
 let test_class_objects_view_data_returns_first_window_ids () =

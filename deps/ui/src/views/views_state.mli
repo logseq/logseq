@@ -239,6 +239,7 @@ val set_catalog_watch : inst -> W.t list -> bool -> unit
 val clear_resource_watch : inst -> unit
 val set_resource_watch : inst -> W.t list -> bool -> unit
 val watch_entity : inst -> string -> unit
+val catalog_watch_hit : inst -> W.t list -> bool
 val data_watch_hit : inst -> W.t list -> bool
 val resource_watch_hit : inst -> W.t list -> bool
 val get : inst -> vstate
