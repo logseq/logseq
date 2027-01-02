@@ -70,7 +70,12 @@ let favorites_datoms db : datom list =
 (* get-recent-updated-pages — up to 15 non-hidden pages by
    :block/updated-at desc. *)
 let get_recent_updated_pages db : entity list =
+  let seen = Hashtbl.create 16 in
   rseek_datoms db Avet ~a:"block/updated-at" ()
+  |> Seq.take_while (fun (d : datom) -> d.a = "block/updated-at")
+  |> Seq.filter (fun (d : datom) ->
+         if Hashtbl.mem seen d.e then false
+         else (Hashtbl.add seen d.e (); true))
   |> Seq.filter_map (fun (d : datom) ->
          let has_block_page =
            Option.is_some

@@ -357,23 +357,56 @@ let order_list_type (block : entity) : string option =
        | None -> None)
   | _ -> None
 
-(* order-list-index *)
-let order_list_index (block : entity) (target_type : string) : Wire.t option =
-  let order_block (b : entity) =
-    match order_list_type b with
-    | Some t -> t = target_type
-    | None -> false
-  in
-  let prev = Ldb.get_left_sibling block in
-  (* cljs order-sibling-list/order-parent-list: consecutive order-block
-     chain starting at block, walking left siblings / parents. *)
-  let rec order_sibling_list b =
-    if order_block b then
-      match Ldb.get_left_sibling b with
-      | Some p -> b :: order_sibling_list p
-      | None -> [ b ]
-    else
-      []
+(* Ordinary siblings with the same order share a predecessor. At the
+   next order, the indexed seek chooses the lowest eid among ties. *)
+let index_siblings positions children =
+  let stale = ref false in
+  let ordered = List.filter_map (fun (child : entity) ->
+    let order = Ldb.live_order child.db child.id in
+    if order <> Ldb.string_value child "block/order" then stale := true;
+    Option.map (fun key -> key, child) order) children in
+  let ordered =
+    if !stale then List.sort (fun (a, _) (b, _) -> String.compare a b) ordered
+    else ordered in
+  let current = ref None and previous = ref None in
+  List.iter (fun (order, (child : entity)) ->
+    (match !current with
+     | Some (key, _, _, _) when key = order -> ()
+     | _ -> previous := !current; current := None);
+    let kind = order_list_type child in
+    let index = match !previous with
+      | Some (_, _, prior, n) when kind = prior -> n + 1
+      | _ -> 1 in
+    Hashtbl.replace positions child.id (kind, index);
+    match !current with
+    | Some (_, id, _, _) when id < child.id -> ()
+    | _ -> current := Some (order, child.id, kind, index))
+    ordered
+
+let order_list_index ?(positions = Hashtbl.create 8) (block : entity)
+    (target_type : string) : Wire.t option =
+  let order_block (b : entity) = order_list_type b = Some target_type in
+  (* Sparse reads use the bounded seek. If crowded keys would force a
+     parent scan, index that sibling list once for the whole snapshot. *)
+  let rec position (b : entity) =
+    match Hashtbl.find_opt positions b.id with
+    | Some (kind, n) -> if kind = Some target_type then n else 0
+    | None when not (order_block b) -> 0
+    | None ->
+        let after = function None -> 1 | Some left -> position left + 1 in
+        let n =
+          match Ldb.ref_ent b "block/parent", Ldb.live_order b.db b.id with
+          | Some parent, Some order when not (Ldb.non_ordinary_child b.db b.id) ->
+              (match Ldb.seek_ordinary_sibling b.db ~parent_id:parent.id
+                       ~eligible:(fun _ -> true) ~order `Left with
+               | Ldb.Neighbor id -> after (Option.bind id (Ldb.ent_of_id b.db))
+               | Ldb.Search_limit ->
+                   index_siblings positions (Ldb.get_children parent);
+                   snd (Hashtbl.find positions b.id))
+          | _ -> after (Ldb.get_left_sibling b)
+        in
+        Hashtbl.replace positions b.id (Some target_type, n);
+        n
   in
   (* visited guards :block/parent cycles — a malformed cyclic chain must
      not hang the index walk. *)
@@ -389,9 +422,8 @@ let order_list_index (block : entity) (target_type : string) : Wire.t option =
       []
   in
   let idx =
-    match prev with
-    | Some _ -> List.length (order_sibling_list block)
-    | None -> 1
+    if order_block block then position block
+    else match Ldb.get_left_sibling block with None -> 1 | Some _ -> 0
   in
   let order_parents_count = List.length (order_parent_list block) - 1 in
   let delta = if order_parents_count < 0 then 0 else order_parents_count mod 3 in

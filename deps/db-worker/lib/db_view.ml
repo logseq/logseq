@@ -16,9 +16,6 @@ let rec list_take n l =
 let rec list_drop n l =
   if n <= 0 then l else match l with [] -> [] | _ :: tl -> list_drop (n - 1) tl
 
-let rec list_take_while p l =
-  match l with x :: tl when p x -> x :: list_take_while p tl | _ -> []
-
 module Int_set = Db_reference.IdSet
 
 (* clojure.string/includes? equivalent *)
@@ -49,17 +46,6 @@ let datom_v db (e : entity_id) (a : attr) : entity_id option =
   match Seq.uncons (datoms db Eavt ~e ~a ()) with
   | Some (d, _) -> entid d.v
   | None -> None
-
-(* reference/datom-vs *)
-let datom_vs db (e : entity_id) (a : attr) : entity_id list =
-  List.filter_map (fun (d : datom) -> entid d.v)
-    (List.of_seq (datoms db Eavt ~e ~a ()))
-
-(* reference/has-datom? *)
-let has_datom db (e : entity_id) (a : attr) (v : value) : bool =
-  match Seq.uncons (datoms db Eavt ~e ~a ~v ()) with
-  | Some _ -> true
-  | None -> false
 
 (* ---------- common/initial-data.cljs ---------- *)
 
@@ -390,32 +376,21 @@ let get_block_refs_count_with_alias_ids db (id : entity_id) alias_ids : int =
 let get_block_refs_count db (id : entity_id) : int =
   get_block_refs_count_with_alias_ids db id (get_block_alias_ids db id)
 
-(* common-initial-data/get-block-children-ids (include-collapsed-children?
-   defaults true; our callers always use the default) *)
-let get_block_children_ids db (block_eid : entity_id) : entity_id list =
-  let seen = Hashtbl.create 31 in
-  let rec loop eids_to_expand =
-    match eids_to_expand with
-    | [] -> ()
-    | _ ->
-        let children =
-          List.concat_map
-            (fun eid ->
-               match Ldb.ent_of_id db eid with
-               | Some e ->
-                   List.map
-                     (fun (c : entity) -> c.id)
-                     (Ldb.ref_ents e "block/_parent")
-               | None -> [])
-            eids_to_expand
-        in
-        List.iter (fun id -> Hashtbl.replace seen id ()) children;
-        loop children
+let descendant_ids db roots =
+  let seen = Hashtbl.create 31 and pending = Queue.create () in
+  let expand id =
+    datoms db Avet ~a:"block/parent" ~v:(Ref id) ()
+    |> Seq.iter (fun (d : datom) ->
+         if not (Hashtbl.mem seen d.e) then begin
+           Hashtbl.add seen d.e ();
+           Queue.add d.e pending
+         end)
   in
-  (match Ldb.ent_of_id db block_eid with
-   | Some _ -> loop [ block_eid ]
-   | None -> ());
-  List.of_seq (Hashtbl.to_seq_keys seen)
+  List.iter expand roots;
+  while not (Queue.is_empty pending) do
+    expand (Queue.pop pending)
+  done;
+  Hashtbl.to_seq_keys seen |> List.of_seq |> List.sort compare
 
 (* ---------- common/reference.cljs ---------- *)
 
@@ -452,19 +427,21 @@ let get_ref_pages_count db (id : entity_id) (ref_blocks : entity list)
   | [] -> None
   | _ ->
       Some
-        (let children = List.filter_map (Ldb.ent_of_id db) children_ids in
-      let hidden_ref = hidden_ref_pred db id in
+        (let hidden_ref = hidden_ref_pred db id in
       let counts : (entity_id, int) Hashtbl.t = Hashtbl.create 31 in
       let order = ref [] in
-      let bump (e : entity) =
-        if not (Hashtbl.mem counts e.id) then order := e.id :: !order;
-        Hashtbl.replace counts e.id
-          (1 + Option.value (Hashtbl.find_opt counts e.id) ~default:0)
+      let bump eid =
+        if not (Hashtbl.mem counts eid) then order := eid :: !order;
+        Hashtbl.replace counts eid
+          (1 + Option.value (Hashtbl.find_opt counts eid) ~default:0)
       in
-      List.iter (fun (b : entity) -> List.iter bump (get_path_refs db b)) ref_blocks;
-      List.iter
-        (fun (b : entity) -> List.iter bump (Ldb.ref_ents b "block/refs"))
-        (ref_blocks @ children);
+      List.iter (fun b -> List.iter (fun e -> bump e.id) (get_path_refs db b)) ref_blocks;
+      let direct id =
+        datoms db Eavt ~e:id ~a:"block/refs" ()
+        |> Seq.iter (fun (d : datom) -> match d.v with Ref eid -> bump eid | _ -> ())
+      in
+      List.iter (fun b -> direct b.id) ref_blocks;
+      List.iter direct children_ids;
       List.rev !order |> List.filter_map
         (fun eid ->
            let size = Hashtbl.find counts eid in
@@ -486,117 +463,11 @@ let get_filters (page : entity) : (entity list * entity list) option =
   let excluded = Ldb.ref_ents page "logseq.property.linked-references/excludes" in
   if included <> [] || excluded <> [] then Some (included, excluded) else None
 
-(* reference/child-ids *)
-let child_ids db (parent_eid : entity_id) : entity_id list =
-  List.map
-    (fun (d : datom) -> d.e)
-    (List.of_seq (datoms db Avet ~a:"block/parent" ~v:(Ref parent_eid) ()))
-
-(* reference/own-refs *)
-let own_refs db (eid : entity_id) : entity_id list =
-  let direct = datom_vs db eid "block/refs" in
-  match datom_v db eid "block/page" with
-  | Some page -> page :: direct
-  | None -> direct
-
-(* reference/effective-refs-fn — own-refs u parent's effective-refs *)
-let effective_refs_fn db : entity_id -> entity_id list =
-  let memo : (entity_id, entity_id list) Hashtbl.t = Hashtbl.create 31 in
-  let rec eff eid =
-    match Hashtbl.find_opt memo eid with
-    | Some r -> r
-    | None ->
-        let own = own_refs db eid in
-        let res =
-          match datom_v db eid "block/parent" with
-          | Some p -> List.sort_uniq compare (own @ eff p)
-          | None -> own
-        in
-        Hashtbl.replace memo eid res;
-        res
-  in
-  eff
-
-(* reference/allowed-subtree-refs-fn — subtree refs, pruning branches
-   under an excluded ref *)
-let allowed_subtree_refs_fn db eff (excludes : entity_id list)
-    : entity_id -> entity_id list =
-  let memo : (entity_id, entity_id list) Hashtbl.t = Hashtbl.create 31 in
-  let blocked eid =
-    excludes <> [] && List.exists (fun x -> List.mem x (eff eid)) excludes
-  in
-  let rec sub eid =
-    match Hashtbl.find_opt memo eid with
-    | Some r -> r
-    | None ->
-        let res =
-          if blocked eid then []
-          else
-            List.sort_uniq compare
-              (own_refs db eid @ List.concat_map sub (child_ids db eid))
-        in
-        Hashtbl.replace memo eid res;
-        res
-  in
-  sub
-
-(* reference/matches-filters? *)
-let matches_filters ~include_set ~exclude_set ~includes ~excludes =
-  (includes = [] || List.for_all (fun i -> List.mem i include_set) includes)
-  && (excludes = []
-      || not (List.exists (fun x -> List.mem x exclude_set) excludes))
-
-(* reference/filter-matched-ref-blocks — DFS over child-ids *)
-let filter_matched_ref_blocks db (top_ref_block_ids : entity_id list)
-    ~includes ~excludes ~eff ~class_ok ~can_satisfy_includes ~allowed_subrefs
-    : entity_id list =
-  let visited = Hashtbl.create 31 in
-  let out = Hashtbl.create 31 in
-  (* Stack keeps the same DFS preorder as `child_ids @ rest` without
-     copying the stack per visited node. *)
-  let stack = Stack.create () in
-  let push_all ids = List.iter (fun id -> Stack.push id stack) (List.rev ids) in
-  push_all top_ref_block_ids;
-  while not (Stack.is_empty stack) do
-    let eid = Stack.pop stack in
-    if not (Hashtbl.mem visited eid) then begin
-      Hashtbl.replace visited eid ();
-      let eff_refs = eff eid in
-      if not (class_ok eid) then push_all (child_ids db eid)
-      else if can_satisfy_includes eff_refs eid then begin
-        let include_set =
-          if includes = [] then [] else eff_refs @ allowed_subrefs eid
-        in
-        if
-          matches_filters ~include_set ~exclude_set:eff_refs ~includes
-            ~excludes
-        then Hashtbl.replace out eid ();
-        push_all (child_ids db eid)
-      end
-    end
-  done;
-  List.of_seq (Hashtbl.to_seq_keys out)
-
-(* reference/matched-ref-block-ids-under-top *)
-let matched_ref_block_ids_under_top db (top_ref_block_ids : entity_id list)
-    (includes : entity_id list) (excludes : entity_id list)
-    (class_ids : entity_id list) : entity_id list =
-  let eff = effective_refs_fn db in
-  let allowed_subrefs = allowed_subtree_refs_fn db eff excludes in
-  let class_ok eid =
-    class_ids = []
-    || not
-         (List.exists
-            (fun cid -> has_datom db eid "block/tags" (Ref cid))
-            class_ids)
-  in
-  let can_satisfy_includes eff_refs node =
-    includes = []
-    || (let possible = List.sort_uniq compare (eff_refs @ allowed_subrefs node) in
-        List.for_all (fun i -> List.mem i possible) includes)
-  in
-  filter_matched_ref_blocks db top_ref_block_ids ~includes ~excludes ~eff
-    ~class_ok ~can_satisfy_includes ~allowed_subrefs
+let matched_ref_block_ids_under_top db roots includes excludes class_ids =
+  let ids = List.map Option.some in
+  Db_reference.matched_ref_block_ids_under_top db roots (ids includes)
+    (ids excludes) (ids class_ids)
+  |> Int_set.elements
 
 (* reference/expand-to-top-refs *)
 let expand_to_top_refs db (top_ref_ids : entity_id list)
@@ -719,10 +590,7 @@ let get_linked_references db (id : entity_id)
         (fun id -> not (Int_set.mem id full_set))
         matched_refs_with_children_ids
     else if include_ref_pages_count then
-      List.concat_map
-        (fun (r : entity) -> get_block_children_ids db r.id)
-        ref_blocks
-      |> List.sort_uniq compare
+      descendant_ids db final_ref_ids
     else []
   in
   { ref_blocks
@@ -798,10 +666,7 @@ let get_unlinked_references db (id : entity_id) : entity list =
     datoms db Avet ~a:"block/title" ()
     |> Seq.filter_map (fun (d : datom) ->
       match d.v with
-      | String title when matches d.e title ->
-          (match Ldb.ent_of_id db d.e with
-           | Some e when eligible d.e -> Some e
-           | _ -> None)
+      | String title when matches d.e title && eligible d.e -> Ldb.ent_of_id db d.e
       | _ -> None)
     |> List.of_seq
 
@@ -3147,21 +3012,21 @@ let latest_journal_day_pairs db : (entity_id * value) list =
   let today = Date_time_util.date_to_int (Date_time_util.time_ms ()) in
   let journal_tag_eid = Db_class.ident_eid db "logseq.class/Journal" in
   let seen = Hashtbl.create 31 in
-  List.of_seq
-    (rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 (Int64.of_int today)) ())
-  |> list_take_while (fun (d : datom) -> d.a = "block/journal-day")
-  |> List.filter (fun (d : datom) ->
+  rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 (Int64.of_int today)) ()
+  |> Seq.take_while (fun (d : datom) -> d.a = "block/journal-day")
+  |> Seq.filter (fun (d : datom) ->
          if Hashtbl.mem seen d.e then false
          else begin
            Hashtbl.replace seen d.e ();
            true
          end)
-  |> List.filter (fun (d : datom) ->
+  |> Seq.filter (fun (d : datom) ->
          (match journal_tag_eid with
           | None -> false
           | Some t -> List.exists (fun v -> v = Ref t) (indexed_attr_values db d.e "block/tags"))
          && not (recycled_eid db d.e))
-  |> List.map (fun (d : datom) -> (d.e, d.v))
+  |> Seq.map (fun (d : datom) -> (d.e, d.v))
+  |> List.of_seq
 
 (* view/view-sort-groups-desc? *)
 let view_sort_groups_desc (view : entity option) : bool =

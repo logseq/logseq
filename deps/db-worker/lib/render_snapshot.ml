@@ -61,6 +61,7 @@ type batch_cache =
   ; ref_eavt : (entity_id, entity_id option * entity_id option * entity_id list) Hashtbl.t
   ; many_attrs : (attr, bool) Hashtbl.t
   ; recycled_status : (entity_id, bool) Hashtbl.t
+  ; sibling_positions : (entity_id, string option * int) Hashtbl.t
   ; direct_property_scans : (entity_id, direct_property_scan) Hashtbl.t
   ; mutable hidden_eid_pred : (entity_id option -> bool) option
   ; mutable hidden_eid_walk_pred : (entity_id option -> bool) option
@@ -86,6 +87,7 @@ let new_batch_cache () : batch_cache =
   ; ref_eavt = Hashtbl.create 256
   ; many_attrs = Hashtbl.create 63
   ; recycled_status = Hashtbl.create 127
+  ; sibling_positions = Hashtbl.create 16
   ; direct_property_scans = Hashtbl.create 127
   ; hidden_eid_pred = None
   ; hidden_eid_walk_pred = None }
@@ -1034,7 +1036,7 @@ let canonical_block ~(cache : batch_cache) (db : db)
     | Some lt ->
         assoc
           (Wire.keyword "block.temp/order-list-index")
-          (match Plain_value.order_list_index block lt with
+          (match Plain_value.order_list_index ~positions:cache.sibling_positions block lt with
            | Some w -> w
            | None -> Wire.Nil)
           block'
