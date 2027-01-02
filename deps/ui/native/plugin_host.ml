@@ -257,6 +257,12 @@ let marketplace_url =
 
 let marketplace : Js.Json.t Js.Promise.t option ref = ref None
 
+(* A forced refresh can replace an in-flight request before it fails. *)
+let forget_failed_request cache request =
+  match !cache with
+  | Some current when current == request -> cache := None
+  | _ -> ()
+
 (* cljs plugin-handler/load-marketplace-plugins: packages list, kept on
    the web platform filter; the fetch lands async while the view already
    renders its loading state *)
@@ -276,7 +282,9 @@ let marketplace_pkgs ?(refresh = false) () : Js.Json.t Js.Promise.t =
                      (fun pkg ->
                        jbool pkg "web" || not (jbool pkg "effect"))
                      (Array.to_list xs))
-            | None -> [||]
+            | None ->
+                forget_failed_request marketplace p;
+                [||]
           in
           resolve (Js.Json.array pkgs));
       p)
@@ -295,6 +303,8 @@ let fetch_stats ?(refresh = false) () : Js.Json.t Js.Promise.t =
       let p, resolve, _reject = Js.Promise.pending () in
       marketplace_stats := Some p;
       https_json stats_url (fun j ->
+          if Option.is_none (Js.Json.decodeObject j) then
+            forget_failed_request marketplace_stats p;
           resolve j);
       p
 let call_button_action _pid _action _key = report_unavailable "callButtonAction"

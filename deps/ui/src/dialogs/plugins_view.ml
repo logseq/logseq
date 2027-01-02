@@ -247,26 +247,32 @@ let empty_item key =
         ~font_size:"0.875rem" ~value:(t "plugin/empty") []
     ]
 
-let list_wrap ?(show_empty = true) ?padding_top ~key children : t =
- Lui_elements.scoped (fun ctx ->
+let grid_columns width = if width >= 1024. then 3 else if width >= 768. then 2 else 1
+let list_height h = max 0 (int_of_float h - 320)
+
+let list_viewport ctx =
   let width = Ui_services.viewport_width_signal
     ~scheduler:ctx.Lui_ui.ui_scheduler ~scope:ctx.ui_scope in
   let height = Ui_services.viewport_height_signal
     ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+  width, height
+
+let list_wrap ?(show_empty = true) ?padding_top ~key children : t =
+ Lui_elements.scoped (fun ctx ->
+  let width, height = list_viewport ctx in
   (Ui_components.with_props
     ([ Ui_components.Prop.max_height_viewport 0.8
      ; Ui_components.Prop.overflow `auto ]
      @ Option.to_list (Option.map Ui_components.Prop.padding_top padding_top))
     (Ui_parts.int_prop Lui_protocol.HeightValue
-      ~value:(reactive (fun h -> max 0 (int_of_float h - 320)) height)
+      ~value:(reactive list_height height)
     (column ~key ~style_class:"cp__plugins-item-lists"
        (if children = [] && show_empty then [ empty_item (key ^ "-empty") ]
         else
           [ (* cljs .cp__plugins-item-lists-inner is a wrapping card grid —
                the grid kind's fixed columns give equal-width cells *)
             Ui_parts.int_prop Lui_protocol.GridColumns
-              ~value:(reactive (fun w -> if w >= 1024. then 3
-                else if w >= 768. then 2 else 1) width)
+              ~value:(reactive grid_columns width)
               (grid ~key:(key ^ "-in")
                 ~style_class:"cp__plugins-item-lists-inner" ~columns:1
                 ~padding_horizontal:4 ~gap:12 children) ])))))
@@ -893,6 +899,40 @@ let sort_marketplace sort stats packages =
         pinned @ List.stable_sort (descending score) rest in
   List.map (fun (pkg, _, _, _) -> pkg) rows
 
+let marketplace_grid ~key ~stats ~search_st ~packages_signal =
+  Lui_elements.scoped (fun ctx ->
+    let cards source =
+      keyed ~source ~key:(fun pkg -> Plugin_host.jstr pkg "id") ~cmp:String.compare
+        ~mount:(fun item ->
+          let pkg = Signal.get item in
+          let stat = Hashtbl.find_opt stats (Plugin_host.jstr pkg "id") in
+          market_card ~stat ~search_st pkg) in
+    if Lui_ui.host ctx <> Lui_protocol.GenericHost then
+      list_wrap ~show_empty:false ~padding_top:3 ~key [cards packages_signal]
+    else
+      let width, height = list_viewport ctx in
+      let columns = Logseq_el.own ctx (Signal.map grid_columns width) in
+      let rows count packages =
+        let rec loop index acc = function
+          | [] -> List.rev acc
+          | items ->
+              let row = string_of_int index, List.take count items in
+              loop (index + 1) (row :: acc) (List.drop count items)
+        in
+        loop 0 [] packages in
+      let source = Logseq_el.own ctx (Signal.map2 rows columns packages_signal) in
+      (* Each lazy row reserves the card height plus its 12px gutter. *)
+      let mount row =
+        box ~height:162 ~shrink:0.
+          [ Ui_parts.int_prop Lui_protocol.GridColumns ~value:(reactive Fun.id columns)
+              (grid ~columns:1 ~height:150 ~padding_horizontal:4 ~gap:12
+                 [ scoped (fun context -> cards (Logseq_el.own context (Signal.map snd row))) ]) ] in
+      Ui_components.with_props [Ui_components.Prop.max_height_viewport 0.8; Ui_components.Prop.padding_top 3]
+        (Ui_parts.int_prop Lui_protocol.HeightValue ~value:(reactive list_height height)
+          (scroll ~key ~orientation:`vertical
+             [ Virt_list.rows_sig ~key:fst ~cmp:String.compare ~initial_rows:5
+                 ~estimate_size:(fun _ -> 162.) ~mount source ])))
+
 let market_panel ~key ~search_st ~cat_st ~pkgs ~stats ~filter ~sort ~loading =
   let filtered search cat filter sort =
     List.filter (fun p ->
@@ -910,14 +950,9 @@ let market_panel ~key ~search_st ~cat_st ~pkgs ~stats ~filter ~sort ~loading =
     else
       [ column ~key:(key ^ "-cnt")
           ~style_class:"cp__plugins-marketplace-cnt" ~gap:8
-          [ list_wrap ~show_empty:false ~padding_top:3 ~key:(key ^ "-list")
-              [ keyed ~source:(reactive filtered (Signal.value search_st) (Signal.value cat_st)
-                                  (Signal.value filter) (Signal.value sort))
-                  ~key:(fun pkg -> Plugin_host.jstr pkg "id") ~cmp:String.compare
-                  ~mount:(fun item ->
-                    let pkg = Signal.get item in
-                    let stat = Hashtbl.find_opt stats (Plugin_host.jstr pkg "id") in
-                    market_card ~stat ~search_st pkg) ] ] ])
+          [ marketplace_grid ~key:(key ^ "-list") ~stats ~search_st
+              ~packages:(reactive filtered (Signal.value search_st) (Signal.value cat_st)
+                           (Signal.value filter) (Signal.value sort)) ] ])
 
 (* ---------- page ---------- *)
 

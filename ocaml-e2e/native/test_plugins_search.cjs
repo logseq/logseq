@@ -79,3 +79,40 @@ test('installed themes allow switching back without reopening the panel', () =>
     }
     writeFileSync(join(dir, '.logseq', 'preferences.json'), JSON.stringify({ activeTheme: 'first-theme' }));
   } }));
+
+test('marketplace retries failed loads and searches beyond the mounted cards', () =>
+  withHost(async fixture => {
+    const { send, find, click } = await openPlugins(fixture);
+    await click(await find('marketplace tab', n => n.text === 'Marketplace'));
+    await waitFor('failed request finished', 5000, async () => {
+      const { nodes } = await send('tree', { visible: true });
+      return nodes.some(n => n.text === 'Plugins (0)') && !nodes.some(n => n.kind === 'spinner');
+    });
+    await send('key', { key: 'Escape' });
+    await waitFor('dialog closed', 5000, async () =>
+      !(await send('tree', { visible: true })).nodes.some(n => n.text === 'Marketplace'));
+    const next = await openPlugins(fixture);
+    await click(await next.find('reopened marketplace', n => n.text === 'Marketplace'));
+    await next.find('entire catalog', n => n.text === 'Plugins (287)');
+    const first = await next.find('first card', n => n.text === 'Example 0');
+    const { nodes, backingScale } = await send('tree');
+    const mounted = new Set(nodes.filter(n => n.text?.startsWith('Example ')).map(n => n.text));
+    assert.ok(mounted.size > 0 && mounted.size < 100, mounted.size + ' cards mounted');
+    await send('scroll', { x: (first.rect.x + 10) / backingScale, y: (first.rect.y + 5) / backingScale, dy: -60 });
+    await next.find('newly mounted row', n => n.text?.startsWith('Example ') && !mounted.has(n.text));
+    await click(await next.find('search', n => n.kind === 'search-field'));
+    await send('type', { text: 'Example 286' });
+    await next.find('last result', n => n.text === 'Example 286');
+    await next.find('retried stats', n => n.text === '567');
+  }, { prepare: dir => {
+    const packages = Array.from({ length: 287 }, (_, i) => ({ id: 'p' + i, title: 'Example ' + i }));
+    writeFileSync(join(dir, 'packages.json'), JSON.stringify({ packages }));
+    writeFileSync(join(dir, 'curl'), `#!/bin/sh
+case "$*" in
+  *plugins.json) if mkdir "$0.catalog"; then exit 1; fi; cat "$HOME/packages.json" ;;
+  *stats.json) if mkdir "$0.stats"; then exit 1; fi; echo '{"p286":{"stargazers_count":567}}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+    return { PATH: dir + ':' + process.env.PATH };
+  } }));
