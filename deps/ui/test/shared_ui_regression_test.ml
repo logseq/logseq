@@ -2002,6 +2002,19 @@ let mounted_property_value_refresh ~profile =
     check "Owner UUID changes refresh each property area" (lookup (Wire.Uuid owner) = 3);
     check "Displayed UUID changes refresh each property area" (lookup (Wire.Uuid value_uuid) = 3);
     check "Page renames can change references by name" (lookup (Wire.String "page") = 3);
+    let child = "00000000-0000-4000-8000-000000000035" in
+    let inserted ?(extra=[]) parent =
+      let initial = !fetches in
+      Properties_state.refresh_affected
+        (Wire.Array [Wire.kw "page-lookup"; Wire.Uuid child] ::
+         Wire.Array [Wire.kw "entity"; Wire.Uuid child] ::
+         Wire.Array [Wire.kw "children"; Wire.Uuid parent] :: extra);
+      drain_timers ();
+      !fetches - initial in
+    check "A new child of the page itself does not affect its properties" (inserted owner = 0);
+    check "The first child of a displayed text value refreshes its outline" (inserted value_uuid = 3);
+    check "The same paste refreshes once per area with a page membership change"
+      (inserted ~extra:[Wire.Array [Wire.kw "page-membership"]] value_uuid = 3);
     List.iter (fun title ->
       source := rows title;
       let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
