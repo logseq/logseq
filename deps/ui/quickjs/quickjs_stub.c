@@ -25,6 +25,7 @@ static const char *error_names[] = {
 #define MAX_CALLS 256
 #define MAX_CALLBACKS 1024
 #define MAX_HOST_METHODS 128
+#define MAX_WIRE_DEPTH 256
 /* Runaway guards, both charged to a whole activation round:
 
    - CPU_BUDGET is thread CPU time. Wall time inside the slice is not
@@ -40,9 +41,15 @@ static const char *error_names[] = {
 #define PUMP_SLICE 0.005
 
 enum { CANCEL_WAITER = 3 };
+enum { BUDGET_RPC = 0, BUDGET_UI_TREE = 1 };
 
 typedef struct {
-    int state, id, operation;
+    size_t message_limit, string_limit;
+    int node_limit, depth_limit;
+} WireLimits;
+
+typedef struct {
+    int state, id, operation, budget_class, callback_slot;
     JSValue resolve, reject, arguments;
 } Pending;
 
@@ -51,7 +58,7 @@ typedef struct {
    operation numbers share one source. */
 typedef struct {
     char *name;
-    int operation, arguments, callback_argument, entry_only;
+    int operation, arguments, callback_argument, entry_only, budget_class;
 } HostMethod;
 
 typedef struct Bridge {
@@ -70,8 +77,9 @@ typedef struct Bridge {
     JSClassID object_class, array_class;
     pthread_t owner;
     int error, interrupted, active, epoch, next_request, calls;
-    size_t source_limit, message_limit, string_limit;
-    int node_limit, depth_limit;
+    size_t source_limit;
+    WireLimits rpc_limits;
+    WireLimits ui_limits;
     double deadline, wall_deadline, execution, cpu_before;
     Pending pending[MAX_CALLS];
     struct Bridge *retired_next;
@@ -170,12 +178,17 @@ static void leave(Bridge *bridge, double before) {
         bridge->error = RESOURCE;
 }
 
+static void release_callback_slot(Bridge *bridge, int slot);
+
 static void stop(Bridge *bridge) {
     bridge->active = 0;
     JS_FreeValue(bridge->context, bridge->result);
     bridge->result = JS_UNDEFINED;
     for (int i = 0; i < MAX_CALLS; i++) {
         if (bridge->pending[i].state) {
+            if (bridge->pending[i].state == 1 && bridge->pending[i].callback_slot) {
+                release_callback_slot(bridge, bridge->pending[i].callback_slot);
+            }
             /* Dropping an activation must settle every host request it
                owned. Leaving the promise pending retains the async
                continuation forever and poisons SDK wrappers that serialize
@@ -188,6 +201,10 @@ static void stop(Bridge *bridge) {
             JS_FreeValue(bridge->context, bridge->pending[i].resolve);
             JS_FreeValue(bridge->context, bridge->pending[i].reject);
             JS_FreeValue(bridge->context, bridge->pending[i].arguments);
+            bridge->pending[i].resolve = JS_UNDEFINED;
+            bridge->pending[i].reject = JS_UNDEFINED;
+            bridge->pending[i].arguments = JS_UNDEFINED;
+            bridge->pending[i].callback_slot = 0;
             bridge->pending[i].state = 0;
         }
     }
@@ -289,19 +306,27 @@ static int valid_utf8(const unsigned char *text, size_t length) {
 typedef struct {
     size_t bytes;
     int nodes;
-    void *ancestors[17];
+    int fatal;
+    void *ancestors[MAX_WIRE_DEPTH + 1];
 } Budget;
 
-static value copy_string(Bridge *bridge, JSValueConst string, Budget *budget) {
+static value copy_string(Bridge *bridge, JSValueConst string, Budget *budget,
+                         const WireLimits *limits) {
     CAMLparam0();
     CAMLlocal1(copy);
     size_t length;
     const char *text = JS_ToCStringLen(bridge->context, &length, string);
-    if (!text) { bridge->error = RESOURCE; CAMLreturn(Val_unit); }
-    budget->bytes += length;
-    if (length > bridge->string_limit || budget->bytes > bridge->message_limit)
+    if (!text) {
+        budget->fatal = 1;
         bridge->error = RESOURCE;
-    else if (!valid_utf8((const unsigned char *)text, length)) bridge->error = INVALID;
+        CAMLreturn(Val_unit);
+    }
+    if (length > limits->string_limit || length > limits->message_limit - budget->bytes)
+        bridge->error = RESOURCE;
+    else {
+        budget->bytes += length;
+        if (!valid_utf8((const unsigned char *)text, length)) bridge->error = INVALID;
+    }
     if (bridge->error >= 0) {
         JS_FreeCString(bridge->context, text);
         CAMLreturn(Val_unit);
@@ -311,11 +336,17 @@ static value copy_string(Bridge *bridge, JSValueConst string, Budget *budget) {
     CAMLreturn(copy);
 }
 
-static int own_data(Bridge *bridge, JSValueConst object, JSAtom key, JSValue *out) {
+static int own_data(Bridge *bridge, JSValueConst object, JSAtom key, JSValue *out,
+                    Budget *budget) {
     JSPropertyDescriptor descriptor = {0, JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED};
     int found = JS_GetOwnProperty(bridge->context, &descriptor, object, key);
     if (found != 1) {
-        bridge->error = found < 0 ? RUNTIME : INVALID;
+        if (found < 0) {
+            budget->fatal = 1;
+            bridge->error = RUNTIME;
+        } else {
+            bridge->error = INVALID;
+        }
         return 0;
     }
     if ((descriptor.flags & JS_PROP_TMASK) != JS_PROP_NORMAL) {
@@ -332,15 +363,17 @@ static int own_data(Bridge *bridge, JSValueConst object, JSAtom key, JSValue *ou
 }
 
 /* Matches the portable Json.t constructor order, never engine object layouts. */
-static value to_json(Bridge *bridge, JSValueConst input, int depth, Budget *budget) {
+static value to_json(Bridge *bridge, JSValueConst input, int depth, Budget *budget,
+                     const WireLimits *limits) {
     CAMLparam0();
     CAMLlocal5(output, body, child, pair, key_copy);
     JSContext *context = bridge->context;
-    if (++budget->nodes > bridge->node_limit || depth > bridge->depth_limit ||
-        (budget->bytes += 16) > bridge->message_limit) {
+    if (++budget->nodes > limits->node_limit || depth > limits->depth_limit ||
+        limits->message_limit - budget->bytes < 16) {
         bridge->error = RESOURCE;
         CAMLreturn(Val_unit);
     }
+    budget->bytes += 16;
     if (JS_IsNull(input)) CAMLreturn(Val_int(0));
     if (JS_IsBool(input)) {
         output = caml_alloc(1, 0);
@@ -359,7 +392,7 @@ static value to_json(Bridge *bridge, JSValueConst input, int depth, Budget *budg
         CAMLreturn(output);
     }
     if (JS_IsString(input)) {
-        body = copy_string(bridge, input, budget);
+        body = copy_string(bridge, input, budget, limits);
         if (bridge->error >= 0) CAMLreturn(Val_unit);
         output = caml_alloc(1, 2);
         Store_field(output, 0, body);
@@ -387,31 +420,34 @@ static value to_json(Bridge *bridge, JSValueConst input, int depth, Budget *budg
     uint32_t count;
     if (JS_GetOwnPropertyNames(context, &properties, &count, input,
                               JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK) < 0) {
+        budget->fatal = 1;
         bridge->error = RESOURCE;
         CAMLreturn(Val_unit);
     }
-    if (count > (uint32_t)bridge->node_limit) bridge->error = RESOURCE;
+    if (count > (uint32_t)limits->node_limit) bridge->error = RESOURCE;
     body = Val_emptylist;
     if (bridge->error < 0 && array) {
         JSAtom atom = JS_NewAtom(context, "length");
         JSValue length_value = JS_UNDEFINED;
         uint32_t length = 0;
-        if (own_data(bridge, input, atom, &length_value)) {
+        if (own_data(bridge, input, atom, &length_value, budget)) {
             if (!JS_IsNumber(length_value) || JS_ToUint32(context, &length, length_value) < 0)
                 bridge->error = INVALID;
             JS_FreeValue(context, length_value);
         }
         JS_FreeAtom(context, atom);
-        if (length > (uint32_t)bridge->node_limit) bridge->error = RESOURCE;
-        else if (count != length + 1) bridge->error = INVALID;
+        if (bridge->error < 0) {
+            if (length > (uint32_t)limits->node_limit) bridge->error = RESOURCE;
+            else if (count != length + 1) bridge->error = INVALID;
+        }
         if (bridge->error < 0) {
             body = caml_alloc(length, 0);
             for (uint32_t i = 0; i < length; i++) Store_field(body, i, Val_unit);
             for (uint32_t i = 0; i < length && bridge->error < 0; i++) {
                 JSAtom index = JS_NewAtomUInt32(context, i);
                 JSValue element;
-                if (own_data(bridge, input, index, &element)) {
-                    child = to_json(bridge, element, depth + 1, budget);
+                if (own_data(bridge, input, index, &element, budget)) {
+                    child = to_json(bridge, element, depth + 1, budget, limits);
                     JS_FreeValue(context, element);
                     Store_field(body, i, child);
                 }
@@ -422,11 +458,14 @@ static value to_json(Bridge *bridge, JSValueConst input, int depth, Budget *budg
         for (uint32_t i = count; i > 0 && bridge->error < 0; i--) {
             JSAtom atom = properties[i - 1].atom;
             JSValue key = JS_AtomToValue(context, atom), element;
-            if (!JS_IsString(key)) bridge->error = INVALID;
-            else key_copy = copy_string(bridge, key, budget);
+            if (JS_IsException(key)) {
+                budget->fatal = 1;
+                bridge->error = RESOURCE;
+            } else if (!JS_IsString(key)) bridge->error = INVALID;
+            else key_copy = copy_string(bridge, key, budget, limits);
             JS_FreeValue(context, key);
-            if (bridge->error < 0 && own_data(bridge, input, atom, &element)) {
-                child = to_json(bridge, element, depth + 1, budget);
+            if (bridge->error < 0 && own_data(bridge, input, atom, &element, budget)) {
+                child = to_json(bridge, element, depth + 1, budget, limits);
                 JS_FreeValue(context, element);
                 pair = caml_alloc_tuple(2);
                 Store_field(pair, 0, key_copy);
@@ -518,6 +557,7 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
     int arguments = JS_VALUE_GET_INT(data[2]);
     int callback_arg = JS_VALUE_GET_INT(data[3]);
     int entry_only = JS_VALUE_GET_INT(data[4]);
+    int budget_class = JS_VALUE_GET_INT(data[5]);
     if (argc != arguments)
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
     if (!bridge->active || JS_VALUE_GET_INT(data[0]) != bridge->epoch)
@@ -570,18 +610,42 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
         bridge->error = RESOURCE;
         return promise;
     }
-    bridge->pending[index] = (Pending){1, ++bridge->next_request, operation,
-                                      functions[0], functions[1], input};
+    bridge->pending[index] = (Pending){
+        1, ++bridge->next_request, operation, budget_class, slot,
+        functions[0], functions[1], input
+    };
     if (slot) bridge->callbacks[slot - 1] = JS_DupValue(context, argv[callback_arg]);
     bridge->calls++;
     return promise;
 }
 
+/* limits is [| memory; stack; source;
+                rpc_message; rpc_string; rpc_nodes; rpc_depth;
+                ui_message; ui_string; ui_nodes; ui_depth;
+                max_calls |]. */
 CAMLprim value logseq_quickjs_create(value limits) {
     CAMLparam1(limits);
     CAMLlocal1(handle);
-    if (Wosize_val(limits) != 8 || Int_val(Field(limits, 6)) > 16 ||
-        Int_val(Field(limits, 7)) != MAX_CALLS) caml_invalid_argument("QuickJS limits");
+    if (Wosize_val(limits) != 12) caml_invalid_argument("QuickJS limits");
+    long memory_limit = Long_val(Field(limits, 0));
+    long stack_limit = Long_val(Field(limits, 1));
+    long source_limit = Long_val(Field(limits, 2));
+    long rpc_message_limit = Long_val(Field(limits, 3));
+    long rpc_string_limit = Long_val(Field(limits, 4));
+    int rpc_node_limit = Int_val(Field(limits, 5));
+    int rpc_depth_limit = Int_val(Field(limits, 6));
+    long ui_message_limit = Long_val(Field(limits, 7));
+    long ui_string_limit = Long_val(Field(limits, 8));
+    int ui_node_limit = Int_val(Field(limits, 9));
+    int ui_depth_limit = Int_val(Field(limits, 10));
+    int max_calls = Int_val(Field(limits, 11));
+    if (memory_limit <= 0 || stack_limit <= 0 || source_limit <= 0 ||
+        rpc_message_limit <= 0 || rpc_string_limit <= 0 || rpc_node_limit <= 0 ||
+        rpc_depth_limit < 0 || rpc_depth_limit > MAX_WIRE_DEPTH ||
+        ui_message_limit <= 0 || ui_string_limit <= 0 || ui_node_limit <= 0 ||
+        ui_depth_limit < 0 || ui_depth_limit > MAX_WIRE_DEPTH ||
+        max_calls != MAX_CALLS)
+        caml_invalid_argument("QuickJS limits");
     drain_retired();
     handle = caml_alloc_custom_mem(&operations, sizeof(Bridge *), 24 * 1024 * 1024);
     *(Bridge **)Data_custom_val(handle) = NULL;
@@ -591,15 +655,17 @@ CAMLprim value logseq_quickjs_create(value limits) {
     bridge->error = -1;
     bridge->handler = bridge->result = bridge->object_proto = bridge->array_proto = JS_UNDEFINED;
     *(Bridge **)Data_custom_val(handle) = bridge;
-    bridge->source_limit = Long_val(Field(limits, 2));
-    bridge->message_limit = Long_val(Field(limits, 3));
-    bridge->string_limit = Long_val(Field(limits, 4));
-    bridge->node_limit = Int_val(Field(limits, 5));
-    bridge->depth_limit = Int_val(Field(limits, 6));
+    bridge->source_limit = (size_t)source_limit;
+    bridge->rpc_limits = (WireLimits){
+        (size_t)rpc_message_limit, (size_t)rpc_string_limit, rpc_node_limit, rpc_depth_limit
+    };
+    bridge->ui_limits = (WireLimits){
+        (size_t)ui_message_limit, (size_t)ui_string_limit, ui_node_limit, ui_depth_limit
+    };
     bridge->runtime = JS_NewRuntime();
     if (!bridge->runtime) goto failed;
-    JS_SetMemoryLimit(bridge->runtime, Long_val(Field(limits, 0)));
-    JS_SetMaxStackSize(bridge->runtime, Long_val(Field(limits, 1)));
+    JS_SetMemoryLimit(bridge->runtime, (size_t)memory_limit);
+    JS_SetMaxStackSize(bridge->runtime, (size_t)stack_limit);
     JS_SetInterruptHandler(bridge->runtime, interrupt, bridge);
     JS_SetModuleLoaderFunc(bridge->runtime, NULL, deny_module, bridge);
     bridge->wall_deadline = monotonic() + WALL_BUDGET;
@@ -696,7 +762,8 @@ CAMLprim value logseq_quickjs_project(value handle, value slot, value input, val
         bridge->error = RUNTIME;
     } else {
         Budget budget = {0};
-        payload = to_json(bridge, result, 0, &budget);
+        payload = to_json(bridge, result, 0, &budget, &bridge->rpc_limits);
+        if (JS_HasException(ctx)) JS_FreeValue(ctx, JS_GetException(ctx));
     }
     JS_FreeValue(ctx, result);
     JS_SetInterruptHandler(bridge->runtime, interrupt, bridge);
@@ -746,10 +813,18 @@ CAMLprim value logseq_quickjs_max_calls(value unit) {
     CAMLreturn(Val_int(MAX_CALLS));
 }
 
-/* config is [| operation; arguments; callback_argument; entry_only |]. */
+CAMLprim value logseq_quickjs_max_wire_depth(value unit) {
+    CAMLparam1(unit);
+    CAMLreturn(Val_int(MAX_WIRE_DEPTH));
+}
+
+/* config is [| operation; arguments; callback_argument; entry_only; budget_class |]. */
 CAMLprim value logseq_quickjs_add_method(value handle, value name, value config) {
     CAMLparam3(handle, name, config);
-    if (Wosize_val(config) != 4) caml_invalid_argument("QuickJS host method config");
+    if (Wosize_val(config) != 5) caml_invalid_argument("QuickJS host method config");
+    int budget_class = Int_val(Field(config, 4));
+    if (budget_class != BUDGET_RPC && budget_class != BUDGET_UI_TREE)
+        caml_invalid_argument("QuickJS host method budget");
     Bridge *bridge = owned(handle);
     if (bridge->method_count >= MAX_HOST_METHODS)
         caml_invalid_argument("Too many QuickJS host methods");
@@ -763,6 +838,7 @@ CAMLprim value logseq_quickjs_add_method(value handle, value name, value config)
     method->arguments = Int_val(Field(config, 1));
     method->callback_argument = Int_val(Field(config, 2));
     method->entry_only = Int_val(Field(config, 3)) != 0;
+    method->budget_class = budget_class;
     CAMLreturn(Val_unit);
 }
 
@@ -821,9 +897,10 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
             JS_NewInt32(bridge->context, method->operation),
             JS_NewInt32(bridge->context, method->arguments),
             JS_NewInt32(bridge->context, method->callback_argument),
-            JS_NewInt32(bridge->context, method->entry_only)};
+            JS_NewInt32(bridge->context, method->entry_only),
+            JS_NewInt32(bridge->context, method->budget_class)};
         JSValue function = JS_NewCFunctionData(bridge->context, host_request,
-            method->arguments, 0, 5, data);
+            method->arguments, 0, 6, data);
         if (JS_IsException(function) || JS_DefinePropertyValueStr(bridge->context, host,
                 method->name, function, JS_PROP_ENUMERABLE) < 0) bridge->error = RESOURCE;
     }
@@ -912,15 +989,55 @@ CAMLprim value logseq_quickjs_poll(value handle) {
     leave(bridge, before);
     if (bridge->error >= 0) CAMLreturn(failed_event(bridge->error));
     for (int i = 0; i < MAX_CALLS; i++) if (bridge->pending[i].state == 1) {
+        Pending *pending = &bridge->pending[i];
+        const WireLimits *limits = pending->budget_class == BUDGET_UI_TREE
+            ? &bridge->ui_limits : &bridge->rpc_limits;
         Budget budget = {0};
-        payload = to_json(bridge, bridge->pending[i].arguments, 0, &budget);
-        if (bridge->error >= 0) CAMLreturn(failed_event(bridge->error));
-        JS_FreeValue(bridge->context, bridge->pending[i].arguments);
-        bridge->pending[i].arguments = JS_UNDEFINED;
-        bridge->pending[i].state = 2;
+        payload = to_json(bridge, pending->arguments, 0, &budget, limits);
+        if (bridge->error >= 0) {
+            int err = bridge->error;
+            if ((err == INVALID || err == RESOURCE) &&
+                !budget.fatal && !bridge->interrupted && !JS_HasException(bridge->context)) {
+                /* Marshaling validation/budget rejections belong to this single
+                   host request: settle only its promise and keep the runtime
+                   recoverable. True runaway guards (CPU/wall deadlines, OOM,
+                   interrupted execution) remain fatal below. */
+                bridge->error = -1;
+                payload = Val_unit;
+                if (pending->callback_slot) {
+                    release_callback_slot(bridge, pending->callback_slot);
+                    pending->callback_slot = 0;
+                }
+                JS_FreeValue(bridge->context, pending->arguments);
+                pending->arguments = JS_UNDEFINED;
+                double reject_before = enter(bridge, PUMP_SLICE);
+                JSValue reason = JS_NewString(bridge->context, error_names[err]);
+                JSValue call_result = JS_IsException(reason) ? JS_EXCEPTION :
+                    JS_Call(bridge->context, pending->reject, JS_UNDEFINED, 1, &reason);
+                JS_FreeValue(bridge->context, reason);
+                if (JS_IsException(call_result)) {
+                    bridge->error = RUNTIME;
+                    clear_exception(bridge);
+                }
+                JS_FreeValue(bridge->context, call_result);
+                JS_FreeValue(bridge->context, pending->resolve);
+                JS_FreeValue(bridge->context, pending->reject);
+                pending->resolve = JS_UNDEFINED;
+                pending->reject = JS_UNDEFINED;
+                pending->state = 0;
+                leave(bridge, reject_before);
+                if (bridge->error >= 0) CAMLreturn(failed_event(bridge->error));
+                continue;
+            }
+            if (JS_HasException(bridge->context)) clear_exception(bridge);
+            CAMLreturn(failed_event(bridge->error));
+        }
+        JS_FreeValue(bridge->context, pending->arguments);
+        pending->arguments = JS_UNDEFINED;
+        pending->state = 2;
         event = caml_alloc(3, 0);
-        Store_field(event, 0, Val_int(bridge->pending[i].id));
-        Store_field(event, 1, Val_int(bridge->pending[i].operation));
+        Store_field(event, 0, Val_int(pending->id));
+        Store_field(event, 1, Val_int(pending->operation));
         Store_field(event, 2, payload);
         CAMLreturn(event);
     }
@@ -944,9 +1061,12 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     }
     Budget budget = {0};
-    payload = to_json(bridge, result, 0, &budget);
+    payload = to_json(bridge, result, 0, &budget, &bridge->rpc_limits);
     JS_FreeValue(bridge->context, result);
-    if (bridge->error >= 0) CAMLreturn(failed_event(bridge->error));
+    if (bridge->error >= 0) {
+        if (JS_HasException(bridge->context)) clear_exception(bridge);
+        CAMLreturn(failed_event(bridge->error));
+    }
     event = caml_alloc(1, 1); Store_field(event, 0, payload);
     CAMLreturn(event);
 }
@@ -967,6 +1087,9 @@ CAMLprim value logseq_quickjs_complete(value handle, value request, value succes
             JS_FreeValue(bridge->context, result);
             JS_FreeValue(bridge->context, pending->resolve);
             JS_FreeValue(bridge->context, pending->reject);
+            pending->resolve = JS_UNDEFINED;
+            pending->reject = JS_UNDEFINED;
+            pending->callback_slot = 0;
             pending->state = 0;
             leave(bridge, before);
             break;

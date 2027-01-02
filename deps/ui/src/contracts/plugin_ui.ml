@@ -286,11 +286,13 @@ let error_name = function
   | Invalid_url -> "ui:invalid-url"
   | Resource_limit -> "ui:resource-limit"
 
-(* depth/size caps match the bridge message budgets: trees are userland
-   data and a hostile plugin must not be able to stall the renderer *)
+(* Authoritative depth/size caps for declarative UI trees: trees are userland
+   data and a hostile plugin must not be able to stall the renderer. The wire
+   layer carries matching ui_max_* headroom so valid trees up to these limits
+   reach Plugin_ui.decode without premature truncation. *)
 let max_depth = 64
 let max_nodes = 4096
-let max_string = 64 * 1024
+let max_string = Plugin_protocol.ui_max_string_bytes
 let max_children = 512
 let max_path_commands = 256
 let max_canvas_coordinate = 1e6

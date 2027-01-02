@@ -15,6 +15,7 @@ external native_release_callback : handle -> int -> unit = "logseq_quickjs_relea
 external native_callback_count : handle -> int = "logseq_quickjs_callback_count"
 external native_max_callbacks : unit -> int = "logseq_quickjs_max_callbacks"
 external native_max_calls : unit -> int = "logseq_quickjs_max_calls"
+external native_max_wire_depth : unit -> int = "logseq_quickjs_max_wire_depth"
 external native_add_method : handle -> string -> int array -> unit = "logseq_quickjs_add_method"
 external native_poll : handle -> event = "logseq_quickjs_poll"
 external native_complete : handle -> int -> bool -> Json.t -> unit = "logseq_quickjs_complete"
@@ -50,7 +51,11 @@ let () =
   if max_callback_slots <> Plugin_protocol.max_callback_slots then
     invalid_arg "QuickJS MAX_CALLBACKS disagrees with Plugin_protocol.max_callback_slots";
   if native_max_calls () <> Plugin_protocol.max_activation_calls then
-    invalid_arg "QuickJS MAX_CALLS disagrees with Plugin_protocol.max_activation_calls"
+    invalid_arg "QuickJS MAX_CALLS disagrees with Plugin_protocol.max_activation_calls";
+  let max_wire_depth = native_max_wire_depth () in
+  if Plugin_protocol.max_depth > max_wire_depth
+     || Plugin_protocol.ui_max_depth > max_wire_depth then
+    invalid_arg "QuickJS MAX_WIRE_DEPTH is smaller than Plugin_protocol depth limits"
 
 let next_owner = ref 0
 let create broker session =
@@ -58,15 +63,20 @@ let create broker session =
   else
     try
     let handle = native_create
-      [|24 * 1024 * 1024; 512 * 1024; 256 * 1024; max_message_bytes;
-        max_string_bytes; max_nodes; max_depth; max_activation_calls|] in
+      [| 24 * 1024 * 1024; 512 * 1024; 256 * 1024;
+         max_message_bytes; max_string_bytes; max_nodes; max_depth;
+         ui_max_message_bytes; ui_max_string_bytes; ui_max_nodes; ui_max_depth;
+         max_activation_calls |] in
     List.iter (fun method_ ->
       native_add_method handle
         method_.Plugin_protocol.host_method_name
         [| method_.Plugin_protocol.host_method_operation;
            method_.Plugin_protocol.host_method_arguments;
            method_.Plugin_protocol.host_method_callback_argument;
-           (if method_.Plugin_protocol.host_method_entry_only then 1 else 0) |])
+           (if method_.Plugin_protocol.host_method_entry_only then 1 else 0);
+           (match method_.Plugin_protocol.host_method_budget with
+            | Rpc_budget -> 0
+            | Ui_tree_budget -> 1) |])
       Plugin_protocol.host_methods;
     incr next_owner;
     Ok { handle; broker; session; owner = !next_owner;

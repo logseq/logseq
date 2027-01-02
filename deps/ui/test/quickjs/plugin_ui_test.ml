@@ -385,12 +385,23 @@ let () =
     (obj ["type", str "drag-source"; "key", str "item"; "group", str "group";
        "activationDelayMs", num 1001.;
        "child", obj ["type", str "text"; "content", str "x"]]) false;
-  (* depth cap: build nesting deeper than max_depth *)
+  (* depth cap: exact max_depth (64) succeeds while 65 and deeper fail *)
   (let rec nest depth acc =
      if depth = 0 then obj ["type", str "text"; "content", str "leaf"]
      else obj ["type", str "column"; "children", Json.Array [| nest (depth - 1) acc |]]
    in
-   check_decode "depth cap enforced" (nest 100 0) false);
+   let depth_64 = nest 64 0 in
+   check_decode "exact max_depth 64 accepted" depth_64 true;
+   check_decode "depth 65 rejected" (nest 65 0) false;
+   check_decode "depth cap enforced" (nest 100 0) false;
+   (match Plugin_protocol.decode_request ~operation:37 (Json.Array [| str "board"; depth_64 |]) with
+    | Ok (Plugin_protocol.Set_ui_tree ("board", tree)) when Result.is_ok (Plugin_ui.decode tree) ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode passes depth-64 UI tree\n%!"
+    | _ -> failwith "setUiTree protocol decode rejected depth-64 UI tree");
+   (match Plugin_protocol.decode_request ~operation:37 (Json.Array [| str "bad/key"; depth_64 |]) with
+    | Error Plugin_protocol.Invalid_request ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects invalid surface key\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted invalid surface key"));
   (* width cap: more children than max_children *)
   check_decode "children cap enforced"
     (obj ["type", str "column"; "children",

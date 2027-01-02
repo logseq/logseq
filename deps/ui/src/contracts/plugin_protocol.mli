@@ -220,9 +220,15 @@ val max_message_bytes : int
 val max_string_bytes : int
 val max_nodes : int
 val max_depth : int
+val ui_max_message_bytes : int
+val ui_max_string_bytes : int
+val ui_max_nodes : int
+val ui_max_depth : int
 val max_calls : int
 val max_activation_calls : int
 val max_callback_slots : int
+
+type wire_budget = Rpc_budget | Ui_tree_budget
 
 type host_method = {
   host_method_name : string;
@@ -230,6 +236,7 @@ type host_method = {
   host_method_arguments : int;
   host_method_callback_argument : int;
   host_method_entry_only : bool;
+  host_method_budget : wire_budget;
 }
 val host_methods : host_method list
 val host_method_operation : string -> int
