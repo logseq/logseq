@@ -2561,6 +2561,474 @@ let runner_start_cancellation_probe () =
     if live = "runner-start-cancel-probe" then registered := true);
   check "cancelling activation forgets its own runner instance" (not !registered)
 
+let date_picker_probe application scheduler =
+  let find_by_a11y_id root target =
+    let rec walk node =
+      let matched =
+        match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+        | Some properties ->
+            Lui_protocol.Property_map.find_opt Lui_protocol.AccessibilityIdentifier properties
+            = Some (Lui_protocol.StringValue target)
+        | None -> false
+      in
+      if matched then Some node
+      else List.find_map walk (Lui_runtime.children application node)
+    in
+    walk root
+  in
+  let text_prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> (
+        match Lui_protocol.Property_map.find_opt Lui_protocol.TextValue properties with
+        | Some (Lui_protocol.StringValue value) -> Some value
+        | _ -> None)
+    | None -> None
+  in
+  let data_attrs_prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> (
+        match Lui_protocol.Property_map.find_opt Lui_protocol.DataAttrs properties with
+        | Some (Lui_protocol.StringValue value) -> Some value
+        | _ -> None)
+    | None -> None
+  in
+  let enabled_prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> (
+        match Lui_protocol.Property_map.find_opt Lui_protocol.Enabled properties with
+        | Some (Lui_protocol.BoolValue value) -> value
+        | _ -> true)
+    | None -> true
+  in
+  let submit_text root target value =
+    let field =
+      match find_by_a11y_id root target with
+      | Some id -> id
+      | None -> failwith ("missing " ^ target)
+    in
+    ignore (Lui_runtime.dispatch application (Lui_protocol.TextChanged (field, value)));
+    ignore (Lui_runtime.flush application);
+    ignore (Lui_runtime.dispatch application (Lui_protocol.Submit field));
+    ignore (Lui_runtime.flush application)
+  in
+  let make_picker ?value ?(include_time = false) ?on_clear on_pick =
+    Plugin_ui.Date_picker { value; include_time; on_pick; on_clear }
+  in
+  let fp_date = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-04-15" 1) in
+  let fp_date_other_value = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-06-10" 99) in
+  let fp_date_clear = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-04-15" ~on_clear:2 1) in
+  let fp_datetime = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-04-15T09:30" ~include_time:true 1) in
+  check "date-picker fingerprint is stable across value and callback slot updates"
+    (fp_date = fp_date_other_value);
+  check "date-picker fingerprint distinguishes onClear presence"
+    (fp_date <> fp_date_clear);
+  check "date-picker fingerprint distinguishes includeTime"
+    (fp_date <> fp_datetime);
+  (* 1. Date-only calendar: mount, pick, echo reconciliation, live slot swap, clear, programmatic update *)
+  let scope = Signal.scope "date-picker-probe" in
+  let context = Lui_ui.context application scope in
+  let initial = make_picker ~value:"2026-04-15" ~on_clear:20 10 in
+  let state = Signal.state scheduler initial in
+  let events = ref [] in
+  let dispatch ~slot ~args = events := (slot, args) :: !events in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let check_inline_focus () =
+    let previous = Option.get (find_by_a11y_id root "calendar-prev") in
+    let props = Hashtbl.find application.Lui_runtime.runtime_properties previous in
+    check "inline date picker does not request focus on mount"
+      (Lui_protocol.Property_map.find_opt Lui_protocol.Autofocus props
+       <> Some (Lui_protocol.BoolValue true))
+  in
+  check_inline_focus ();
+  let calendar_before = find_by_a11y_id root "date-time-picker" in
+  check "date-picker mounts native calendar widget" (Option.is_some calendar_before);
+  check "date-picker date-only omits time input"
+    (Option.is_none (find_by_a11y_id root "calendar-time-input"));
+  check "date-picker mounts clear button when onClear is set"
+    (Option.is_some (find_by_a11y_id root "calendar-clear"));
+  let day20 =
+    match find_by_a11y_id root "calendar-day-2026-04-20" with
+    | Some id -> id
+    | None -> failwith "missing calendar-day-2026-04-20"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press day20));
+  ignore (Lui_runtime.flush application);
+  let expected_date_payload =
+    Json.Object
+      [ "date", Json.String "2026-04-20"
+      ; "year", Json.Number 2026.
+      ; "month", Json.Number 4.
+      ; "day", Json.Number 20.
+      ; "dayInt", Json.Number 20260420. ]
+  in
+  check "date-picker onPick dispatches canonical ISO, numeric fields, and dayInt"
+    (!events = [ 10, expected_date_payload ]);
+  (* Echoing the picked value back must not remount the calendar *)
+  Signal.set state (make_picker ~value:"2026-04-20" ~on_clear:21 11);
+  ignore (Lui_runtime.flush application);
+  check "date-picker echo keeps mounted calendar instance intact"
+    (find_by_a11y_id root "date-time-picker" = calendar_before);
+  (* Swapped callback slots are resolved lazily via slot_at *)
+  let day21 =
+    match find_by_a11y_id root "calendar-day-2026-04-21" with
+    | Some id -> id
+    | None -> failwith "missing calendar-day-2026-04-21"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press day21));
+  ignore (Lui_runtime.flush application);
+  check "date-picker onPick dispatches to latest swapped slot"
+    (match !events with
+     | (11, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-21")
+         && List.assoc_opt "dayInt" fields = Some (Json.Number 20260421.)
+     | _ -> false);
+  let clear_btn =
+    match find_by_a11y_id root "calendar-clear" with
+    | Some id -> id
+    | None -> failwith "missing calendar-clear"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press clear_btn));
+  ignore (Lui_runtime.flush application);
+  check "date-picker onClear dispatches Json.Null to latest swapped slot"
+    (match !events with (21, Json.Null) :: _ -> true | _ -> false);
+  (* Authoritative value jump remounts to the target month *)
+  Signal.set state (make_picker ~value:"2026-06-10" ~on_clear:21 11);
+  ignore (Lui_runtime.flush application);
+  check "date-picker authoritative value change updates displayed month"
+    (Option.is_some (find_by_a11y_id root "calendar-day-2026-06-10"));
+  check_inline_focus ();
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state);
+  (* 2. Datetime calendar without onClear: mounts time input, omits clear, emits hour/minute *)
+  let dt_scope = Signal.scope "date-picker-datetime-probe" in
+  let dt_context = Lui_ui.context application dt_scope in
+  let dt_initial = make_picker ~value:"2026-04-15T09:30" ~include_time:true 30 in
+  let dt_state = Signal.state scheduler dt_initial in
+  let dt_events = ref [] in
+  let dt_dispatch ~slot ~args = dt_events := (slot, args) :: !dt_events in
+  let dt_root =
+    Lui_elements.mount dt_context
+      (Plugin_surface_view.render_signaled dt_dispatch (Signal.value dt_state) [] dt_initial)
+  in
+  Signal.mount dt_scope;
+  ignore (Lui_runtime.flush application);
+  check "date-picker includeTime mounts time input"
+    (Option.is_some (find_by_a11y_id dt_root "calendar-time-input"));
+  check "date-picker omits clear button when onClear is absent"
+    (Option.is_none (find_by_a11y_id dt_root "calendar-clear"));
+  let dt_day22 =
+    match find_by_a11y_id dt_root "calendar-day-2026-04-22" with
+    | Some id -> id
+    | None -> failwith "missing datetime calendar-day-2026-04-22"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press dt_day22));
+  ignore (Lui_runtime.flush application);
+  let expected_dt_payload =
+    Json.Object
+      [ "date", Json.String "2026-04-22T09:30"
+      ; "year", Json.Number 2026.
+      ; "month", Json.Number 4.
+      ; "day", Json.Number 22.
+      ; "dayInt", Json.Number 20260422.
+      ; "hour", Json.Number 9.
+      ; "minute", Json.Number 30. ]
+  in
+  check "date-picker includeTime onPick dispatches ISO datetime with hour and minute"
+    (!dt_events = [ 30, expected_dt_payload ]);
+  (* Finding #1: typed date-only submission preserves the chosen time; explicit date-time sets it *)
+  submit_text dt_root "calendar-date-input" "2026-04-23";
+  check "date-picker typed bare ISO date preserves existing non-midnight time"
+    (match !dt_events with
+     | (30, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-23T09:30")
+         && List.assoc_opt "hour" fields = Some (Json.Number 9.)
+         && List.assoc_opt "minute" fields = Some (Json.Number 30.)
+     | _ -> false);
+  check "date-picker typed bare ISO date keeps time input value intact"
+    (Option.bind (find_by_a11y_id dt_root "calendar-time-input") text_prop = Some "09:30");
+  submit_text dt_root "calendar-date-input" "2026-04-24T16:40";
+  check "date-picker typed explicit ISO datetime updates both date and time"
+    (match !dt_events with
+     | (30, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-24T16:40")
+         && List.assoc_opt "hour" fields = Some (Json.Number 16.)
+         && List.assoc_opt "minute" fields = Some (Json.Number 40.)
+     | _ -> false);
+  check "date-picker typed explicit ISO datetime updates time input value"
+    (Option.bind (find_by_a11y_id dt_root "calendar-time-input") text_prop = Some "16:40");
+  submit_text dt_root "calendar-date-input" "2026-04-25";
+  check "date-picker subsequent typed bare ISO date retains updated time"
+    (match !dt_events with
+     | (30, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-25T16:40")
+         && List.assoc_opt "hour" fields = Some (Json.Number 16.)
+         && List.assoc_opt "minute" fields = Some (Json.Number 40.)
+     | _ -> false);
+  Signal.dispose_scope dt_scope;
+  Lui_runtime.drop_subtree application dt_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value dt_state);
+  (* 3. Finding #2: Clear resets local selection and duplicate-pick state without tree updates *)
+  let clear_scope = Signal.scope "date-picker-clear-reselect-probe" in
+  let clear_context = Lui_ui.context application clear_scope in
+  let clear_initial = make_picker ~on_clear:51 50 in
+  let clear_state = Signal.state scheduler clear_initial in
+  let clear_events = ref [] in
+  let clear_root =
+    Lui_elements.mount clear_context
+      (Plugin_surface_view.render_signaled
+         (fun ~slot ~args -> clear_events := (slot, args) :: !clear_events)
+         (Signal.value clear_state) [] clear_initial)
+  in
+  Signal.mount clear_scope;
+  ignore (Lui_runtime.flush application);
+  let today = Dates.fields (Dates.date_now ()) in
+  let today_id = Printf.sprintf "calendar-day-%04d-%02d-%02d" today.year today.month today.day in
+  let today_iso = Printf.sprintf "%04d-%02d-%02d" today.year today.month today.day in
+  let today_btn () =
+    match find_by_a11y_id clear_root today_id with
+    | Some id -> id
+    | None -> failwith ("missing " ^ today_id)
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (today_btn ())));
+  ignore (Lui_runtime.flush application);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (today_btn ())));
+  ignore (Lui_runtime.flush application);
+  check "date-picker deduplicates consecutive identical picks before clear"
+    (List.length !clear_events = 1);
+  let clear_btn2 =
+    match find_by_a11y_id clear_root "calendar-clear" with
+    | Some id -> id
+    | None -> failwith "missing clear_root calendar-clear"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press clear_btn2));
+  ignore (Lui_runtime.flush application);
+  check "date-picker clear removes focused selection attribute"
+    (match data_attrs_prop (today_btn ()) with
+     | Some attrs -> not (List.mem_assoc "data-focused" (Lui_protocol.data_attrs_decode attrs))
+     | None -> true);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (today_btn ())));
+  ignore (Lui_runtime.flush application);
+  check "date-picker clear re-enables picking the same date without a tree update (signaled)"
+    (match !clear_events with
+     | [ (50, Json.Object second); (51, Json.Null); (50, Json.Object first) ] ->
+         List.assoc_opt "date" first = Some (Json.String today_iso)
+         && List.assoc_opt "date" second = Some (Json.String today_iso)
+     | _ -> false);
+  Signal.dispose_scope clear_scope;
+  Lui_runtime.drop_subtree application clear_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value clear_state);
+  (* 4. Static render path via Plugin_renderer_hooks.render_tree_hook (including pick -> clear -> same-day pick) *)
+  let static_scope = Signal.scope "date-picker-static-probe" in
+  let static_context = Lui_ui.context application static_scope in
+  let static_events = ref [] in
+  let static_root =
+    Lui_elements.mount static_context
+      (!Plugin_renderer_hooks.render_tree_hook
+         (fun ~slot ~args -> static_events := (slot, args) :: !static_events)
+         (make_picker ~value:"2026-04-15" ~on_clear:41 40))
+  in
+  Signal.mount static_scope;
+  ignore (Lui_runtime.flush application);
+  let static_day () =
+    match find_by_a11y_id static_root "calendar-day-2026-04-18" with
+    | Some id -> id
+    | None -> failwith "missing static calendar-day-2026-04-18"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (static_day ())));
+  ignore (Lui_runtime.flush application);
+  let static_clear =
+    match find_by_a11y_id static_root "calendar-clear" with
+    | Some id -> id
+    | None -> failwith "missing static calendar-clear"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press static_clear));
+  ignore (Lui_runtime.flush application);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (static_day ())));
+  ignore (Lui_runtime.flush application);
+  check "date-picker static render dispatches pick, clear, and same-day pick again"
+    (match !static_events with
+     | [ (40, Json.Object second); (41, Json.Null); (40, Json.Object first) ] ->
+         List.assoc_opt "date" first = Some (Json.String "2026-04-18")
+         && List.assoc_opt "dayInt" first = Some (Json.Number 20260418.)
+         && List.assoc_opt "date" second = Some (Json.String "2026-04-18")
+     | _ -> false);
+  Signal.dispose_scope static_scope;
+  Lui_runtime.drop_subtree application static_root;
+  ignore (Lui_runtime.flush application);
+  (* 5. Finding #3: Spring-forward DST gap times retain wall-clock fields *)
+  let previous_tz = Sys.getenv_opt "TZ" in
+  Fun.protect
+    ~finally:(fun () ->
+      match previous_tz with
+      | Some tz -> Unix.putenv "TZ" tz
+      | None -> Unix.putenv "TZ" "UTC")
+    (fun () ->
+      Unix.putenv "TZ" "America/New_York";
+      let normalized =
+        Dates.fields (Dates.make ~year:2027 ~month:3 ~day:14 ~hours:2 ~minutes:30 ())
+      in
+      check "America/New_York 2027-03-14T02:30 exercises a real spring-forward DST gap"
+        (normalized.hours = 3 && normalized.minutes = 30);
+      let dst_scope = Signal.scope "date-picker-dst-probe" in
+      let dst_context = Lui_ui.context application dst_scope in
+      let dst_initial = make_picker ~value:"2027-03-14T02:30" ~include_time:true 60 in
+      let dst_state = Signal.state scheduler dst_initial in
+      let dst_events = ref [] in
+      let dst_root =
+        Lui_elements.mount dst_context
+          (Plugin_surface_view.render_signaled
+             (fun ~slot ~args -> dst_events := (slot, args) :: !dst_events)
+             (Signal.value dst_state) [] dst_initial)
+      in
+      Signal.mount dst_scope;
+      ignore (Lui_runtime.flush application);
+      check "date-picker opens at wall-clock 02:30 during DST spring-forward gap"
+        (Option.bind (find_by_a11y_id dst_root "calendar-time-input") text_prop = Some "02:30");
+      let dst_day =
+        match find_by_a11y_id dst_root "calendar-day-2027-03-14" with
+        | Some id -> id
+        | None -> failwith "missing calendar-day-2027-03-14"
+      in
+      ignore (Lui_runtime.dispatch application (Lui_protocol.Press dst_day));
+      ignore (Lui_runtime.flush application);
+      check "date-picker picking DST gap day emits wall-clock 02:30 without shifting"
+        (!dst_events
+         = [ 60,
+             Json.Object
+               [ "date", Json.String "2027-03-14T02:30"
+               ; "year", Json.Number 2027.
+               ; "month", Json.Number 3.
+               ; "day", Json.Number 14.
+               ; "dayInt", Json.Number 20270314.
+               ; "hour", Json.Number 2.
+               ; "minute", Json.Number 30. ] ]);
+      submit_text dst_root "calendar-date-input" "2027-03-15T04:15";
+      submit_text dst_root "calendar-date-input" "2027-03-14T02:30";
+      check "date-picker typed DST gap datetime emits wall-clock 02:30"
+        (match !dst_events with
+         | (60, Json.Object fields) :: _ ->
+             List.assoc_opt "date" fields = Some (Json.String "2027-03-14T02:30")
+             && List.assoc_opt "hour" fields = Some (Json.Number 2.)
+             && List.assoc_opt "minute" fields = Some (Json.Number 30.)
+         | _ -> false);
+      Signal.dispose_scope dst_scope;
+      Lui_runtime.drop_subtree application dst_root;
+      ignore (Lui_runtime.flush application);
+      Signal.dispose_signal (Signal.value dst_state));
+  (* 6. Finding #4: Unified year bounds (1000..9999) across navigation, outside cells, text submission, and decoder round-trip *)
+  let check_roundtrip ~include_time iso =
+    let node =
+      Json.Object
+        [ "type", Json.String "date-picker"
+        ; "value", Json.String iso
+        ; "includeTime", Json.Bool include_time
+        ; "onPick", Json.Object [ "slot", Json.Number 1. ] ]
+    in
+    Result.is_ok (Plugin_ui.decode node)
+  in
+  let min_scope = Signal.scope "date-picker-min-bound-probe" in
+  let min_context = Lui_ui.context application min_scope in
+  let min_initial = make_picker ~value:"1000-01-15" 70 in
+  let min_state = Signal.state scheduler min_initial in
+  let min_events = ref [] in
+  let min_root =
+    Lui_elements.mount min_context
+      (Plugin_surface_view.render_signaled
+         (fun ~slot ~args -> min_events := (slot, args) :: !min_events)
+         (Signal.value min_state) [] min_initial)
+  in
+  Signal.mount min_scope;
+  ignore (Lui_runtime.flush application);
+  let prev_btn = Option.get (find_by_a11y_id min_root "calendar-prev") in
+  check "date-picker disables previous-month button at 1000-01" (not (enabled_prop prev_btn));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press prev_btn));
+  ignore (Lui_runtime.flush application);
+  check "date-picker pressing previous-month at 1000-01 stays in year 1000"
+    (Option.bind (find_by_a11y_id min_root "calendar-year") text_prop = Some "1000");
+  (match find_by_a11y_id min_root "calendar-day-0999-12-31" with
+   | Some outside ->
+       check "date-picker disables out-of-bounds outside day 0999-12-31"
+         (not (enabled_prop outside));
+       ignore (Lui_runtime.dispatch application (Lui_protocol.Press outside));
+       ignore (Lui_runtime.flush application);
+       check "date-picker pressing disabled 0999-12-31 emits nothing" (!min_events = [])
+   | None -> failwith "expected disabled leading cell calendar-day-0999-12-31 in Jan 1000");
+  let min_day1 = Option.get (find_by_a11y_id min_root "calendar-day-1000-01-01") in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.NavigationKey (min_day1, "ArrowLeft", false)));
+  ignore (Lui_runtime.flush application);
+  check "date-picker keyboard ArrowLeft from 1000-01-01 does not cross into year 999"
+    (Option.bind (find_by_a11y_id min_root "calendar-year") text_prop = Some "1000");
+  submit_text min_root "calendar-date-input" "0999-12-31";
+  submit_text min_root "calendar-date-input" "0050-01-01";
+  check "date-picker rejects text submissions before year 1000" (!min_events = []);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press min_day1));
+  ignore (Lui_runtime.flush application);
+  check "date-picker boundary pick 1000-01-01 emits and round-trips through Plugin_ui.decode"
+    (match !min_events with
+     | [ (70, Json.Object fields) ] ->
+         List.assoc_opt "date" fields = Some (Json.String "1000-01-01")
+         && check_roundtrip ~include_time:false "1000-01-01"
+     | _ -> false);
+  Signal.dispose_scope min_scope;
+  Lui_runtime.drop_subtree application min_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value min_state);
+  let max_scope = Signal.scope "date-picker-max-bound-probe" in
+  let max_context = Lui_ui.context application max_scope in
+  let max_initial = make_picker ~value:"9999-12-15" 71 in
+  let max_state = Signal.state scheduler max_initial in
+  let max_events = ref [] in
+  let max_root =
+    Lui_elements.mount max_context
+      (Plugin_surface_view.render_signaled
+         (fun ~slot ~args -> max_events := (slot, args) :: !max_events)
+         (Signal.value max_state) [] max_initial)
+  in
+  Signal.mount max_scope;
+  ignore (Lui_runtime.flush application);
+  let next_btn = Option.get (find_by_a11y_id max_root "calendar-next") in
+  check "date-picker disables next-month button at 9999-12" (not (enabled_prop next_btn));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press next_btn));
+  ignore (Lui_runtime.flush application);
+  check "date-picker pressing next-month at 9999-12 stays in year 9999"
+    (Option.bind (find_by_a11y_id max_root "calendar-year") text_prop = Some "9999");
+  (match find_by_a11y_id max_root "calendar-day-10000-01-01" with
+   | Some outside ->
+       check "date-picker disables out-of-bounds trailing day 10000-01-01"
+         (not (enabled_prop outside));
+       ignore (Lui_runtime.dispatch application (Lui_protocol.Press outside));
+       ignore (Lui_runtime.flush application);
+       check "date-picker pressing disabled 10000-01-01 emits nothing" (!max_events = [])
+   | None -> ());
+  let max_day31 = Option.get (find_by_a11y_id max_root "calendar-day-9999-12-31") in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.NavigationKey (max_day31, "ArrowRight", false)));
+  ignore (Lui_runtime.flush application);
+  check "date-picker keyboard ArrowRight from 9999-12-31 does not cross into year 10000"
+    (Option.bind (find_by_a11y_id max_root "calendar-year") text_prop = Some "9999");
+  submit_text max_root "calendar-date-input" "10000-01-01";
+  check "date-picker rejects text submissions after year 9999" (!max_events = []);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press max_day31));
+  ignore (Lui_runtime.flush application);
+  check "date-picker boundary pick 9999-12-31 emits and round-trips through Plugin_ui.decode"
+    (match !max_events with
+     | [ (71, Json.Object fields) ] ->
+         List.assoc_opt "date" fields = Some (Json.String "9999-12-31")
+         && check_roundtrip ~include_time:false "9999-12-31"
+     | _ -> false);
+  Signal.dispose_scope max_scope;
+  Lui_runtime.drop_subtree application max_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value max_state)
+
 let run path =
   let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
@@ -2576,6 +3044,7 @@ let run path =
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;
   math_render_probe application scheduler;
+  date_picker_probe application scheduler;
   hover_styles_probe application scheduler;
   layout_and_typography_probe application scheduler;
   (match Plugin_protocol.surface_descriptor
@@ -2984,7 +3453,7 @@ let run path =
         | Drag_source node -> contains_canvas node.source_child
         | Popover node -> contains_canvas node.trigger || contains_canvas node.content
         | Split node -> contains_canvas node.first || contains_canvas node.second
-        | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
+        | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
         | Navigation _ | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in

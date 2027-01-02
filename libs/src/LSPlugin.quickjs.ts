@@ -599,6 +599,27 @@ export type TabListProps = ShortcutDockProps & {
   onReorder?: (id: string, targetId: string) => unknown
 }
 
+export interface DatePickerValue {
+  /** Wall-clock calendar ISO date (`YYYY-MM-DD`) or date-time (`YYYY-MM-DDTHH:mm` when `includeTime` is true), preserved without timezone/DST shifting. */
+  readonly date: string
+  readonly year: number
+  readonly month: number
+  readonly day: number
+  /** Logseq journal day integer (`YYYYMMDD`). */
+  readonly dayInt: number
+  readonly hour?: number
+  readonly minute?: number
+}
+
+export interface DatePickerProps {
+  /** Initial/selected wall-clock calendar date (`YYYY-MM-DD`, or `YYYY-MM-DDTHH:mm` when `includeTime` is true, years `1000..9999`), or `null` when unset. */
+  value?: string | null | StateRef<string> | StateRef<string | null>
+  /** Include hour/minute controls alongside the calendar grid. Defaults to `false`. */
+  includeTime?: ReactiveValue<boolean>
+  onPick: (value: DatePickerValue) => unknown
+  onClear?: () => unknown
+}
+
 export type SelectOption = {
   /** Unique nonempty option identifier (at most 256 UTF-8 bytes). */
   readonly value: string
@@ -1823,6 +1844,50 @@ function frozenNode(kind: string, props: UiProps): UiTree {
   return Object.freeze({ type: kind, ...props }) as UiTree
 }
 
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+}
+
+function daysInMonth(year: number, month: number): number {
+  switch (month) {
+    case 1:
+    case 3:
+    case 5:
+    case 7:
+    case 8:
+    case 10:
+    case 12:
+      return 31
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30
+    case 2:
+      return isLeapYear(year) ? 29 : 28
+    default:
+      return 0
+  }
+}
+
+function validDatePickerValue(value: string, includeTime: boolean): boolean {
+  const match = includeTime
+    ? /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}))?$/.exec(value)
+    : /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return false
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (year < 1000 || year > 9999 || month < 1 || month > 12) return false
+  if (day < 1 || day > daysInMonth(year, month)) return false
+  if (match[4] !== undefined) {
+    const hour = Number(match[4])
+    const minute = Number(match[5])
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return false
+  }
+  return true
+}
+
 function isStateRef(value: unknown): value is StateRef<unknown> {
   return typeof value === 'object' && value !== null && stateRefs.has(value)
 }
@@ -2085,6 +2150,43 @@ export const ui = surface({
     checkUiKey(props.key, 'checkbox')
     if (typeof props.onToggle !== 'function') failure('Invalid_request')
     return frozenNode('checkbox', props as UiProps)
+  },
+  /** Host-native calendar and optional time picker. */
+  datePicker(props: DatePickerProps): UiTree {
+    if (!props || typeof props !== 'object' || Array.isArray(props))
+      throw new PluginError('Invalid_request', 'datePicker requires a props object')
+    checkedKeys(props as unknown as UiProps, ['value', 'includeTime', 'onPick', 'onClear'])
+    if (typeof props.onPick !== 'function')
+      throw new PluginError('Invalid_request', 'datePicker.onPick must be a function')
+    if (props.onClear !== undefined && typeof props.onClear !== 'function')
+      throw new PluginError('Invalid_request', 'datePicker.onClear must be a function')
+    const includeTimeRef =
+      typeof props.includeTime === 'object' &&
+      props.includeTime !== null &&
+      stateRefs.has(props.includeTime)
+    if (
+      props.includeTime !== undefined &&
+      typeof props.includeTime !== 'boolean' &&
+      !includeTimeRef
+    )
+      throw new PluginError('Invalid_request', 'datePicker.includeTime must be a boolean')
+    const valueRef =
+      typeof props.value === 'object' &&
+      props.value !== null &&
+      stateRefs.has(props.value)
+    if (props.value !== undefined && props.value !== null && !valueRef) {
+      if (typeof props.value !== 'string')
+        throw new PluginError('Invalid_request', 'datePicker.value must be a string or null')
+      const allowTime = includeTimeRef ? true : props.includeTime === true
+      if (!validDatePickerValue(props.value, allowTime))
+        throw new PluginError(
+          'Invalid_request',
+          allowTime
+            ? 'datePicker.value must be a valid YYYY-MM-DD or YYYY-MM-DDTHH:mm'
+            : 'datePicker.value must be a valid YYYY-MM-DD'
+        )
+    }
+    return frozenNode('date-picker', props as unknown as UiProps)
   },
   /** Single-choice dropdown backed by the host select and anchored menu controls. */
   select(props: SelectProps): UiTree {

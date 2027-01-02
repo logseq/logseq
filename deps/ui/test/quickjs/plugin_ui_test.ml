@@ -759,6 +759,90 @@ let () =
                  ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
    | Error error ->
        failwith ("drag callbacks enumerated: " ^ Plugin_ui.error_name error));
+  (* date-picker contract validation *)
+  let dp fields = obj (("type", str "date-picker") :: fields) in
+  check_one "date-picker unset value" (dp ["onPick", cb 1.]) true;
+  check_one "date-picker null value" (dp ["value", Json.Null; "onPick", cb 1.]) true;
+  check_one "date-picker valid date" (dp ["value", str "2026-04-15"; "onPick", cb 1.]) true;
+  check_one "date-picker min year boundary 1000-01-01" (dp ["value", str "1000-01-01"; "onPick", cb 1.]) true;
+  check_one "date-picker max year boundary 9999-12-31" (dp ["value", str "9999-12-31"; "onPick", cb 1.]) true;
+  check_one "date-picker year 0999 rejected" (dp ["value", str "0999-12-31"; "onPick", cb 1.]) false;
+  check_one "date-picker year 10000 rejected" (dp ["value", str "10000-01-01"; "onPick", cb 1.]) false;
+  check_one "date-picker leap day 2024" (dp ["value", str "2024-02-29"; "onPick", cb 1.]) true;
+  check_one "date-picker century leap day 2000" (dp ["value", str "2000-02-29"; "onPick", cb 1.]) true;
+  check_one "date-picker non-leap century 1900 rejected" (dp ["value", str "1900-02-29"; "onPick", cb 1.]) false;
+  check_one "date-picker non-leap 2026-02-29 rejected" (dp ["value", str "2026-02-29"; "onPick", cb 1.]) false;
+  check_one "date-picker feb 30 rejected" (dp ["value", str "2026-02-30"; "onPick", cb 1.]) false;
+  check_one "date-picker apr 31 rejected" (dp ["value", str "2026-04-31"; "onPick", cb 1.]) false;
+  check_one "date-picker month 13 rejected" (dp ["value", str "2026-13-01"; "onPick", cb 1.]) false;
+  check_one "date-picker month 00 rejected" (dp ["value", str "2026-00-10"; "onPick", cb 1.]) false;
+  check_one "date-picker day 00 rejected" (dp ["value", str "2026-04-00"; "onPick", cb 1.]) false;
+  check_one "date-picker year 0000 rejected" (dp ["value", str "0000-01-01"; "onPick", cb 1.]) false;
+  check_one "date-picker year 0099 rejected" (dp ["value", str "0099-01-01"; "onPick", cb 1.]) false;
+  check_one "date-picker unpadded date rejected" (dp ["value", str "2026-4-5"; "onPick", cb 1.]) false;
+  check_one "date-picker empty string rejected" (dp ["value", str ""; "onPick", cb 1.]) false;
+  check_one "date-picker unicode suffix rejected" (dp ["value", str ("2026-04-15" ^ U.chinese); "onPick", cb 1.]) false;
+  check_one "date-picker non-string value rejected" (dp ["value", num 20260415.; "onPick", cb 1.]) false;
+  check_one "date-picker time rejected when includeTime false"
+    (dp ["value", str "2026-04-15T09:30"; "onPick", cb 1.]) false;
+  check_one "date-picker date accepted when includeTime true"
+    (dp ["value", str "2026-04-15"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker valid datetime 00:00"
+    (dp ["value", str "2026-04-15T00:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker valid datetime 23:59"
+    (dp ["value", str "2026-04-15T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker DST spring-forward wall-clock datetime accepted"
+    (dp ["value", str "2027-03-14T02:30"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker min/max boundary datetimes accepted"
+    (dp ["value", str "1000-01-01T00:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker max boundary datetime accepted"
+    (dp ["value", str "9999-12-31T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker year 0999 datetime rejected"
+    (dp ["value", str "0999-12-31T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  (match Plugin_ui.parse_date_picker_value ~include_time:true "2027-03-14T02:30" with
+   | Some (2027, 3, 14, 2, 30) ->
+       incr pass_count; Printf.printf "PASS date-picker civil parser retains DST gap fields\n%!"
+   | _ -> failwith "date-picker civil parser failed on 2027-03-14T02:30");
+  check_one "date-picker hour 24 rejected"
+    (dp ["value", str "2026-04-15T24:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker hour 25 rejected"
+    (dp ["value", str "2026-04-15T25:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker minute 60 rejected"
+    (dp ["value", str "2026-04-15T12:60"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker space separator rejected"
+    (dp ["value", str "2026-04-15 12:30"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker seconds rejected"
+    (dp ["value", str "2026-04-15T12:30:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker invalid date with valid time rejected"
+    (dp ["value", str "2026-02-30T09:30"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker non-boolean includeTime rejected"
+    (dp ["includeTime", str "true"; "onPick", cb 1.]) false;
+  check_one "date-picker missing onPick rejected"
+    (dp ["value", str "2026-04-15"]) false;
+  check_one "date-picker malformed onPick rejected"
+    (dp ["onPick", str "hack"]) false;
+  check_one "date-picker malformed onClear rejected"
+    (dp ["onPick", cb 1.; "onClear", Json.Null]) false;
+  check_one "date-picker unknown key rejected"
+    (dp ["onPick", cb 1.; "extra", str "nope"]) false;
+  (match Plugin_ui.decode (dp ["value", str "2026-02-30"; "onPick", cb 1.]) with
+   | Error (Plugin_ui.Invalid_field "value") ->
+       incr pass_count; Printf.printf "PASS date-picker invalid value error code\n%!"
+   | Ok _ -> failwith "date-picker invalid value should have failed"
+   | Error error -> failwith ("date-picker invalid value wrong error: " ^ Plugin_ui.error_name error));
+  (match Plugin_ui.decode (dp ["onPick", cb 31.]) with
+   | Ok tree when Plugin_ui.callbacks tree = [31] ->
+       incr pass_count; Printf.printf "PASS date-picker callbacks without onClear\n%!"
+   | Ok _ -> failwith "date-picker callbacks without onClear mismatch"
+   | Error error -> failwith ("date-picker callbacks without onClear: " ^ Plugin_ui.error_name error));
+  (match Plugin_ui.decode
+     (dp ["value", str "2026-04-15T09:30"; "includeTime", Json.Bool true;
+          "onPick", cb 31.; "onClear", cb 32.]) with
+   | Ok (Plugin_ui.Date_picker { value = Some "2026-04-15T09:30"; include_time = true; on_pick = 31; on_clear = Some 32 } as tree)
+     when Plugin_ui.callbacks tree = [31; 32] ->
+       incr pass_count; Printf.printf "PASS date-picker decoded fields and callbacks\n%!"
+   | Ok _ -> failwith "date-picker decoded fields mismatch"
+   | Error error -> failwith ("date-picker decoded fields: " ^ Plugin_ui.error_name error));
 
   (* keyed node identity and sibling uniqueness *)
   check_decode "keyed text valid"

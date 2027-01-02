@@ -3213,6 +3213,13 @@ let run_views ~registry ~profile ~finish =
   !flush_time ();
   check "Dismissing a datetime picker commits the edited time on the selected date"
     (!datetime_picks=[Dates.make ~year:2024 ~month:1 ~day:31 ~hours:14 ~minutes:30 ()]);
+  List.iter (fun precise ->
+    let date_input = find_identifier datetime_calendar "calendar-date-input" in
+    S.dispatch datetime_calendar (P.TextChanged (date_input.M.id, precise));
+    S.submit datetime_calendar date_input.M.id;
+    check "Datetime submissions retain distinct instants within a minute"
+      (Some (List.hd !datetime_picks) = Dates.parse precise))
+    ["2026-05-04T12:34:56.789"; "2026-05-04T12:34:57.123"];
   ignore (Lui_app.dispose datetime_calendar.S.app);
   let invalid_picks = ref [] in
   let flush_invalid = ref (fun () -> ()) in

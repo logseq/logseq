@@ -64,6 +64,18 @@ let test_canvas prefix =
                                    ; Rich_text
                                        { runs =
                                            [| Inline_text { text = "done"; bold = false; italic = false; strikethrough = true; background = None } |] } |] } |] } }
+           ; Canvas_node
+               { key = "picker-set"; x = 120.; y = 20.; measure = false;
+                 child =
+                   Date_picker
+                     { value = Some "2026-04-15"; include_time = false;
+                       on_pick = 2; on_clear = Some 3 } }
+           ; Canvas_node
+               { key = "picker-unset"; x = 120.; y = 400.; measure = false;
+                 child =
+                   Date_picker
+                     { value = None; include_time = true;
+                       on_pick = 4; on_clear = None } }
            |];
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;
         pan_enabled = false; zoom_enabled = false; cursor = None; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
@@ -94,6 +106,8 @@ let test_canvas prefix =
       check "scaled stroke" (contains "stroke-width=\"3\"" svg);
       check "scaled text font serialized" (contains "font-size=\"32\"" svg && contains "font-weight=\"300\"" svg);
       check "text escaped" (contains (prefix ^ "A&amp;B&lt;node&gt;") svg);
+      check "date picker value serialized" (contains ">2026-04-15</text>" svg);
+      check "date picker datetime placeholder serialized" (contains ">YYYY-MM-DDTHH:mm</text>" svg);
       check "text strikethrough serialized" (contains "text-decoration=\"line-through\"" svg);
       check "rich text strikethrough serialized" (contains "<tspan text-decoration=\"line-through\">done</tspan>" svg);
       check "column scaled min dimensions reflected in container box"

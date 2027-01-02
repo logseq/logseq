@@ -170,6 +170,8 @@ let rec measure ?max_w node =
       let style = { default_text_style with size = Some 14.; line_height = Some 20. } in
       let text = text_dims label style in
       { w = text.w +. 24.; h = 20. }
+  | Date_picker { include_time; _ } ->
+      { w = 300.; h = if include_time then 380. else 340. }
   | Select { value; placeholder; options; _ } ->
       let display, _ = select_display_label options value placeholder in
       let style = { default_text_style with size = Some 14.; line_height = Some 20. } in
@@ -569,6 +571,16 @@ let rec render_node ctx b ?max_w x y node =
       end;
       let style = { default_text_style with size = Some 14.; line_height = Some 20.; color = Some "foreground" } in
       render_text b (x +. 22.) (y -. 1.) label style
+  | Date_picker { value; include_time; _ } ->
+      let d = measure node in
+      rect_element x y d ~rx:6. (Some "background") (Some "border") 1. 1. b;
+      let label =
+        match value with
+        | Some value -> value
+        | None -> if include_time then "YYYY-MM-DDTHH:mm" else "YYYY-MM-DD"
+      in
+      let style = { default_text_style with size = Some 14.; weight = Some 500; line_height = Some 20.; color = Some "foreground" } in
+      render_text b (x +. 12.) (y +. 12.) label style
   | Select { value; placeholder; disabled; options; _ } ->
       let d = measure node in
       let opacity = if disabled then 0.5 else 1. in
@@ -869,7 +881,7 @@ let rec find_canvas node =
       match find_canvas split.first with
       | Some _ as found -> found
       | None -> find_canvas split.second)
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
   | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
 let render_canvas ~width ~height tree =

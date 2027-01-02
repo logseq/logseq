@@ -541,7 +541,7 @@ let rec authorize_tree session node =
       Split { record with
         first = authorize_tree session record.first;
         second = authorize_tree session record.second }
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
 (* Media redirect resolution. Images never follow redirects (the platform
@@ -952,7 +952,7 @@ let rec collect_media_sources acc node =
       if record.open_ then collect_media_sources acc record.content else acc
   | Split record ->
       collect_media_sources (collect_media_sources acc record.first) record.second
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> acc
 
 let rec rewrite_media_sources mapping node =
@@ -996,7 +996,7 @@ let rec rewrite_media_sources mapping node =
       Split { record with
         first = rewrite_media_sources mapping record.first;
         second = rewrite_media_sources mapping record.second }
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> node
 
 (* Resolution is asynchronous, so tree updates for one surface can overlap.
