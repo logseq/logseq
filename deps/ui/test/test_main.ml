@@ -152,6 +152,31 @@ let () =
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
 
 let () =
+  let prefix = U.han_grin ^ String.make 4096 '{' ^ " " in
+  check "an unmatched macro prefix preserves the following emphasis offsets"
+    (match Render_inline.match_tokens (prefix ^ "**ok**") with
+     | [span] -> span.tok_start = String.length prefix && span.tok_stop = String.length prefix + 6
+     | _ -> false);
+  let module G = Render_inline.Uuid_gens in
+  let uuid = "be420d00-51e9-4719-8e53-184df8ade682" in
+  let other = "bf420d00-51e9-4719-8e53-184df8ade682" in
+  let before = G.add uuid 1 G.empty in
+  let changed = G.add uuid 2 before in
+  let unrelated = G.add other 3 before in
+  let reference = "before [[" ^ uuid ^ "]] after" in
+  check "uuid reference invalidation detects a changed generation"
+    (Render_inline.title_uuid_gen_bumped reference before changed);
+  check "uuid reference invalidation ignores an unchanged generation"
+    (not (Render_inline.title_uuid_gen_bumped reference before unrelated));
+  check "uuid reference invalidation detects nested overlapping brackets"
+    (Render_inline.title_uuid_gen_bumped ("[[x[[" ^ uuid ^ "]]") before changed);
+  check "uuid reference invalidation scans Unicode prefixes"
+    (Render_inline.title_uuid_gen_bumped (U.han_grin ^ " [[" ^ uuid ^ "]]") before changed);
+  check "uuid reference invalidation ignores unclosed and non-uuid brackets"
+    (not (Render_inline.title_uuid_gen_bumped ("[[" ^ uuid ^ " and [[plain]]") before changed)
+     && not (Render_inline.title_uuid_gen_bumped "[[plain]]" before changed))
+
+let () =
   check "HTML sanitizer removes executable surfaces"
     (Render_html_safety.sanitize_attrs ~tag:"iframe"
        [ "srcdoc", "<script>alert(1)</script>"
@@ -1789,6 +1814,17 @@ let test_editor_state () =
         page = page blocks; is_last = true}] in
   let rows projection = List.filter_map (function P.Block row -> Some row | _ -> None)
       (P.rows projection) in
+  let embedded_first = project [linking; linked] in
+  check "Threading chooses the first projected UUID even across embed scopes"
+    (match P.first_block_for_uuid embedded_first "linked" with
+     | Some row -> row.block.block_original = Some ("linking", "main")
+                   && not (Lazy.is_val embedded_first.all_rows)
+     | None -> false);
+  let ordinary = project [linked] in
+  check "Threading resolves a nested UUID without flattening the projection"
+    (match P.first_block_for_uuid ordinary "embed-child" with
+     | Some row -> row.depth = 1 && not (Lazy.is_val ordinary.all_rows)
+     | None -> false);
   let projected = rows (project [linking]) in
   check "Embed projection retains linked reference count"
     ((List.hd projected).P.block.Model.block_ref_count = 1);

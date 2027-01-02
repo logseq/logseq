@@ -1600,12 +1600,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
       | Some _ as current -> Gens.find_opt u ia <> current
       | None -> false)
       b.Model.block_tag_uuids
-    || (String.contains title '['
-        && Gens.exists
-          (fun u g ->
-            Gens.find_opt u ia <> Some g
-            && contains_sub title ("[[" ^ u ^ "]]"))
-          ib)
+    || (String.contains title '[' && Render_inline.title_uuid_gen_bumped title ia ib)
   in
   (track_mounted_row ~scope b0
     (with_editor_font
