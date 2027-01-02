@@ -33,6 +33,8 @@ val write_asset_path :
   repo:string ->
   path:string -> u8:Js.Typed_array.Uint8Array.t -> unit Js.Promise.t
 val list_assets : repo:string -> path:string -> string array Js.Promise.t
+type asset_file_entry = { af_name : string; af_ctime_ms : float option }
+val list_asset_files : repo:string -> asset_file_entry array Js.Promise.t
 val read_asset :
   repo:string -> name:string -> Js.Typed_array.Uint8Array.t Js.Promise.t
 val backup_entries : repo:string -> include_file:(string -> bool) -> (string * string) list Js.Promise.t

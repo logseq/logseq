@@ -366,6 +366,11 @@ let graph_assets encoded =
     then failwith "No attached native graph";
     Filename.concat (graph_path repo) "assets" in
   match Transit.of_string encoded with
+  | Wire.Array [Wire.String repo; Wire.Array [Wire.String "list"]] ->
+      Graph_assets.entries (dir repo)
+      |> List.map (fun entry ->
+             Wire.Array [Wire.String entry.Graph_assets.name; Wire.Float entry.Graph_assets.ctime_ms])
+      |> fun entries -> Transit.to_string (Wire.Array entries)
   | Wire.Array [Wire.String _; Wire.Array paths] ->
       mkdir (graphs ());
       Graph_assets.validate_paths (graphs ()) (List.map (function
@@ -378,6 +383,9 @@ let graph_assets encoded =
       |> fun entries -> Transit.to_string (Wire.Array entries)
   | Wire.Array [Wire.String repo; Wire.String path] ->
       Transit.to_string (Wire.Binary (Graph_assets.read (dir repo) path))
+  | Wire.Array [Wire.String repo; Wire.String path; Wire.String "delete"] ->
+      Graph_assets.delete (dir repo) path;
+      nil_transit
   | Wire.Array [Wire.String repo; Wire.String path; Wire.Binary data] ->
       Graph_assets.restore (dir repo) path data;
       nil_transit

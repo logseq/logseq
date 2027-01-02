@@ -13,6 +13,7 @@ type confirm = {
   confirm_label : string;
   cancel_label : string;
   checkbox : confirm_checkbox option;
+  custom_content : (unit -> Lui_elements.t) option;
   on_confirm : unit -> unit;
 }
 type file_graph_options =
@@ -119,7 +120,9 @@ val ask :
   ?autofocus_confirm:bool ->
   ?confirm_label:string ->
   ?cancel_label:string ->
-  ?checkbox:confirm_checkbox -> on_confirm:(unit -> unit) -> unit -> unit
+  ?checkbox:confirm_checkbox ->
+  ?custom_content:(unit -> Lui_elements.t) ->
+  on_confirm:(unit -> unit) -> unit -> unit
 val close_confirm : unit -> unit
 val confirm : unit -> unit
 val prompt :

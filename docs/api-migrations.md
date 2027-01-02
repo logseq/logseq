@@ -1,5 +1,16 @@
 # Plugin API Migrations
 
+## Desktop asset file management commands
+
+The desktop host's internal asset-file command channel now accepts two additive
+management operations in addition to the existing backup command. A request
+`[repo, ["list"]]` returns entries encoded as `[relative-path, ctime-ms]` pairs
+for files below the graph asset directory. A request `[repo, path, "delete"]`
+deletes that relative file path and returns `nil`. Both operations are internal
+host commands rather than plugin APIs; older hosts simply do not expose them,
+and callers that support browser assets must keep the existing OPFS
+implementation as the browser path.
+
 ## Right sidebar removal
 
 The right sidebar no longer exists. Pages and blocks open beside each other

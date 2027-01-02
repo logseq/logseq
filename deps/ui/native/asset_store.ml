@@ -132,6 +132,21 @@ let write_asset_path ~repo ~path ~u8 =
     Js.Promise.resolve ()
   with error -> Js.Promise.reject error
 
+type asset_file_entry = { af_name : string; af_ctime_ms : float option }
+
+let list_asset_files ~repo =
+  let entries =
+    try Graph_assets.entries (asset_dir repo)
+    with _ -> []
+  in
+  Js.Promise.resolve
+    (Array.of_list
+       (List.map
+          (fun entry ->
+             { af_name = entry.Graph_assets.name
+             ; af_ctime_ms = Some entry.Graph_assets.ctime_ms })
+          entries))
+
 let delete_asset ~(repo : string) ~(name : string) : unit Js.Promise.t =
   let path = asset_path repo name in
   (try Sys.remove path with _ -> ());

@@ -50,6 +50,17 @@ let backup dir =
   backup_files dir |> List.map (fun (name, path) ->
     name, In_channel.with_open_bin path In_channel.input_all)
 
+type entry = { name : string; ctime_ms : float }
+
+let entries dir =
+  backup_files dir |> List.filter_map (fun (name, path) ->
+    match String.length name > 7 with
+    | false -> None
+    | true ->
+        let relative = String.sub name 7 (String.length name - 7) in
+        (try Some { name = relative; ctime_ms = (Unix.stat path).Unix.st_ctime *. 1000. }
+         with Unix.Unix_error _ -> None))
+
 let components path =
   let parts = String.split_on_char '/' path in
   if List.exists (fun part ->
@@ -67,6 +78,19 @@ let read dir path =
         let file = Filename.concat dir name in
         if (Unix.lstat file).Unix.st_kind <> Unix.S_REG then failwith "Invalid graph asset file";
         In_channel.with_open_bin file In_channel.input_all
+    | name :: rest -> walk (Filename.concat dir name) rest
+  in
+  walk dir (components path)
+
+let delete dir path =
+  let rec walk dir parts =
+    if (Unix.lstat dir).Unix.st_kind <> Unix.S_DIR then failwith "Invalid graph asset directory";
+    match parts with
+    | [] -> invalid_arg "Missing graph asset filename"
+    | [name] ->
+        let file = Filename.concat dir name in
+        if (Unix.lstat file).Unix.st_kind <> Unix.S_REG then failwith "Invalid graph asset file";
+        Sys.remove file
     | name :: rest -> walk (Filename.concat dir name) rest
   in
   walk dir (components path)
