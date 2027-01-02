@@ -40,4 +40,5 @@ val render_signaled :
   (slot:Plugin_ui.callback_ref -> args:Json.t -> unit) ->
   Plugin_ui.node Signal.signal ->
   path_segment list -> Plugin_ui.node -> Lui_elements.t
+val render : dispatch -> Plugin_ui.node -> Lui_elements.t
 val keep_newer_input_echo : 'a -> 'a list -> 'a list option

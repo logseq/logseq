@@ -1146,6 +1146,178 @@ let canvas_reconcile_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let canvas_paint_layer_probe application scheduler =
+  let scope = Signal.scope "canvas-paint-layer-probe" in
+  let context = Lui_ui.context application scope in
+  let make_shapes color extra_count =
+    let circles =
+      Array.init 100 (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_circle
+          { cx = f *. 10.; cy = 20.; r = 5.; fill = Some color; stroke = Some "#111111"; stroke_width = 1. })
+    in
+    let rects =
+      Array.init 50 (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_rect
+          { x = f *. 12.; y = 40.; width = 10.; height = 8.; radius = 2.; fill = Some color; stroke = None; stroke_width = 1. })
+    in
+    let lines =
+      Array.init (50 + extra_count) (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_line
+          { x1 = 0.; y1 = 0.; x2 = f *. 5.; y2 = 60.; stroke = color; stroke_width = 1.5 })
+    in
+    let paths =
+      Array.init 10 (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_path
+          { commands =
+              [| Plugin_ui.Move_to { x = f *. 10.; y = 70. }
+               ; Plugin_ui.Line_to { x = (f *. 10.) +. 8.; y = 70. }
+               ; Plugin_ui.Line_to { x = (f *. 10.) +. 4.; y = 78. }
+               ; Plugin_ui.Close |]
+          ; fill = Some color
+          ; stroke = Some "#222222"
+          ; stroke_width = 1. })
+    in
+    Array.concat [ circles; rects; lines; paths ]
+  in
+  let make_tree shapes =
+    match probe_canvas
+      [ Plugin_ui.Canvas_layer { key = "graph-layer"; x = 4.; y = 6.; shapes }
+      ; Plugin_ui.Canvas_path
+          { key = "connector"
+          ; x = 10.
+          ; y = 20.
+          ; commands = [| Plugin_ui.Move_to { x = 0.; y = 0. }; Plugin_ui.Line_to { x = 50.; y = 30. } |]
+          ; stroke = "#334455"
+          ; stroke_width = 2. } ]
+    with
+    | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with zoom_enabled = true }
+    | _ -> assert false
+  in
+  let tree_state = Signal.state scheduler (make_tree (make_shapes "#112233" 0)) in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] (Signal.get (Signal.value tree_state)))
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let rec collect_paint_nodes node acc =
+    let acc =
+      if Lui_ui.node_kind context node = Lui_protocol.Paint then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_paint_nodes child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let find_by_reload_key target_key =
+    List.find_opt
+      (fun node ->
+        Hashtbl.find_opt application.Lui_runtime.runtime_reload_keys node = Some target_key)
+      (collect_paint_nodes root [])
+  in
+  let prop_of node prop =
+    Hashtbl.find_opt application.Lui_runtime.runtime_properties node
+    |> Option.map (Lui_protocol.Property_map.find_opt prop)
+    |> Option.join
+  in
+  let ops_of node =
+    match prop_of node Lui_protocol.PaintOps with
+    | Some (Lui_protocol.PaintOpsValue ops) -> ops
+    | _ -> failwith "paint node missing PaintOps"
+  in
+  let int_prop_of node prop =
+    match prop_of node prop with
+    | Some (Lui_protocol.IntValue v) -> v
+    | _ -> failwith "paint node missing int prop"
+  in
+  let paint_nodes = collect_paint_nodes root [] in
+  check "batched layer plus path mounts exactly two Paint nodes" (List.length paint_nodes = 2);
+  let layer_node = Option.get (find_by_reload_key "graph-layer") in
+  let path_node = Option.get (find_by_reload_key "connector") in
+  check "batched layer Paint node disables pointer events"
+    (prop_of layer_node Lui_protocol.PointerEnabled = Some (Lui_protocol.BoolValue false));
+  let initial_ops = ops_of layer_node in
+  check "batched layer compiles all 210 shapes into 320 paint ops in one node"
+    (List.length initial_ops = 320);
+  let initial_width = int_prop_of layer_node Lui_protocol.WidthValue in
+  let initial_path_width = int_prop_of path_node Lui_protocol.WidthValue in
+  (* Recolor and add 10 lines: must update PaintOps in place without remounting *)
+  Signal.set tree_state (make_tree (make_shapes "#ff00aa" 10));
+  ignore (Lui_runtime.flush application);
+  check "updating shapes preserves Paint node ID without remounting"
+    (find_by_reload_key "graph-layer" = Some layer_node
+     && List.length (collect_paint_nodes root []) = 2);
+  let updated_ops = ops_of layer_node in
+  check "updating shapes updates PaintOps count and colors in place"
+    (List.length updated_ops = 330
+     && (match updated_ops with
+         | Lui_paint_ops.Fill_path { fill_color = "#ff00aa"; _ } :: _ -> true
+         | _ -> false));
+  (* Emptying and refilling shapes keeps the same Paint node mounted *)
+  Signal.set tree_state (make_tree [||]);
+  ignore (Lui_runtime.flush application);
+  check "emptying layer shapes keeps Paint node mounted with empty ops"
+    (find_by_reload_key "graph-layer" = Some layer_node && ops_of layer_node = []);
+  Signal.set tree_state (make_tree (make_shapes "#00aa88" 0));
+  ignore (Lui_runtime.flush application);
+  check "restoring layer shapes preserves Paint node ID"
+    (find_by_reload_key "graph-layer" = Some layer_node && List.length (ops_of layer_node) = 320);
+  (* Zooming updates PaintOps and dimensions in place for both Canvas_layer and Canvas_path *)
+  let wheel_key =
+    match
+      List.filter_map
+        (fun attr ->
+          if String.starts_with ~prefix:"data-plugin-canvas-wheel\x1f" attr then
+            Some (String.sub attr 25 (String.length attr - 25))
+          else None)
+        (runtime_keys application root)
+    with
+    | [ key ] -> key
+    | _ -> failwith "paint layer probe: canvas wheel key missing"
+  in
+  check "zoom wheel dispatches to paint-layer canvas"
+    (Plugin_surface_view.dispatch_wheel wheel_key ~x:100. ~y:50. ~delta_x:0. ~delta_y:2.
+       ~ctrl:false ~shift:false ~alt:false ~meta:false);
+  ignore (Lui_runtime.flush application);
+  check "zooming preserves both Canvas_layer and Canvas_path Paint node IDs"
+    (find_by_reload_key "graph-layer" = Some layer_node
+     && find_by_reload_key "connector" = Some path_node);
+  check "zooming updates Paint node dimensions in place"
+    (int_prop_of layer_node Lui_protocol.WidthValue > initial_width
+     && int_prop_of path_node Lui_protocol.WidthValue > initial_path_width);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state);
+  (* Static one-shot renderer also compiles Canvas_layer to one Paint node *)
+  let static_scope = Signal.scope "canvas-paint-layer-static-probe" in
+  let static_ctx = Lui_ui.context application static_scope in
+  let static_tree =
+    probe_canvas [ Plugin_ui.Canvas_layer { key = "static-layer"; x = 0.; y = 0.; shapes = make_shapes "#445566" 0 } ]
+  in
+  let static_root = Lui_elements.mount static_ctx (Plugin_surface_view.render dispatch static_tree) in
+  Signal.mount static_scope;
+  ignore (Lui_runtime.flush application);
+  let static_paints =
+    let rec walk node acc =
+      let acc = if Lui_ui.node_kind static_ctx node = Lui_protocol.Paint then node :: acc else acc in
+      List.fold_left (fun acc child -> walk child acc) acc (Lui_runtime.children application node)
+    in
+    walk static_root []
+  in
+  check "static renderer mounts Canvas_layer as one Paint node with 320 ops"
+    (match static_paints with
+     | [ paint_node ] ->
+         prop_of paint_node Lui_protocol.PointerEnabled = Some (Lui_protocol.BoolValue false)
+         && List.length (ops_of paint_node) = 320
+     | _ -> false);
+  Signal.dispose_scope static_scope;
+  Lui_runtime.drop_subtree application static_root;
+  ignore (Lui_runtime.flush application)
+
 let write_all fd text =
   let payload = Bytes.of_string text in
   let rec loop offset =
@@ -1392,6 +1564,7 @@ let runner_start_cancellation_probe () =
 let run path =
   let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
+  canvas_paint_layer_probe application scheduler;
   plugin_viewport_probe application scheduler;
   select_probe application scheduler;
   popover_probe application scheduler;
@@ -1593,7 +1766,7 @@ let run path =
          && (match canvas.children.(0) with
              | Plugin_ui.Canvas_node positioned ->
                  positioned.key = "measured" && positioned.measure
-             | Plugin_ui.Canvas_path _ -> false)
+             | Plugin_ui.Canvas_path _ | Plugin_ui.Canvas_layer _ -> false)
      | _ -> false);
   check "grid child renders seven columns with layout and typography props"
     (match children.(4) with
@@ -1673,7 +1846,7 @@ let run path =
     | Plugin_ui.Canvas canvas ->
         List.length (List.filter (fun child -> match child with
           | Plugin_ui.Canvas_path _ -> true
-          | Plugin_ui.Canvas_node _ -> false) (Array.to_list canvas.children))
+          | Plugin_ui.Canvas_node _ | Plugin_ui.Canvas_layer _ -> false) (Array.to_list canvas.children))
     | _ -> -1 in
   let pen_slot =
     match children_of (tree_of ()) |> fun ch -> ch.(7) with
@@ -2068,6 +2241,24 @@ let run path =
     (surface_text (budget_surface ()) = Some "alive:next");
   Plugin_host.unload_command_plugin budget_runner;
 
+  let paint_id = success (plugin_id "paint-budget-probe") in
+  let paint_source =
+    {|export async function run(host) {
+        await host.registerSurface({key:"paint", title:"Paint", kind:"pane"});
+        const shapes = Array.from({length:2048}, (_,i)=>({type:"circle",cx:i,cy:0,r:2,fill:"#334455"}));
+        await host.setUiTree("paint", {type:"canvas",children:[{type:"layer",key:"dots",x:0,y:0,shapes}]});
+        return [];
+    }|} in
+  let paint_runner =
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:paint_id
+      ~grants:[Editor_command] ~source:paint_source) |> success in
+  check "large layer reaches native plugin surface"
+    (List.exists (fun s -> s.Plugin_host.surface_id = "paint-budget-probe" &&
+       match s.surface_tree with
+       | Some (Plugin_ui.Canvas { children = [| Canvas_layer layer |]; _ }) ->
+           Array.length layer.shapes = 2048
+       | _ -> false) (Plugin_host.portable_surfaces ()));
+  Plugin_host.unload_command_plugin paint_runner;
   print_endline "ui probe ok"
 
 let () = run Sys.argv.(1)

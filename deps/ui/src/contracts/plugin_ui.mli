@@ -35,6 +35,21 @@ type path_command =
   | Cubic_to of { x1 : float; y1 : float; x2 : float; y2 : float; x : float;
       y : float;
     }
+  | Close
+type paint_shape =
+    Shape_circle of { cx : float; cy : float; r : float; fill : color option;
+      stroke : color option; stroke_width : float;
+    }
+  | Shape_rect of { x : float; y : float; width : float; height : float;
+      radius : float; fill : color option; stroke : color option;
+      stroke_width : float;
+    }
+  | Shape_line of { x1 : float; y1 : float; x2 : float; y2 : float;
+      stroke : color; stroke_width : float;
+    }
+  | Shape_path of { commands : path_command array; fill : color option;
+      stroke : color option; stroke_width : float;
+    }
 type navigation_item = { id : string; label : string; icon : string option }
 type navigation_action = { action_label : string; action_icon : string; action_slot : callback_ref }
 type navigation_kind = Shortcut_dock | Tab_list
@@ -161,6 +176,9 @@ and canvas_child =
     }
   | Canvas_path of { key : string; x : float; y : float;
       commands : path_command array; stroke : color; stroke_width : float;
+    }
+  | Canvas_layer of { key : string; x : float; y : float;
+      shapes : paint_shape array;
     }
 and scroll_orientation = Scroll_vertical | Scroll_horizontal
 and drag_target = {

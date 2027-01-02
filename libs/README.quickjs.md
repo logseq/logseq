@@ -476,6 +476,34 @@ and `minHeight` take precedence over the host's canvas-ancestor flex fill.
 clips overflow to enable single-line or clamped ellipsis). Inline text runs
 in `ui.richText` also accept `strikethrough`.
 
+### Batch vector shapes on a canvas
+
+Use `ui.paintLayer({ key, shapes, x?, y? })` inside `ui.canvas` to draw
+many vector shapes (`circle`, `rect`, `line`, `path`) in a single host
+paint node instead of mounting one canvas child per node or edge.
+
+```ts
+ui.canvas({ panEnabled: true, zoomEnabled: true }, [
+  ui.paintLayer({
+    key: 'graph',
+    shapes: [
+      { type: 'line', x1: 0, y1: 0, x2: 120, y2: 60, stroke: 'border', strokeWidth: 1.5 },
+      { type: 'circle', cx: 0, cy: 0, r: 10, fill: 'accent', stroke: 'background', strokeWidth: 2 },
+      { type: 'rect', x: 100, y: 44, width: 40, height: 32, radius: 6, fill: 'surface-raised', stroke: 'border' },
+      { type: 'path', commands: [{ type: 'move', x: 20, y: 10 }, { type: 'line', x: 40, y: 20 }, { type: 'close' }], fill: 'accent' },
+    ],
+  }),
+])
+```
+
+Each layer accepts up to 2,048 `UiPaintShape` entries in world coordinates
+(with optional layer origin `x`/`y`, defaulting to `0`). `circle`, `rect`
+and `path` require at least one of `fill` or `stroke`; `strokeWidth`
+defaults to `1` and must be in `(0, 64]`. Panning, zooming and updating
+`shapes` update the mounted paint node in place without remounting, and
+SVG export emits native `<circle>`, `<rect>`, `<line>` and `<path>`
+elements. The entire tree must still fit the host’s `setUiTree` wire budget.
+
 ### Select menus, anchored popovers and split panes
 
 - `ui.select({ value?, placeholder?, label?, disabled?, options, onChange })`

@@ -34,6 +34,7 @@ let line x y = obj ["type", str "line"; "x", num x; "y", num y]
 let cubic x1 y1 x2 y2 x y =
   obj ["type", str "cubic"; "x1", num x1; "y1", num y1;
     "x2", num x2; "y2", num y2; "x", num x; "y", num y]
+let close_cmd = obj ["type", str "close"]
 let positioned key x y child =
   obj ["type", str "node"; "key", str key; "x", num x; "y", num y; "child", child]
 let positioned_measure key x y measure child =
@@ -42,6 +43,19 @@ let positioned_measure key x y measure child =
 let canvas_path key commands =
   obj ["type", str "path"; "key", str key; "x", num 0.; "y", num 0.;
     "commands", Json.Array commands; "stroke", str "#334455"; "strokeWidth", num 2.]
+let canvas_layer ?x ?y key shapes =
+  let base = ["type", str "layer"; "key", str key; "shapes", Json.Array shapes] in
+  let base = match x with Some v -> ("x", num v) :: base | None -> base in
+  let base = match y with Some v -> ("y", num v) :: base | None -> base in
+  obj base
+let shape_circle cx cy r extra =
+  obj (["type", str "circle"; "cx", num cx; "cy", num cy; "r", num r] @ extra)
+let shape_rect x y width height extra =
+  obj (["type", str "rect"; "x", num x; "y", num y; "width", num width; "height", num height] @ extra)
+let shape_line x1 y1 x2 y2 extra =
+  obj (["type", str "line"; "x1", num x1; "y1", num y1; "x2", num x2; "y2", num y2] @ extra)
+let shape_path commands extra =
+  obj (["type", str "path"; "commands", Json.Array commands] @ extra)
 
 let () =
   check_decode "simple text"
@@ -215,6 +229,150 @@ let () =
     (obj ["type", str "canvas"; "children", Json.Array [|
        canvas_path "edge" [| move 0. 0.; line 100. 40.; cubic 120. 40. 140. 80. 160. 80. |]
      |]]) true;
+  check_decode "canvas path with close command"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "poly" [| move 0. 0.; line 100. 0.; line 50. 80.; close_cmd |]
+     |]]) true;
+  check_decode "canvas path rejects close with extra keys"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "poly" [| move 0. 0.; obj ["type", str "close"; "x", num 1.] |]
+     |]]) false;
+  check_decode "canvas layer with all four shape kinds"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "graph" [|
+         shape_circle 10. 20. 8. ["fill", str "#112233"; "stroke", str "accent-9"; "strokeWidth", num 2.];
+         shape_circle 40. 20. 5. ["stroke", str "#445566"];
+         shape_rect 0. 0. 80. 40. ["fill", str "surface-raised"];
+         shape_rect 90. 10. 60. 30. ["radius", num 6.; "fill", str "#ffffff"; "stroke", str "#000000"; "strokeWidth", num 1.5];
+         shape_line 10. 20. 90. 10. ["stroke", str "#667788"; "strokeWidth", num 1.25];
+         shape_line 0. 0. 50. 50. ["stroke", str "border"];
+         shape_path [| move 0. 0.; line 20. 10.; cubic 25. 15. 30. 5. 40. 0.; close_cmd |]
+           ["fill", str "#223344"; "stroke", str "#556677"; "strokeWidth", num 2.];
+         shape_path [| move 5. 5.; line 15. 25. |] ["stroke", str "#8899aa"];
+       |]
+     |]]) true;
+  check_decode "canvas layer with explicit origin and empty shapes"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer ~x:(-12.5) ~y:48. "empty" [||]
+     |]]) true;
+  check_decode "canvas layer defaults origin to zero"
+    (match Plugin_ui.decode
+       (obj ["type", str "canvas"; "children", Json.Array [|
+          canvas_layer "default-origin" [| shape_line 0. 0. 10. 10. ["stroke", str "#112233"] |]
+        |]]) with
+     | Ok (Plugin_ui.Canvas { children = [| Plugin_ui.Canvas_layer { key = "default-origin"; x = 0.; y = 0.; shapes } |]; _ })
+       when Array.length shapes = 1 ->
+         obj ["type", str "divider"]
+     | _ -> failwith "canvas layer default origin mismatch") true;
+  check_decode "canvas layer rejects missing fill and stroke on circle"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 10. [] |]
+     |]]) false;
+  check_decode "canvas layer rejects missing fill and stroke on rect"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_rect 0. 0. 20. 10. [] |]
+     |]]) false;
+  check_decode "canvas layer rejects missing fill and stroke on path"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_path [| move 0. 0.; line 10. 10. |] [] |]
+     |]]) false;
+  check_decode "canvas layer rejects zero circle radius"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 0. ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects negative circle radius"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. (-5.) ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects out-of-range coordinates"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 1000001. 0. 5. ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects zero rect width"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_rect 0. 0. 0. 10. ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects negative rect radius"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_rect 0. 0. 20. 10. ["radius", num (-1.); "fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects line missing stroke"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_line 0. 0. 10. 10. [] |]
+     |]]) false;
+  check_decode "canvas layer rejects invalid shape color"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 5. ["fill", str "red;evil"] |]
+     |]]) false;
+  check_decode "canvas layer rejects zero stroke width"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_line 0. 0. 10. 10. ["stroke", str "#112233"; "strokeWidth", num 0.] |]
+     |]]) false;
+  check_decode "canvas layer rejects excessive stroke width"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_line 0. 0. 10. 10. ["stroke", str "#112233"; "strokeWidth", num 65.] |]
+     |]]) false;
+  check_decode "canvas layer rejects unknown shape type"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| obj ["type", str "ellipse"; "cx", num 0.; "cy", num 0.; "r", num 5.; "fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects unknown shape key"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 5. ["fill", str "#112233"; "evil", str "1"] |]
+     |]]) false;
+  check_decode "canvas layer rejects unknown layer key"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       obj ["type", str "layer"; "key", str "bad"; "shapes", Json.Array [||]; "html", str "evil"]
+     |]]) false;
+  check_decode "canvas layer rejects duplicate key with node and path"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned "dup" 0. 0. (obj ["type", str "text"; "content", str "a"]);
+       canvas_layer "dup" [||]
+     |]]) false;
+  check_decode "canvas layer rejects duplicate key with path"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "dup" [| move 0. 0.; line 1. 1. |];
+       canvas_layer "dup" [||]
+     |]]) false;
+  check_decode "canvas layer rejects path without initial move"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_path [| line 10. 10. |] ["stroke", str "#112233"] |]
+     |]]) false;
+  (* large batched graph: 1,000 circles + 2,000 edges across layers exceeds
+     max_children (512) per layer if treated as UI children, but decodes
+     cleanly under the dedicated paint-layer budget *)
+  check_decode "canvas layer accepts 1000 circles and 2000 edges across layers"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "edges"
+         (Array.init 2000 (fun i ->
+            let f = float_of_int i in
+            shape_line f 0. (f +. 20.) 40. ["stroke", str "#334455"; "strokeWidth", num 1.]));
+       canvas_layer "nodes"
+         (Array.init 1000 (fun i ->
+            let f = float_of_int i in
+            shape_circle f 20. 6. ["fill", str "#445566"]));
+     |]]) true;
+  check_decode "canvas layer rejects more than 2048 shapes in one layer"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "too-many"
+         (Array.init 2049 (fun i ->
+            shape_circle (float_of_int i) 0. 4. ["fill", str "#112233"]))
+     |]]) false;
+  check_decode "canvas layers enforce tree-wide paint shape budget"
+    (obj ["type", str "canvas"; "children",
+      Json.Array
+        (Array.init 5 (fun layer_idx ->
+           canvas_layer ("l" ^ string_of_int layer_idx)
+             (Array.init 2000 (fun i ->
+                shape_circle (float_of_int i) 0. 4. ["fill", str "#112233"]))))]) false;
+  check_decode "canvas layers enforce tree-wide paint command budget"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "heavy-paths"
+         (Array.init 200 (fun _ ->
+            shape_path
+              (Array.init 100 (fun j -> if j = 0 then move 0. 0. else line (float_of_int j) 1.))
+              ["stroke", str "#112233"]))
+     |]]) false;
   check_decode "canvas path requires initial move"
     (obj ["type", str "canvas"; "children", Json.Array [|
        canvas_path "edge" [| line 100. 40. |]
