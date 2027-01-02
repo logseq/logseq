@@ -450,13 +450,6 @@ let preview_marker ~library ~scope uuid (b : Model.block) =
        ~background:(if collapsed && not ordered then Ui_components.block_bullet_ring else "transparent")
        children]
 
-(* cljs ldb/private-tags: built-in classes hidden/locked for direct use *)
-let private_tag_ident (ident : string) : bool =
-  List.mem ident
-    [ "logseq.class/Page"; "logseq.class/Property"; "logseq.class/Tag";
-      "logseq.class/Asset"; "logseq.class/Journal";
-      "logseq.class/Whiteboard"; "logseq.class/Pdf-annotation" ]
-
 let bullet_tooltip (b : Model.block) =
   let author =
     match Option.bind b.block_created_by (fun a -> a.author_name) with
@@ -1155,7 +1148,7 @@ let pending_tag (id, title) =
        ~foreground:Ui_components.tag_link_foreground []]
 
 let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
-  let priv = private_tag_ident ident in
+  let priv = Model.private_tag_ident ident in
   let publishing = Ui_services.env_publishing () in
   let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
   let hash = tag_hash key in

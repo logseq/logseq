@@ -2587,6 +2587,7 @@ let test_cmdk_filter_dispatch ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
   let timers = ref [] and searches = ref [] in
+  let zoom = ref true and pulls = ref 0 in
   let scheduler = Signal.scheduler () in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
   let held_search, release_search, _ = Ui_task.pending () in
@@ -2594,7 +2595,8 @@ let test_cmdk_filter_dispatch ~finish =
     "block/title", Wire.String uuid; "page?", Wire.Bool false] in
   let services = { (Cmdk_host.services ()) with
     repo = (fun () -> Some "cmdk-fixture");
-    route_is_page = (fun () -> true); route_page_uuid = (fun () -> Some "zoom-b");
+    route_is_page = (fun () -> true); route_is_block_zoom = (fun () -> !zoom);
+    route_page_uuid = (fun () -> Some (if !zoom then "zoom-b" else "page-p"));
     set_input_value = (fun _ -> ()); focus_search_input = (fun () -> ());
     set_timeout = (fun f ms -> timers := (ms, f) :: !timers);
     scroll_row_index = (fun _ -> ());
@@ -2602,6 +2604,7 @@ let test_cmdk_filter_dispatch ~finish =
     invoke = (fun name args ->
       let answer = match name, args with
         | "thread-api/pull", _ ->
+            incr pulls;
             wmap ["block/uuid", Wire.Uuid "zoom-b";
               "block/page", wmap ["block/uuid", Wire.Uuid "page-p"]]
         | "thread-api/search-blocks", [_; Wire.String q; opts] ->
@@ -2629,6 +2632,14 @@ let test_cmdk_filter_dispatch ~finish =
         (List.exists (fun (g : C.group) -> g.gid = C.G_current_page && g.gtotal = 23
            && List.exists (fun (it : C.item) -> it.act = C.Open_block "page-hit") g.gitems)
            (C.get st).groups);
+      zoom := false;
+      searches := []; timers := [];
+      dispatch_filter C.G_current_page "";
+      settle (fun () ->
+      check "An ordinary current page searches without a second entity pull"
+        (!pulls = 1 && match !searches with
+         | ["needle", opts] -> Wire.get opts "page" = Some (Wire.String "page-p")
+         | _ -> false);
       dispatch_filter C.G_codes "";
       settle (fun () ->
       check "Codes dispatch loads code results with an independent matched count"
@@ -2677,7 +2688,7 @@ let test_cmdk_filter_dispatch ~finish =
          && !(st.source_query) = "latest");
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
-      finish ()))))) )
+      finish ())))))) )
 
 let test_cmdk_files_cache_regression ~finish =
   let module C = Cmdk_state in
@@ -3236,6 +3247,11 @@ let test_cmdk_groups () =
     (match after_shortcuts with
      | c :: _ -> c.Cmdk_services.id = "ui/toggle-wide-mode"
      | [] -> false);
+  Ui_services.storage_set "commands-history" {|[{"id":"editor/move-blocks","timestamp":1}]|};
+  let first () = (List.hd (Cmdk_state.command_table ())).Cmdk_services.id in
+  check "Palette ranking sees stored invocations" (first () = "editor/move-blocks");
+  Ui_services.storage_set "commands-history" {|[{"id":"go/search-in-page","timestamp":2}]|};
+  check "Palette ranking observes a replaced history" (first () = "go/search-in-page");
   Ui_services.storage_remove "commands-history"
 
 let test_cmdk_cached_filters () =
