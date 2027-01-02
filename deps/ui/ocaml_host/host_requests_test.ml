@@ -11636,6 +11636,26 @@ let () = with_test_entry (fun () ->
   print_endline "native table geometry and paint parity: OK")
 
 let () = with_test_entry (fun () ->
+  let previous_click = !Platform.last_click_ms in
+  let previous = Hashtbl.find_opt Platform.capture_listeners "click" in
+  let clicks = ref 0 in
+  Fun.protect ~finally:(fun () ->
+    Platform.last_click_ms := previous_click;
+    match previous with
+    | Some listeners -> Hashtbl.replace Platform.capture_listeners "click" listeners
+    | None -> Hashtbl.remove Platform.capture_listeners "click") (fun () ->
+    Hashtbl.replace Platform.capture_listeners "click"
+      [fun _ -> incr clicks; Platform.request_stop ()];
+    let emit name = Platform.emit_event name (Js.Json.JObject []) in
+    Platform.last_click_ms := neg_infinity;
+    emit "click";
+    emit "click";
+    check "A duplicate click notification is ignored" (!clicks = 1);
+    emit "mousedown";
+    emit "click";
+    check "A new mouse press starts a distinct click even during coalescing" (!clicks = 2)))
+
+let () = with_test_entry (fun () ->
   let scope = Signal.scope "title-picker" and commits = ref 0 in
   let previous_click = !Platform.last_click_ms in
   Fun.protect ~finally:(fun () ->

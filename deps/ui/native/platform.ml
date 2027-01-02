@@ -442,6 +442,9 @@ let css_transform_icons () = false
 (* host -> OCaml event entry; called by the bridge. *)
 let emit_event name payload =
   default_prevented := false;
+  (* Only notifications from the same mouse gesture can be duplicates.
+     A fast click in another pane must still reach its editor. *)
+  if name = "mousedown" then last_click_ms := neg_infinity;
   let now = date_now_ms () in
   if name = "click" && now -. !last_click_ms < 60. then
     ()
