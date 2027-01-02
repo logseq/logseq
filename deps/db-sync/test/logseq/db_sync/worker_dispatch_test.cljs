@@ -173,6 +173,12 @@
                                     :properties :blocks :items :$ref])))
                (is (= "#/components/schemas/BlockResponse"
                       (get-in body [:components :schemas :BlockResponse :properties :children :items :$ref])))
+               (is (= "array"
+                      (get-in body [:components :schemas :BlockTree :properties :refs :type])))
+               (is (= "array"
+                      (get-in body [:paths (keyword "/api/v1/graphs/{graph-id}/blocks/{block-id}")
+                                    :patch :requestBody :content :application/json :schema
+                                    :properties :refs :type])))
                (is (= "listTasks"
                       (get-in body [:paths (keyword "/api/v1/graphs/{graph-id}/tasks") :get :operationId])))
                (is (= "createTask"
