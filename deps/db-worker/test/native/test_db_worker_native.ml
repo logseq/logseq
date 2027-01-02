@@ -1141,6 +1141,64 @@ let test_download_graph_by_id_cleans_on_failure () =
       check "rows file removed on failure"
         (not (Sys.file_exists (Sync_download.import_rows_path repo))))
 
+let test_fresh_download_releases_target_ownership () =
+  with_repo_env (fun () ->
+      let repo = "fresh-download-handoff" in
+      let graph_id = "fresh-download-graph" in
+      let block_id = "0180a55d-0000-7000-0000-0000000000aa" in
+      let snapshot = Db_test_util.create_conn_bare () in
+      ignore (transact_conn snapshot
+        (Sqlite_create_graph.initial_tx_data ~db:(Conn.db snapshot)
+           ~config_content:Templates.config_edn ()));
+      ignore (transact_conn snapshot
+        [ Add (Temp_id "block", "block/uuid", Uuid block_id)
+        ; Add (Temp_id "block", "block/title", String "Handoff block") ]);
+      let snapshot_rows =
+        List.map
+          (function
+            | Wire.Array [ addr; content ] -> Wire.Array [ addr; content; Wire.Nil ]
+            | row -> row)
+          (kvs_wire_rows_of_conn snapshot)
+      in
+      let payload = Db_sync_snapshot.encode_rows (Wire.Array snapshot_rows) in
+      let header = Bytes.create 4 in
+      Bytes.set_int32_be header 0 (Int32.of_int (String.length payload));
+      Worker_state.set_db_sync_config
+        (Wire.Map [ kw "http-base", Wire.String "https://sync.example.test" ]);
+      Worker_state.merge_state (Wire.Map [ kw "auth/id-token", Wire.String "test-token" ]);
+      Sync_deps.fetch_json :=
+        Some (fun _ ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+          Db_worker_effect.pure (Wire.Map
+            [ kw "t", Wire.Int 8; kw "url", Wire.String "https://sync.example.test/snapshot" ]));
+      Sync_deps.http_send_stream :=
+        Some (fun _ on_response ->
+          let unread = ref (Some (Bytes.to_string header ^ payload)) in
+          on_response 200
+            [ "x-snapshot-t", "8"
+            ; "x-snapshot-row-count", string_of_int (List.length snapshot_rows) ]
+            (fun () ->
+               let chunk = !unread in
+               unread := None;
+               Db_worker_effect.pure chunk));
+      ignore (await (Sync_download.download_graph_by_id ~fresh:true repo graph_id false));
+      check "fresh download releases target ownership"
+        (Worker_state.datascript_conn repo = None
+         && Worker_state.sqlite_conn repo = None
+         && not (Sync_state.has_client_ops_conn repo));
+      check "fresh download leaves durable graph storage"
+        (await (Sqlite.db_exists ~repo));
+      ignore
+        (invoke "thread-api/create-or-open-db"
+           [ Wire.String repo
+           ; Wire.Map [ kw "close-other-db?", Wire.Bool false ] ]);
+      let conn = Option.get (Worker_state.datascript_conn repo) in
+      let title =
+        Option.bind (entity (Conn.db conn) (Lookup_ref ("block/uuid", Uuid block_id)))
+          (fun block -> Ldb.string_value block "block/title")
+      in
+      check "a new owner can reopen the downloaded graph"
+        (title = Some "Handoff block"))
+
 let test_snapshot_candidate_does_not_schedule_wal_checkpoint () =
   let with_temp_db f =
     let db = await (Sync_download.create_import_rows_db "snapshot-checkpoint") in
@@ -1681,6 +1739,10 @@ let test_redownload_ignores_inflight_journal ~before_commit () =
           Worker_state.merge_state (Wire.Map [ kw "auth/id-token", previous_token ]))
         (fun () ->
            ignore (await (Sync_download.download_graph_by_id ~fresh:true repo graph_id true));
+           ignore
+             (invoke "thread-api/create-or-open-db"
+                [ Wire.String repo
+                ; Wire.Map [ kw "close-other-db?", Wire.Bool false ] ]);
            let checksum () =
              let conn = Option.get (Sync_state.confirmed_conn repo) in
              Db_sync_checksum.recompute_checksum (Conn.db conn)
@@ -2637,6 +2699,8 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "db-sync-download-graph-by-id-cleans-temp-pool-on-failure-test"
       `Quick test_download_graph_by_id_cleans_on_failure
+  ; Alcotest.test_case "fresh-download-releases-target-ownership" `Quick
+      test_fresh_download_releases_target_ownership
   ; Alcotest.test_case
       "snapshot-candidate-does-not-schedule-wal-checkpoint" `Quick
       test_snapshot_candidate_does_not_schedule_wal_checkpoint
