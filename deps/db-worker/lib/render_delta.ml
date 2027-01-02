@@ -342,13 +342,14 @@ let index_marker_of (b : entity) : index_marker =
          | Some v -> v
          | None -> Wire.Nil))
 
-(* markers for a whole sorted sibling list in one pass — equivalent to
-   index_marker_of per child but the left-chain index and ancestor-type
-   counts are memoized, so the list costs O(children) sibling seeks
-   instead of O(children x chain-length) *)
 let sibling_index_markers (children : entity list)
     : (entity_id, index_marker) Hashtbl.t =
-  let idx_of = Hashtbl.create 16 and ancestor_chain = Hashtbl.create 16 in
+  let positions = Hashtbl.create 16 in
+  (match children with
+   | c :: _ when not (Ldb.non_ordinary_child c.db c.id) ->
+       Plain_value.index_siblings positions children
+   | _ -> ());
+  let ancestor_chain = Hashtbl.create 16 in
   let type_of (b : entity) = Plain_value.order_list_type b in
   (* consecutive entities on the parent chain, b included, typed lt.
      Pre-seeding 0 before recursing doubles as an in-progress mark — a
@@ -378,20 +379,15 @@ let sibling_index_markers (children : entity list)
        match type_of c with
        | None -> Hashtbl.replace markers c.id Absent
        | Some lt ->
-           (* a left sibling is always a lower-order member of the same
-              list, hence already visited *)
-           let idx =
-             match Ldb.get_left_sibling c with
-             | Some l -> (
-                 match type_of l with
-                 | Some t when String.equal t lt -> (
-                     match Hashtbl.find_opt idx_of l.id with
-                     | Some i -> i + 1
-                     | None -> 1)
-                 | _ -> 1)
-             | None -> 1
+           let idx = match Hashtbl.find_opt positions c.id with
+             | Some (_, n) -> n
+             | None ->
+                 match Ldb.get_left_sibling c with
+                 | Some l when type_of l = Some lt ->
+                     1 + Option.fold ~none:0 ~some:snd (Hashtbl.find_opt positions l.id)
+                 | _ -> 1
            in
-           Hashtbl.replace idx_of c.id idx;
+           Hashtbl.replace positions c.id (Some lt, idx);
            let parents_count = typed_chain c lt - 1 in
            let delta =
              if parents_count < 0 then 0 else parents_count mod 3
