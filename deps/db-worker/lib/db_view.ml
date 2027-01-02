@@ -617,7 +617,8 @@ let unlinked_reference_query db (id : entity_id) =
       | Seq.Nil -> mentions (String.sub text offset (String.length text - offset))
       | Seq.Cons ((matched : Regexp.re_match), rest) ->
           mentions (String.sub text offset (matched.offset - offset)) || loop matched.last rest in
-    mentions text && loop 0 (Regexp.matches Db_content.id_ref_re text) in
+    mentions text &&
+    (not (String.contains text '[') || loop 0 (Regexp.matches Db_content.id_ref_re text)) in
   let has_truthy_attr eid attr =
     match Seq.uncons (datoms db Eavt ~e:eid ~a:attr ()) with
     | Some (d, _) -> Ldb.truthy (Some d.v)
@@ -653,22 +654,35 @@ let unlinked_reference_query db (id : entity_id) =
      and built lazily so pages with many inbound links do not pay for it when
      exact search has no matching candidate. *)
   let eligible eid =
-    not (has_truthy_attr eid "logseq.property/built-in?")
+    not (Int_set.mem eid (linked_or_paged_ids ()))
+    && not (has_truthy_attr eid "logseq.property/built-in?")
     && not (has_any_attr eid "block/link")
-    && not (Int_set.mem eid (linked_or_paged_ids ()))
   in
   let matches eid title = not (Int_set.mem eid page_ids) && mentions_outside_refs title in
   titles, matches, eligible
 
+(* Expanding the same page again can reuse just its ordered IDs. The search
+   index can lag edits and omits hidden blocks, so it cannot supply this list. *)
+let last_unlinked_mentions = ref None
+
 let get_unlinked_references db (id : entity_id) : entity list =
-  let titles, matches, eligible = unlinked_reference_query db id in
-  if titles = [] then [] else
-    datoms db Avet ~a:"block/title" ()
-    |> Seq.filter_map (fun (d : datom) ->
-      match d.v with
-      | String title when matches d.e title && eligible d.e -> Ldb.ent_of_id db d.e
-      | _ -> None)
-    |> List.of_seq
+  let ids =
+    match !last_unlinked_mentions with
+    | Some (snapshot, page, ids) when snapshot == db && page = id -> ids
+    | _ ->
+        let titles, matches, eligible = unlinked_reference_query db id in
+        let ids =
+          if titles = [] then [] else
+            fold_datoms (fun ids (d : datom) ->
+              match d.v with
+              | String title when matches d.e title && eligible d.e -> d.e :: ids
+              | _ -> ids) [] db Avet ~a:"block/title" ()
+        in
+        last_unlinked_mentions := Some (db, id, ids);
+        ids
+  in
+  List.fold_left (fun acc eid ->
+    match Ldb.ent_of_id db eid with Some e -> e :: acc | None -> acc) [] ids
 
 (* ---------- common/view.cljs ---------- *)
 
