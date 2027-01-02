@@ -10,6 +10,14 @@ external reduced_motion : unit -> bool = "logseq_native_reduced_motion"
 type wheel_source = Precise | Line | Momentum
 external wheel_source : int -> int64 -> wheel_source = "logseq_native_wheel_source"
 external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"
+external portal_prefers_dark : unit -> bool option = "logseq_portal_prefers_dark"
+val resolve_linux_prefers_dark :
+  omarchy:bool option ->
+  sdl_theme:Sdl3.T.system_theme_enum ->
+  portal:(unit -> bool option) ->
+  gnome_desktop:bool ->
+  gnome_dark:(unit -> bool) ->
+  bool
 external presentable : int -> bool = "logseq_native_window_presentable"
 external is_wayland : unit -> bool = "logseq_native_wayland_video"
 external set_icon_png : int -> string -> string option = "logseq_native_set_icon_png"

@@ -69,6 +69,83 @@ external has_sidebar_material : int -> bool = "logseq_native_has_sidebar_materia
 let () =
   check "System theme availability must match the native platform"
     (Option.is_some (Native_window.prefers_dark ()) = Host_platform.is_macos);
+  let open Sdl3.Sdl in
+  let unreached name () = failwith ("Unexpected fallback call: " ^ name) in
+  check "Omarchy dark overrides SDL, portal, and GNOME"
+    (Native_window.resolve_linux_prefers_dark
+       ~omarchy:(Some true)
+       ~sdl_theme:system_theme_light
+       ~portal:(unreached "portal")
+       ~gnome_desktop:true
+       ~gnome_dark:(unreached "gnome"));
+  check "Omarchy light overrides SDL, portal, and GNOME"
+    (not (Native_window.resolve_linux_prefers_dark
+            ~omarchy:(Some false)
+            ~sdl_theme:system_theme_dark
+            ~portal:(unreached "portal")
+            ~gnome_desktop:true
+            ~gnome_dark:(unreached "gnome")));
+  check "SDL dark takes precedence over portal and GNOME"
+    (Native_window.resolve_linux_prefers_dark
+       ~omarchy:None
+       ~sdl_theme:system_theme_dark
+       ~portal:(unreached "portal")
+       ~gnome_desktop:true
+       ~gnome_dark:(unreached "gnome"));
+  check "SDL light takes precedence over portal and GNOME"
+    (not (Native_window.resolve_linux_prefers_dark
+            ~omarchy:None
+            ~sdl_theme:system_theme_light
+            ~portal:(unreached "portal")
+            ~gnome_desktop:true
+            ~gnome_dark:(unreached "gnome")));
+  check "Portal dark resolves on non-GNOME desktops when SDL is unknown"
+    (Native_window.resolve_linux_prefers_dark
+       ~omarchy:None
+       ~sdl_theme:system_theme_unknown
+       ~portal:(fun () -> Some true)
+       ~gnome_desktop:false
+       ~gnome_dark:(unreached "gnome"));
+  check "Portal light overrides GNOME fallback when SDL is unknown"
+    (not (Native_window.resolve_linux_prefers_dark
+            ~omarchy:None
+            ~sdl_theme:system_theme_unknown
+            ~portal:(fun () -> Some false)
+            ~gnome_desktop:true
+            ~gnome_dark:(unreached "gnome")));
+  check "GNOME dark fallback applies when SDL and portal are unavailable"
+    (Native_window.resolve_linux_prefers_dark
+       ~omarchy:None
+       ~sdl_theme:system_theme_unknown
+       ~portal:(fun () -> None)
+       ~gnome_desktop:true
+       ~gnome_dark:(fun () -> true));
+  check "GNOME light fallback applies when SDL and portal are unavailable"
+    (not (Native_window.resolve_linux_prefers_dark
+            ~omarchy:None
+            ~sdl_theme:system_theme_unknown
+            ~portal:(fun () -> None)
+            ~gnome_desktop:true
+            ~gnome_dark:(fun () -> false)));
+  check "Non-GNOME desktop without portal resolves to light without querying GNOME"
+    (not (Native_window.resolve_linux_prefers_dark
+            ~omarchy:None
+            ~sdl_theme:system_theme_unknown
+            ~portal:(fun () -> None)
+            ~gnome_desktop:false
+            ~gnome_dark:(unreached "gnome")));
+  let has_session_bus =
+    match Sys.getenv_opt "DBUS_SESSION_BUS_ADDRESS" with
+    | Some addr when addr <> "" -> true
+    | _ -> false
+  in
+  if not has_session_bus then begin
+    check "Portal color-scheme must be unavailable without a session bus"
+      (Native_window.portal_prefers_dark () = None);
+    if Host_platform.platform_code = 4 then
+      check "Linux reduced-motion must default to false without a session bus"
+        (not (Native_window.reduced_motion ()))
+  end;
   print_endline "native system theme lookup: OK"
 
 let software_memory_regression () =

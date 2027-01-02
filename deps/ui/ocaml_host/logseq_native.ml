@@ -1672,9 +1672,12 @@ let () =
     (Sys.getenv_opt "XDG_CURRENT_DESKTOP") in
   let sdl_prefers_dark () =
     Omarchy_theme.prefers_dark (fun () ->
-      let theme = Sdl3.Sdl.SystemTheme.get () in
-      theme = Sdl3.Sdl.system_theme_dark ||
-      (gnome && theme = Sdl3.Sdl.system_theme_unknown && gnome_prefers_dark ()))
+      Native_window.resolve_linux_prefers_dark
+        ~omarchy:None
+        ~sdl_theme:(Sdl3.Sdl.SystemTheme.get ())
+        ~portal:Native_window.portal_prefers_dark
+        ~gnome_desktop:gnome
+        ~gnome_dark:gnome_prefers_dark)
   in
   let init_sdl () =
     let priority = Sdl3.T.(hint_priority_to_enum HINT_OVERRIDE) in
@@ -6243,9 +6246,8 @@ let () =
                 Js.Promise.resolve ())))
     end
   in
-  (* Keep disclosures immediate on hosts without a motion preference. *)
-  if Host_platform.is_macos || Sys.win32 then
-    Platform_native.reduced_motion := Native_window.reduced_motion;
+  (* Wire native motion preference across macOS, Windows, and Linux (XDG portal). *)
+  Platform_native.reduced_motion := Native_window.reduced_motion;
     if not (Settings_window.is_child || capture_window) then
       Pane_driver_host.install
         { store = store_of; scene = (fun () -> Lui_host.scene (Option.get !host_cell));

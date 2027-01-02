@@ -18,6 +18,18 @@ external wheel_source : int -> int64 -> wheel_source = "logseq_native_wheel_sour
 external performance_time : unit -> float = "logseq_native_performance_time"
 external reduced_motion : unit -> bool = "logseq_native_reduced_motion"
 external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"
+external portal_prefers_dark : unit -> bool option = "logseq_portal_prefers_dark"
+
+let resolve_linux_prefers_dark ~omarchy ~sdl_theme ~portal ~gnome_desktop ~gnome_dark =
+  match omarchy with
+  | Some dark -> dark
+  | None ->
+      if sdl_theme = Sdl3.Sdl.system_theme_dark then true
+      else if sdl_theme = Sdl3.Sdl.system_theme_light then false
+      else
+        match portal () with
+        | Some dark -> dark
+        | None -> gnome_desktop && gnome_dark ()
 external presentable : int -> bool = "logseq_native_window_presentable"
 external is_wayland : unit -> bool = "logseq_native_wayland_video"
 external set_icon_png : int -> string -> string option = "logseq_native_set_icon_png"
