@@ -76,7 +76,8 @@ type popover_align = Popover_start | Popover_center | Popover_end
 type split_sizing = Split_fraction of float | Split_first_width of int
 
 type node =
-    Text of { content : string; style : text_style; }
+    Keyed of { key : string; child : node; }
+  | Text of { content : string; style : text_style; }
   | Navigation of navigation
   | Button of { label : string; on_press : callback_ref;
       on_navigate : callback_ref option;
@@ -87,6 +88,9 @@ type node =
       on_change : callback_ref; on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }
+  | Date_picker of { value : string option; include_time : bool;
+      on_pick : callback_ref; on_clear : callback_ref option;
+    }
   | Select of {
       value : string option;
       placeholder : string;
@@ -229,5 +233,12 @@ type error =
 val semantic_colors : string list
 val valid_color : string -> bool
 val error_name : error -> string
+val min_date_picker_year : int
+val max_date_picker_year : int
+val parse_date_picker_value :
+  include_time:bool -> string -> (int * int * int * int * int) option
+val valid_date_picker_value : include_time:bool -> string -> bool
 val decode : Json.t -> (node, error) result
+val node_key : node -> string option
+val unwrap_keyed : node -> node
 val callbacks : node -> callback_ref list

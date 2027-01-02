@@ -26,6 +26,7 @@ let await runtime task =
   match Option.get !result with Ok x -> get x | Error exn -> raise exn
 
 let rec controls = function
+  | Plugin_ui.Keyed k -> controls k.child
   | Plugin_ui.Scroll s -> controls s.child
   | Text_input input -> ["Search " ^ input.value, Some input.on_change]
   | Navigation {kind = Shortcut_dock; on_select; _} -> ["Shortcut", Some on_select]

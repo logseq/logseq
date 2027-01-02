@@ -493,6 +493,21 @@ and `minHeight` take precedence over the host's canvas-ancestor flex fill.
 clips overflow to enable single-line or clamped ellipsis). Inline text runs
 in `ui.richText` also accept `strikethrough`.
 
+### Preserve state across list updates with `key`
+
+Pass an optional `key` string on children of `ui.column`, `ui.row`, or
+`ui.grid` (for example board columns, cards, or calendar cells) so the host
+reconciles those children by identity instead of remounting the enclosing
+container or pane. When keyed items are inserted, removed, or reordered,
+surviving siblings and any enclosing `ui.scroll` stay mounted—preserving
+scroll offsets, focused `ui.input` controls, editable `ui.block` embeds,
+and stable event handler slots.
+
+Keys must be nonempty UTF-8 strings of at most 128 bytes without ASCII
+control characters, and must be unique among siblings in the same
+container. `ui.dropTarget` and `ui.dragSource` reuse their required `key`
+prop for sibling reconciliation automatically.
+
 ### Declarative hover and pressed styling
 
 `ui.column` and `ui.row` accept optional host-managed interaction-state props:
@@ -669,7 +684,16 @@ when generating a plugin from a short description.
 | Jump to a favorite | `ui.shortcutDock({ items, onSelect })` | App icons, wrapping, labels and tooltips |
 | Select a result | `ui.tabList({ items, selected, onSelect, emptyLabel })` | Highlight, arrow navigation and empty state |
 | Manage tabs | Add `onClose` and `onReorder` to the list | Close affordance, focus transfer, drag preview and cancellation |
+| Pick a date or date-time | `ui.datePicker({ value, includeTime, onPick, onClear })` | Native localized calendar grid, week-start setting, optional time input and clear action |
 | Read details or grade a card | `ui.actionCard({ title, body, actions })` | Title hierarchy, single action emphasis or a two-column action grid |
+
+Use `ui.datePicker` for native date and date-time selection. Values represent
+wall-clock calendar fields (years `1000..9999`) preserved without timezone or
+DST shifting. Pass `value` as `YYYY-MM-DD` (or `YYYY-MM-DDTHH:mm` when
+`includeTime: true`), `null`, or a `StateRef<string | null>`. `onPick` receives
+`{ date, year, month, day, dayInt }` (plus `hour` and `minute` when
+`includeTime` is `true`), where `dayInt` is the Logseq journal day integer
+(`YYYYMMDD`). Supply `onClear` to show the clear button.
 
 Use `ui.column([...])` to combine a list with a detail card. The optional
 `heading` on a list can include a count. In the sidebar, a heading makes

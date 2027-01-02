@@ -111,3 +111,15 @@ test('reactive StateRef colors are validated when serialized for publication', a
     assert.ok(error instanceof PluginError && error.code === 'Invalid_request')
   }
 })
+
+test('paint and interaction colors share the theme palette', () => {
+  const layer = fill => ui.paintLayer({
+    key: 'overlay', shapes: [{ type: 'circle', cx: 0, cy: 0, r: 5, fill }],
+  })
+  assert.doesNotThrow(() => layer('accent'))
+  assert.throws(() => layer('unknown-token'))
+  for (const key of ['hoverBackground', 'hoverBorderColor', 'pressedBackground']) {
+    assert.doesNotThrow(() => ui.row({ [key]: 'primary' }, []))
+    assert.throws(() => ui.column({ [key]: 'unknown-token' }, []))
+  }
+})

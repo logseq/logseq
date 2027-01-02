@@ -23,6 +23,7 @@ let source path =
 let rec find_text node =
   let open Plugin_ui in
   match node with
+  | Keyed { child; _ } -> find_text child
   | Text text -> Some text.content
   | Column column ->
       List.filter_map find_text (Array.to_list column.children) |> (fun l -> match l with [] -> None | x :: _ -> Some x)
@@ -1562,6 +1563,589 @@ let canvas_reconcile_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let probe_column ?(layout = None) ?(padding = 0) children =
+  Plugin_ui.Column
+    { layout
+    ; gap = 4
+    ; padding
+    ; padding_horizontal = None
+    ; padding_vertical = None
+    ; main = None
+    ; cross = None
+    ; background = None
+    ; border_color = None
+    ; border_width = 0
+    ; corner_radius = 0
+    ; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
+    ; width = None
+    ; min_width = None
+    ; max_width = None
+    ; height = None
+    ; min_height = None
+    ; max_height = None
+    ; width_viewport = None
+    ; height_viewport = None
+    ; grow = None
+    ; shrink = None
+    ; flex_basis = None
+    ; children = Array.of_list children }
+
+let probe_row children =
+  Plugin_ui.Row
+    { gap = 4
+    ; padding = 0
+    ; padding_horizontal = None
+    ; padding_vertical = None
+    ; main = None
+    ; cross = None
+    ; background = None
+    ; border_color = None
+    ; border_width = 0
+    ; corner_radius = 0
+    ; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
+    ; width = None
+    ; min_width = None
+    ; max_width = None
+    ; height = None
+    ; min_height = None
+    ; max_height = None
+    ; width_viewport = None
+    ; height_viewport = None
+    ; grow = None
+    ; shrink = None
+    ; flex_basis = None
+    ; flex_wrap = false
+    ; children = Array.of_list children }
+
+let probe_grid columns children =
+  Plugin_ui.Grid
+    { columns; gap = 4; padding = 0; cross = None; min_width = None; min_height = None; grow = None
+    ; children = Array.of_list children }
+
+let keyed_node key child = Plugin_ui.Keyed { key; child }
+
+let keyed_container_reconcile_probe application scheduler =
+  let open Plugin_surface_view in
+  let make_card key title ~input_val ~checked ~progress ~slider_val ~opacity
+      ~on_change ~on_submit ~on_toggle ~on_press ~on_slider ~on_hover ?(padding = 0) ?extra () =
+    let base =
+      [ probe_text title
+      ; Plugin_ui.Text_input
+          { search = false
+          ; multiline = false
+          ; value = input_val
+          ; placeholder = "ph-" ^ key
+          ; on_change
+          ; on_submit = Some on_submit }
+      ; Plugin_ui.Checkbox { checked; label = "chk-" ^ key; on_toggle }
+      ; Plugin_ui.Button
+          { label = "btn-" ^ title
+          ; on_press
+          ; on_navigate = None
+          ; navigation_target = false
+          ; variant = Plugin_ui.Default
+          ; icon = None
+          ; children = [||] }
+      ; Plugin_ui.Progress { value = progress }
+      ; Plugin_ui.Slider { value = slider_val; label = "sld-" ^ key; on_change = on_slider }
+      ; Plugin_ui.Hoverable { child = probe_text ("hov-" ^ key); opacity; on_hover } ]
+    in
+    let children = match extra with Some node -> base @ [node] | None -> base in
+    keyed_node key (probe_column ~padding children)
+  in
+  let wrap_scroll child =
+    Plugin_ui.Scroll { child; viewport = None; orientation = Plugin_ui.Scroll_vertical }
+  in
+  let card_a1 =
+    make_card "alpha" "Alpha v1" ~input_val:"draft-a1" ~checked:false ~progress:0.25
+      ~slider_val:0.2 ~opacity:0.4 ~on_change:101 ~on_submit:102 ~on_toggle:103
+      ~on_press:104 ~on_slider:105 ~on_hover:106 ()
+  in
+  let card_b1 =
+    make_card "beta" "Beta v1" ~input_val:"draft-b1" ~checked:true ~progress:0.75
+      ~slider_val:0.8 ~opacity:0.9 ~on_change:201 ~on_submit:202 ~on_toggle:203
+      ~on_press:204 ~on_slider:205 ~on_hover:206 ()
+  in
+  let card_z =
+    make_card "zero" "Zero" ~input_val:"draft-z" ~checked:false ~progress:0.1
+      ~slider_val:0.1 ~opacity:0.5 ~on_change:401 ~on_submit:402 ~on_toggle:403
+      ~on_press:404 ~on_slider:405 ~on_hover:406 ()
+  in
+  let card_a2 =
+    make_card "alpha" "Alpha v2" ~input_val:"draft-a2" ~checked:true ~progress:0.9
+      ~slider_val:0.7 ~opacity:1.0 ~on_change:301 ~on_submit:302 ~on_toggle:303
+      ~on_press:304 ~on_slider:305 ~on_hover:306 ()
+  in
+  let card_b_expanded =
+    make_card "beta" "Beta v1" ~input_val:"draft-b1" ~checked:true ~progress:0.75
+      ~slider_val:0.8 ~opacity:0.9 ~on_change:201 ~on_submit:202 ~on_toggle:203
+      ~on_press:204 ~on_slider:205 ~on_hover:206 ~extra:(probe_text "Expanded details") ()
+  in
+  let card_b_restyled =
+    make_card "beta" "Beta v1" ~input_val:"draft-b1" ~checked:true ~progress:0.75
+      ~slider_val:0.8 ~opacity:0.9 ~on_change:201 ~on_submit:202 ~on_toggle:203
+      ~on_press:204 ~on_slider:205 ~on_hover:206 ~padding:8 ~extra:(probe_text "Expanded details") ()
+  in
+  let tree_1 = wrap_scroll (probe_column [card_a1; card_b1]) in
+  let tree_2 = wrap_scroll (probe_column [card_z; card_b1; card_a2]) in
+  let tree_3 = wrap_scroll (probe_column [card_z; card_b_expanded; card_a2]) in
+  let tree_3b = wrap_scroll (probe_column [card_z; card_b_restyled; card_a2]) in
+  let tree_4 = wrap_scroll (probe_column [card_b_restyled; card_a2]) in
+  let tree_unkeyed = wrap_scroll (probe_column [probe_text "Alpha v2"; probe_text "Beta v1"]) in
+
+  (* 1. Fingerprint invariants *)
+  check "keyed scroll+column fingerprint unchanged on prepend and reorder"
+    (fingerprint_string tree_1 = fingerprint_string tree_2);
+  check "keyed scroll+column fingerprint unchanged when one child changes structure"
+    (fingerprint_string tree_1 = fingerprint_string tree_3);
+  check "keyed scroll+column fingerprint unchanged on child removal"
+    (fingerprint_string tree_1 = fingerprint_string tree_4);
+  check "scroll+column fingerprint unchanged across 0 <-> 1 keyed children and keyed/unkeyed transitions"
+    (fingerprint_string tree_1 = fingerprint_string tree_unkeyed
+     && fingerprint_string tree_1 = fingerprint_string (wrap_scroll (probe_column [])));
+  check "column container prop change still changes container fingerprint"
+    (fingerprint_string (probe_column [probe_text "a"])
+     <> fingerprint_string (probe_column ~layout:(Some "tiles") [probe_text "a"]));
+  check "row fingerprint unchanged on reorder, insertion, and empty boundary"
+    (fingerprint_string (probe_row [keyed_node "c1" (probe_text "1"); keyed_node "c2" (probe_text "2")])
+     = fingerprint_string (probe_row [keyed_node "c2" (probe_text "2"); keyed_node "c3" (probe_text "3"); keyed_node "c1" (probe_text "1")])
+     && fingerprint_string (probe_row [keyed_node "c1" (probe_text "1")])
+     = fingerprint_string (probe_row [probe_text "1"]));
+  check "grid fingerprint unchanged on reorder, insertion, and empty boundary"
+    (fingerprint_string (probe_grid 7 [keyed_node "d1" (probe_text "1"); keyed_node "d2" (probe_text "2")])
+     = fingerprint_string (probe_grid 7 [keyed_node "d2" (probe_text "2"); keyed_node "d3" (probe_text "3"); keyed_node "d1" (probe_text "1")])
+     && fingerprint_string (probe_grid 7 [keyed_node "d1" (probe_text "1")])
+     = fingerprint_string (probe_grid 7 [probe_text "1"]));
+  check "grid columns prop change still changes grid fingerprint"
+    (fingerprint_string (probe_grid 7 [keyed_node "d1" (probe_text "1")])
+     <> fingerprint_string (probe_grid 5 [keyed_node "d1" (probe_text "1")]));
+  check "adding a canvas inside a keyed child changes parent container fingerprint for flex_fill"
+    (fingerprint_string (probe_column [keyed_node "a" (probe_text "x")])
+     <> fingerprint_string (probe_column [keyed_node "a" (probe_canvas [])]));
+
+  (* 2. at_path resolution across Node_key after reorder/insertion/removal *)
+  let text_at tree path =
+    match at_path tree path with
+    | Some (Plugin_ui.Text t) -> Some t.content
+    | _ -> None
+  in
+  let alpha_text_path = [Child_index 0; Node_key "alpha"; Child_index 0] in
+  let beta_text_path = [Child_index 0; Node_key "beta"; Child_index 0] in
+  let zero_text_path = [Child_index 0; Node_key "zero"; Child_index 0] in
+  check "at_path resolves Node_key before reorder"
+    (text_at tree_1 alpha_text_path = Some "Alpha v1"
+     && text_at tree_1 beta_text_path = Some "Beta v1"
+     && text_at tree_1 zero_text_path = None);
+  check "at_path follows Node_key after prepend and reorder"
+    (text_at tree_2 alpha_text_path = Some "Alpha v2"
+     && text_at tree_2 beta_text_path = Some "Beta v1"
+     && text_at tree_2 zero_text_path = Some "Zero");
+  check "at_path returns None once a keyed child is removed"
+    (text_at tree_4 zero_text_path = None
+     && text_at tree_4 alpha_text_path = Some "Alpha v2");
+  let mixed = probe_column [probe_text "Header"; keyed_node "k1" (probe_text "Card"); probe_text "Footer"] in
+  check "at_path handles mixed keyed and unkeyed siblings"
+    (text_at mixed [Child_index 0] = Some "Header"
+     && text_at mixed [Node_key "k1"] = Some "Card"
+     && text_at mixed [Child_index 2] = Some "Footer");
+
+  (* 3. Live mounted LUI tree wrapped in root keyed ~key:fingerprint_string
+     (mirroring Plugin_popup_view) — proves Scroll, Column, surviving cards,
+     and nested Text_input keep identical mounted LUI node IDs, update
+     lensed props in place, and dispatch updated callback slots. *)
+  let scope = Signal.scope "keyed-container-reconcile-probe" in
+  let context = Lui_ui.context application scope in
+  let tree_state = Signal.state scheduler tree_1 in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root_elem =
+    Lui_elements.box
+      [ Lui_elements.keyed
+          ~source:(Signal.map (fun tree -> [fingerprint_string tree, tree]) (Signal.value tree_state))
+          ~key:fst
+          ~cmp:String.compare
+          ~mount:(fun entry ->
+            Lui_elements.scoped (fun ctx ->
+              let _, tree = Signal.get entry in
+              let tree_s = Logseq_el.own ctx (Signal.map snd entry) in
+              render_signaled dispatch tree_s [] tree)) ]
+  in
+  let root = Lui_elements.mount context root_elem in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+
+  let prop_of node prop =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some props -> Lui_protocol.Property_map.find_opt prop props
+    | None -> None
+  in
+  let rec find_kind target_kind node =
+    if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target_kind
+    then Some node
+    else List.find_map (find_kind target_kind) (Lui_runtime.children application node)
+  in
+  let rec find_with_prop prop node =
+    if Option.is_some (prop_of node prop) then Some node
+    else List.find_map (find_with_prop prop) (Lui_runtime.children application node)
+  in
+  let mounted_scroll () = List.hd (Lui_runtime.children application root) in
+  let mounted_column () = List.hd (Lui_runtime.children application (mounted_scroll ())) in
+  let mounted_cards () = Lui_runtime.children application (mounted_column ()) in
+  let update tree =
+    Signal.set tree_state tree;
+    ignore (Lui_runtime.flush application)
+  in
+
+  let scroll_id_1 = mounted_scroll () in
+  let column_id_1 = mounted_column () in
+  let alpha_id_1, beta_id_1 =
+    match mounted_cards () with
+    | [a; b] -> a, b
+    | cards -> failwith ("expected 2 mounted cards, got " ^ string_of_int (List.length cards))
+  in
+  let alpha_input_id_1 = Option.get (find_kind Lui_protocol.Input alpha_id_1) in
+  let beta_input_id_1 = Option.get (find_kind Lui_protocol.Input beta_id_1) in
+  let alpha_checkbox_id = Option.get (find_kind Lui_protocol.Checkbox alpha_id_1) in
+  let alpha_progress_id = Option.get (find_kind Lui_protocol.Progress alpha_id_1) in
+  let alpha_slider_id = Option.get (find_kind Lui_protocol.Slider alpha_id_1) in
+  let alpha_hover_id = Option.get (find_with_prop Lui_protocol.Opacity alpha_id_1) in
+  let alpha_button_id () = Option.get (find_kind Lui_protocol.Button alpha_id_1) in
+
+  (* Update 1: prepend "zero", swap "beta" before "alpha", update alpha's
+     lensed values and rotate alpha's callback slots *)
+  update tree_2;
+  check "Scroll LUI node ID preserved across keyed prepend and reorder"
+    (mounted_scroll () = scroll_id_1);
+  check "Column LUI node ID preserved across keyed prepend and reorder"
+    (mounted_column () = column_id_1);
+  let zero_id_2, beta_id_2, alpha_id_2 =
+    match mounted_cards () with
+    | [z; b; a] -> z, b, a
+    | cards -> failwith ("expected 3 mounted cards after prepend, got " ^ string_of_int (List.length cards))
+  in
+  check "surviving keyed cards keep exact LUI node IDs in reordered positions"
+    (beta_id_2 = beta_id_1 && alpha_id_2 = alpha_id_1 && zero_id_2 <> alpha_id_1 && zero_id_2 <> beta_id_1);
+  check "nested Text_input LUI node IDs preserved (focus/editing state intact)"
+    (find_kind Lui_protocol.Input alpha_id_2 = Some alpha_input_id_1
+     && find_kind Lui_protocol.Input beta_id_2 = Some beta_input_id_1);
+  check "lensed Text inside reordered keyed card updated in place"
+    (List.mem "Alpha v2" (runtime_texts application alpha_id_2)
+     && not (List.mem "Alpha v1" (runtime_texts application alpha_id_2)));
+  check "lensed Text_input value updated in place on surviving input"
+    (prop_of alpha_input_id_1 Lui_protocol.TextValue = Some (Lui_protocol.StringValue "draft-a2"));
+  check "lensed Checkbox checked state updated in place"
+    (prop_of alpha_checkbox_id Lui_protocol.Checked = Some (Lui_protocol.BoolValue true));
+  check "lensed Progress value updated in place"
+    (prop_of alpha_progress_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.9));
+  check "lensed Slider value updated in place"
+    (prop_of alpha_slider_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.7));
+  check "lensed Hoverable opacity updated in place"
+    (prop_of alpha_hover_id Lui_protocol.Opacity = Some (Lui_protocol.FloatValue 1.0));
+
+  (* Dispatch events on the surviving mounted controls inside reordered "alpha"
+     and verify every callback routes to the NEW rotated slot (301..306). *)
+  dispatched := [];
+  let send_ev ev =
+    ignore (Lui_runtime.dispatch application ev);
+    ignore (Lui_runtime.flush application)
+  in
+  send_ev (Lui_protocol.TextChanged (alpha_input_id_1, "typed"));
+  send_ev (Lui_protocol.Submit alpha_input_id_1);
+  send_ev (Lui_protocol.ToggleChanged (alpha_checkbox_id, false));
+  send_ev (Lui_protocol.Press (alpha_button_id ()));
+  send_ev (Lui_protocol.ValueChanged (alpha_slider_id, 0.5));
+  send_ev (Lui_protocol.PointerEnter alpha_hover_id);
+  let slots = List.rev_map fst !dispatched in
+  check "reordered surviving card dispatches updated callback slots through Node_key"
+    (slots = [301; 302; 303; 304; 305; 306]);
+
+  (* Update 2a: append a child inside "beta"'s Column — even "beta" and its input stay mounted *)
+  update tree_3;
+  let zero_id_3a, beta_id_3a, alpha_id_3a =
+    match mounted_cards () with
+    | [z; b; a] -> z, b, a
+    | _ -> failwith "expected 3 mounted cards after appending child inside beta"
+  in
+  check "appending a child inside one keyed Column preserves that Column, its input, and siblings"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && zero_id_3a = zero_id_2
+     && alpha_id_3a = alpha_id_1
+     && beta_id_3a = beta_id_1
+     && find_kind Lui_protocol.Input alpha_id_3a = Some alpha_input_id_1
+     && find_kind Lui_protocol.Input beta_id_3a = Some beta_input_id_1
+     && List.mem "Expanded details" (runtime_texts application beta_id_3a));
+
+  (* Update 2b: static prop change on "beta" remounts only "beta" while Scroll, Column, zero, and alpha stay mounted *)
+  update tree_3b;
+  let zero_id_3, beta_id_3, alpha_id_3 =
+    match mounted_cards () with
+    | [z; b; a] -> z, b, a
+    | _ -> failwith "expected 3 mounted cards after structural edit on beta"
+  in
+  check "structural change in one keyed sibling remounts only that sibling"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && zero_id_3 = zero_id_2
+     && alpha_id_3 = alpha_id_1
+     && find_kind Lui_protocol.Input alpha_id_3 = Some alpha_input_id_1
+     && beta_id_3 <> beta_id_1
+     && List.mem "Expanded details" (runtime_texts application beta_id_3));
+
+  (* Update 3: remove "zero" — zero's LUI node drops while Scroll, Column, beta, alpha stay mounted *)
+  update tree_4;
+  check "removed keyed sibling drops its LUI node while survivors stay mounted"
+    (not (Lui_runtime.node_live application zero_id_2)
+     && mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && mounted_cards () = [beta_id_3; alpha_id_1]);
+
+  (* Update 4: empty container (1 -> 0 keyed children) and switch keyed -> unkeyed
+     keep enclosing Scroll and Column mounted while reconciling children cleanly *)
+  update (wrap_scroll (probe_column []));
+  check "removing the last keyed child keeps Scroll and Column mounted"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && mounted_cards () = []
+     && not (Lui_runtime.node_live application beta_id_3)
+     && not (Lui_runtime.node_live application alpha_id_1));
+  update tree_unkeyed;
+  let unkeyed_cards_1 = mounted_cards () in
+  check "switching from empty/keyed to unkeyed children keeps Scroll and Column mounted"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && List.length unkeyed_cards_1 = 2
+     && runtime_texts application root = ["Alpha v2"; "Beta v1"]);
+  update (wrap_scroll (probe_column [probe_text "Alpha v3"; probe_text "Beta v1"]));
+  check "positional children update lensed text in place after keyed -> unkeyed transition"
+    (mounted_cards () = unkeyed_cards_1
+     && runtime_texts application root = ["Alpha v3"; "Beta v1"]);
+
+  (* Update 5: regression for 0 <-> 1 keyed-children boundary with an unkeyed
+     sibling search input inside a Scroll -> Column (filter returning 0 matches
+     and then matching again must preserve both Scroll and Input node IDs). *)
+  let filter_tree query ~on_change results =
+    wrap_scroll
+      (probe_column
+         (Plugin_ui.Text_input
+            { search = false
+            ; multiline = false
+            ; value = query
+            ; placeholder = "Filter"
+            ; on_change
+            ; on_submit = None }
+          :: results))
+  in
+  let result_row key label on_press =
+    keyed_node key
+      (Plugin_ui.Button
+         { label
+         ; on_press
+         ; on_navigate = None
+         ; navigation_target = false
+         ; variant = Plugin_ui.Default
+         ; icon = None
+         ; children = [||] })
+  in
+  update
+    (filter_tree "a" ~on_change:701
+       [result_row "r1" "Apple" 711; result_row "r2" "Apricot" 712]);
+  let filter_scroll_id = mounted_scroll () in
+  let filter_col_id = mounted_column () in
+  let filter_input_id, r1_id, r2_id =
+    match mounted_cards () with
+    | [inp; a; b] -> inp, a, b
+    | cards -> failwith ("expected input + 2 results, got " ^ string_of_int (List.length cards))
+  in
+  check "filter input mounted at index 0"
+    (find_kind Lui_protocol.Input filter_input_id = Some filter_input_id);
+  (* Drop down to 1 keyed result *)
+  update (filter_tree "ap" ~on_change:702 [result_row "r2" "Apricot" 722]);
+  check "filtering from 2 to 1 keyed results preserves Scroll, Column, unkeyed input, and surviving result"
+    (mounted_scroll () = filter_scroll_id
+     && mounted_column () = filter_col_id
+     && mounted_cards () = [filter_input_id; r2_id]
+     && not (Lui_runtime.node_live application r1_id));
+  (* Remove the last keyed result (1 -> 0 boundary) *)
+  update (filter_tree "apz" ~on_change:703 []);
+  check "removing the last keyed result preserves Scroll, Column, and unkeyed input node IDs"
+    (mounted_scroll () = filter_scroll_id
+     && mounted_column () = filter_col_id
+     && mounted_cards () = [filter_input_id]
+     && not (Lui_runtime.node_live application r2_id)
+     && prop_of filter_input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "apz"));
+  dispatched := [];
+  send_ev (Lui_protocol.TextChanged (filter_input_id, "ap"));
+  check "unkeyed input remains interactive at zero keyed results"
+    (List.rev_map fst !dispatched = [703]);
+  (* Restore a keyed result (0 -> 1 boundary) *)
+  update (filter_tree "ap" ~on_change:704 [result_row "r2" "Apricot" 724]);
+  let restored_r2_id =
+    match mounted_cards () with
+    | [inp; restored] when inp = filter_input_id -> restored
+    | _ -> failwith "expected preserved unkeyed input + restored keyed result"
+  in
+  check "restoring the first keyed result preserves Scroll, Column, and unkeyed input node IDs"
+    (mounted_scroll () = filter_scroll_id
+     && mounted_column () = filter_col_id
+     && restored_r2_id <> r2_id
+     && prop_of filter_input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "ap"));
+  dispatched := [];
+  send_ev (Lui_protocol.TextChanged (filter_input_id, "a"));
+  send_ev (Lui_protocol.Press (Option.get (find_kind Lui_protocol.Button restored_r2_id)));
+  check "both unkeyed input and restored keyed result dispatch updated slots after 0 -> 1 transition"
+    (List.rev_map fst !dispatched = [704; 724]);
+
+  (* 4. 2D Kanban board (Row of keyed Columns of keyed cards) and Calendar Grid *)
+  let board_1 =
+    probe_row
+      [ keyed_node "todo" (probe_column [keyed_node "c1" (probe_text "C1"); keyed_node "c2" (probe_text "C2")])
+      ; keyed_node "done" (probe_column [keyed_node "c3" (probe_text "C3")]) ]
+  in
+  let board_2 =
+    probe_row
+      [ keyed_node "done" (probe_column [keyed_node "c3" (probe_text "C3 updated"); keyed_node "c2" (probe_text "C2 moved")])
+      ; keyed_node "todo" (probe_column [keyed_node "c1" (probe_text "C1")]) ]
+  in
+  update board_1;
+  let row_id = List.hd (Lui_runtime.children application root) in
+  let todo_col_id, done_col_id =
+    match Lui_runtime.children application row_id with
+    | [t; d] -> t, d
+    | _ -> failwith "expected 2 board columns"
+  in
+  let c1_id = List.hd (Lui_runtime.children application todo_col_id) in
+  let c3_id = List.hd (Lui_runtime.children application done_col_id) in
+  update board_2;
+  check "reordering 2D keyed Row+Column board preserves Row, Columns, and unmoved cards"
+    (List.hd (Lui_runtime.children application root) = row_id
+     && Lui_runtime.children application row_id = [done_col_id; todo_col_id]
+     && List.hd (Lui_runtime.children application todo_col_id) = c1_id
+     && List.hd (Lui_runtime.children application done_col_id) = c3_id
+     && List.mem "C3 updated" (runtime_texts application done_col_id));
+
+  let grid_1 = probe_grid 7 [keyed_node "d1" (probe_text "Day 1"); keyed_node "d2" (probe_text "Day 2")] in
+  let grid_2 = probe_grid 7 [keyed_node "d2" (probe_text "Day 2+"); keyed_node "d3" (probe_text "Day 3"); keyed_node "d1" (probe_text "Day 1")] in
+  update grid_1;
+  let grid_id = List.hd (Lui_runtime.children application root) in
+  let d1_id, d2_id =
+    match Lui_runtime.children application grid_id with
+    | [a; b] -> a, b
+    | _ -> failwith "expected 2 grid cells"
+  in
+  update grid_2;
+  let grid_children_2 = Lui_runtime.children application grid_id in
+  check "keyed Grid preserves Grid and surviving cell LUI node IDs across reorder and insert"
+    (List.hd (Lui_runtime.children application root) = grid_id
+     && List.length grid_children_2 = 3
+     && List.nth grid_children_2 0 = d2_id
+     && List.nth grid_children_2 2 = d1_id
+     && List.mem "Day 2+" (runtime_texts application d2_id));
+
+  (* 5. Drag_source children reconcile by source_key inside a Column *)
+  let drag_card key title on_drop =
+    Plugin_ui.Drag_source
+      { source_key = key
+      ; source_group = "cards"
+      ; activation_delay_ms = 0
+      ; activation_tolerance_px = 4
+      ; source_child = probe_text title
+      ; on_drag_start = None
+      ; on_drag_over = None
+      ; on_drop = Some on_drop
+      ; on_drag_cancel = None }
+  in
+  let drag_1 = probe_column [drag_card "card-1" "One" 501; drag_card "card-2" "Two" 502] in
+  let drag_2 = probe_column [drag_card "card-2" "Two!" 602; drag_card "card-1" "One!" 601] in
+  update drag_1;
+  let drag_col_id = List.hd (Lui_runtime.children application root) in
+  let drag_1_id, drag_2_id =
+    match Lui_runtime.children application drag_col_id with
+    | [a; b] -> a, b
+    | _ -> failwith "expected 2 drag cards"
+  in
+  update drag_2;
+  check "Drag_source siblings reconcile by source_key and preserve mounted LUI node IDs"
+    (List.hd (Lui_runtime.children application root) = drag_col_id
+     && Lui_runtime.children application drag_col_id = [drag_2_id; drag_1_id]
+     && runtime_texts application drag_1_id = ["One!"]
+     && runtime_texts application drag_2_id = ["Two!"]);
+
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state);
+
+  (* 6. Sidebar mode with nested keyed Column preserves search field and keyed items *)
+  let sb_scope = Signal.scope "keyed-sidebar-probe" in
+  let sb_context = Lui_ui.context application sb_scope in
+  let sb_tree items =
+    wrap_scroll
+      (probe_column
+         [ Plugin_ui.Text_input
+             { search = true; multiline = false; value = "q"; placeholder = "Search"
+             ; on_change = 1; on_submit = None }
+         ; probe_column items ])
+  in
+  let sb_1 = sb_tree [keyed_node "r1" (probe_text "R1"); keyed_node "r2" (probe_text "R2")] in
+  let sb_2 = sb_tree [keyed_node "r2" (probe_text "R2"); keyed_node "r1" (probe_text "R1 updated")] in
+  let sb_empty = sb_tree [] in
+  let sb_restored = sb_tree [keyed_node "r2" (probe_text "R2 restored")] in
+  let sb_state = Signal.state scheduler sb_1 in
+  let sb_root =
+    Lui_elements.mount sb_context
+      (Lui_elements.box
+         [ Lui_elements.keyed
+             ~source:(Signal.map (fun tree -> [sidebar_fingerprint tree, tree]) (Signal.value sb_state))
+             ~key:fst
+             ~cmp:String.compare
+             ~mount:(fun entry ->
+               Lui_elements.scoped (fun ctx ->
+                 let _, tree = Signal.get entry in
+                 let tree_s = Logseq_el.own ctx (Signal.map snd entry) in
+                 render_signaled ~sidebar:true dispatch tree_s [] tree)) ])
+  in
+  Signal.mount sb_scope;
+  ignore (Lui_runtime.flush application);
+  let sb_search_id = Option.get (find_kind Lui_protocol.SearchField sb_root) in
+  let sb_scroll_id = List.hd (Lui_runtime.children application sb_root) in
+  let sb_outer_col = List.hd (Lui_runtime.children application sb_scroll_id) in
+  let sb_list_col = List.nth (Lui_runtime.children application sb_outer_col) 1 in
+  let sb_r1_id, sb_r2_id =
+    match Lui_runtime.children application sb_list_col with
+    | [a; b] -> a, b
+    | _ -> failwith "expected 2 sidebar keyed rows"
+  in
+  Signal.set sb_state sb_2;
+  ignore (Lui_runtime.flush application);
+  check "sidebar with nested keyed Column preserves search field and reordered keyed items"
+    (find_kind Lui_protocol.SearchField sb_root = Some sb_search_id
+     && List.hd (Lui_runtime.children application sb_root) = sb_scroll_id
+     && Lui_runtime.children application sb_list_col = [sb_r2_id; sb_r1_id]
+     && runtime_texts application sb_r1_id = ["R1 updated"]);
+  Signal.set sb_state sb_empty;
+  ignore (Lui_runtime.flush application);
+  check "sidebar preserves scroll, search field, and list container at zero keyed results"
+    (find_kind Lui_protocol.SearchField sb_root = Some sb_search_id
+     && List.hd (Lui_runtime.children application sb_root) = sb_scroll_id
+     && List.nth (Lui_runtime.children application sb_outer_col) 1 = sb_list_col
+     && Lui_runtime.children application sb_list_col = []);
+  Signal.set sb_state sb_restored;
+  ignore (Lui_runtime.flush application);
+  check "sidebar preserves scroll, search field, and list container when restoring keyed results"
+    (find_kind Lui_protocol.SearchField sb_root = Some sb_search_id
+     && List.hd (Lui_runtime.children application sb_root) = sb_scroll_id
+     && List.nth (Lui_runtime.children application sb_outer_col) 1 = sb_list_col
+     && runtime_texts application sb_list_col = ["R2 restored"]);
+  Signal.dispose_scope sb_scope;
+  Lui_runtime.drop_subtree application sb_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value sb_state)
+
 let canvas_paint_layer_probe application scheduler =
   let scope = Signal.scope "canvas-paint-layer-probe" in
   let context = Lui_ui.context application scope in
@@ -1977,9 +2561,478 @@ let runner_start_cancellation_probe () =
     if live = "runner-start-cancel-probe" then registered := true);
   check "cancelling activation forgets its own runner instance" (not !registered)
 
+let date_picker_probe application scheduler =
+  let find_by_a11y_id root target =
+    let rec walk node =
+      let matched =
+        match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+        | Some properties ->
+            Lui_protocol.Property_map.find_opt Lui_protocol.AccessibilityIdentifier properties
+            = Some (Lui_protocol.StringValue target)
+        | None -> false
+      in
+      if matched then Some node
+      else List.find_map walk (Lui_runtime.children application node)
+    in
+    walk root
+  in
+  let text_prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> (
+        match Lui_protocol.Property_map.find_opt Lui_protocol.TextValue properties with
+        | Some (Lui_protocol.StringValue value) -> Some value
+        | _ -> None)
+    | None -> None
+  in
+  let data_attrs_prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> (
+        match Lui_protocol.Property_map.find_opt Lui_protocol.DataAttrs properties with
+        | Some (Lui_protocol.StringValue value) -> Some value
+        | _ -> None)
+    | None -> None
+  in
+  let enabled_prop node =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> (
+        match Lui_protocol.Property_map.find_opt Lui_protocol.Enabled properties with
+        | Some (Lui_protocol.BoolValue value) -> value
+        | _ -> true)
+    | None -> true
+  in
+  let submit_text root target value =
+    let field =
+      match find_by_a11y_id root target with
+      | Some id -> id
+      | None -> failwith ("missing " ^ target)
+    in
+    ignore (Lui_runtime.dispatch application (Lui_protocol.TextChanged (field, value)));
+    ignore (Lui_runtime.flush application);
+    ignore (Lui_runtime.dispatch application (Lui_protocol.Submit field));
+    ignore (Lui_runtime.flush application)
+  in
+  let make_picker ?value ?(include_time = false) ?on_clear on_pick =
+    Plugin_ui.Date_picker { value; include_time; on_pick; on_clear }
+  in
+  let fp_date = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-04-15" 1) in
+  let fp_date_other_value = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-06-10" 99) in
+  let fp_date_clear = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-04-15" ~on_clear:2 1) in
+  let fp_datetime = Plugin_surface_view.fingerprint_string (make_picker ~value:"2026-04-15T09:30" ~include_time:true 1) in
+  check "date-picker fingerprint is stable across value and callback slot updates"
+    (fp_date = fp_date_other_value);
+  check "date-picker fingerprint distinguishes onClear presence"
+    (fp_date <> fp_date_clear);
+  check "date-picker fingerprint distinguishes includeTime"
+    (fp_date <> fp_datetime);
+  (* 1. Date-only calendar: mount, pick, echo reconciliation, live slot swap, clear, programmatic update *)
+  let scope = Signal.scope "date-picker-probe" in
+  let context = Lui_ui.context application scope in
+  let initial = make_picker ~value:"2026-04-15" ~on_clear:20 10 in
+  let state = Signal.state scheduler initial in
+  let events = ref [] in
+  let dispatch ~slot ~args = events := (slot, args) :: !events in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let check_inline_focus () =
+    let previous = Option.get (find_by_a11y_id root "calendar-prev") in
+    let props = Hashtbl.find application.Lui_runtime.runtime_properties previous in
+    check "inline date picker does not request focus on mount"
+      (Lui_protocol.Property_map.find_opt Lui_protocol.Autofocus props
+       <> Some (Lui_protocol.BoolValue true))
+  in
+  check_inline_focus ();
+  let calendar_before = find_by_a11y_id root "date-time-picker" in
+  check "date-picker mounts native calendar widget" (Option.is_some calendar_before);
+  check "date-picker date-only omits time input"
+    (Option.is_none (find_by_a11y_id root "calendar-time-input"));
+  check "date-picker mounts clear button when onClear is set"
+    (Option.is_some (find_by_a11y_id root "calendar-clear"));
+  let day20 =
+    match find_by_a11y_id root "calendar-day-2026-04-20" with
+    | Some id -> id
+    | None -> failwith "missing calendar-day-2026-04-20"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press day20));
+  ignore (Lui_runtime.flush application);
+  let expected_date_payload =
+    Json.Object
+      [ "date", Json.String "2026-04-20"
+      ; "year", Json.Number 2026.
+      ; "month", Json.Number 4.
+      ; "day", Json.Number 20.
+      ; "dayInt", Json.Number 20260420. ]
+  in
+  check "date-picker onPick dispatches canonical ISO, numeric fields, and dayInt"
+    (!events = [ 10, expected_date_payload ]);
+  (* Echoing the picked value back must not remount the calendar *)
+  Signal.set state (make_picker ~value:"2026-04-20" ~on_clear:21 11);
+  ignore (Lui_runtime.flush application);
+  check "date-picker echo keeps mounted calendar instance intact"
+    (find_by_a11y_id root "date-time-picker" = calendar_before);
+  (* Swapped callback slots are resolved lazily via slot_at *)
+  let day21 =
+    match find_by_a11y_id root "calendar-day-2026-04-21" with
+    | Some id -> id
+    | None -> failwith "missing calendar-day-2026-04-21"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press day21));
+  ignore (Lui_runtime.flush application);
+  check "date-picker onPick dispatches to latest swapped slot"
+    (match !events with
+     | (11, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-21")
+         && List.assoc_opt "dayInt" fields = Some (Json.Number 20260421.)
+     | _ -> false);
+  let clear_btn =
+    match find_by_a11y_id root "calendar-clear" with
+    | Some id -> id
+    | None -> failwith "missing calendar-clear"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press clear_btn));
+  ignore (Lui_runtime.flush application);
+  check "date-picker onClear dispatches Json.Null to latest swapped slot"
+    (match !events with (21, Json.Null) :: _ -> true | _ -> false);
+  (* Authoritative value jump remounts to the target month *)
+  Signal.set state (make_picker ~value:"2026-06-10" ~on_clear:21 11);
+  ignore (Lui_runtime.flush application);
+  check "date-picker authoritative value change updates displayed month"
+    (Option.is_some (find_by_a11y_id root "calendar-day-2026-06-10"));
+  check_inline_focus ();
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state);
+  (* 2. Datetime calendar without onClear: mounts time input, omits clear, emits hour/minute *)
+  let dt_scope = Signal.scope "date-picker-datetime-probe" in
+  let dt_context = Lui_ui.context application dt_scope in
+  let dt_initial = make_picker ~value:"2026-04-15T09:30" ~include_time:true 30 in
+  let dt_state = Signal.state scheduler dt_initial in
+  let dt_events = ref [] in
+  let dt_dispatch ~slot ~args = dt_events := (slot, args) :: !dt_events in
+  let dt_root =
+    Lui_elements.mount dt_context
+      (Plugin_surface_view.render_signaled dt_dispatch (Signal.value dt_state) [] dt_initial)
+  in
+  Signal.mount dt_scope;
+  ignore (Lui_runtime.flush application);
+  check "date-picker includeTime mounts time input"
+    (Option.is_some (find_by_a11y_id dt_root "calendar-time-input"));
+  check "date-picker omits clear button when onClear is absent"
+    (Option.is_none (find_by_a11y_id dt_root "calendar-clear"));
+  let dt_day22 =
+    match find_by_a11y_id dt_root "calendar-day-2026-04-22" with
+    | Some id -> id
+    | None -> failwith "missing datetime calendar-day-2026-04-22"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press dt_day22));
+  ignore (Lui_runtime.flush application);
+  let expected_dt_payload =
+    Json.Object
+      [ "date", Json.String "2026-04-22T09:30"
+      ; "year", Json.Number 2026.
+      ; "month", Json.Number 4.
+      ; "day", Json.Number 22.
+      ; "dayInt", Json.Number 20260422.
+      ; "hour", Json.Number 9.
+      ; "minute", Json.Number 30. ]
+  in
+  check "date-picker includeTime onPick dispatches ISO datetime with hour and minute"
+    (!dt_events = [ 30, expected_dt_payload ]);
+  (* Finding #1: typed date-only submission preserves the chosen time; explicit date-time sets it *)
+  submit_text dt_root "calendar-date-input" "2026-04-23";
+  check "date-picker typed bare ISO date preserves existing non-midnight time"
+    (match !dt_events with
+     | (30, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-23T09:30")
+         && List.assoc_opt "hour" fields = Some (Json.Number 9.)
+         && List.assoc_opt "minute" fields = Some (Json.Number 30.)
+     | _ -> false);
+  check "date-picker typed bare ISO date keeps time input value intact"
+    (Option.bind (find_by_a11y_id dt_root "calendar-time-input") text_prop = Some "09:30");
+  submit_text dt_root "calendar-date-input" "2026-04-24T16:40";
+  check "date-picker typed explicit ISO datetime updates both date and time"
+    (match !dt_events with
+     | (30, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-24T16:40")
+         && List.assoc_opt "hour" fields = Some (Json.Number 16.)
+         && List.assoc_opt "minute" fields = Some (Json.Number 40.)
+     | _ -> false);
+  check "date-picker typed explicit ISO datetime updates time input value"
+    (Option.bind (find_by_a11y_id dt_root "calendar-time-input") text_prop = Some "16:40");
+  submit_text dt_root "calendar-date-input" "2026-04-25";
+  check "date-picker subsequent typed bare ISO date retains updated time"
+    (match !dt_events with
+     | (30, Json.Object fields) :: _ ->
+         List.assoc_opt "date" fields = Some (Json.String "2026-04-25T16:40")
+         && List.assoc_opt "hour" fields = Some (Json.Number 16.)
+         && List.assoc_opt "minute" fields = Some (Json.Number 40.)
+     | _ -> false);
+  Signal.dispose_scope dt_scope;
+  Lui_runtime.drop_subtree application dt_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value dt_state);
+  (* 3. Finding #2: Clear resets local selection and duplicate-pick state without tree updates *)
+  let clear_scope = Signal.scope "date-picker-clear-reselect-probe" in
+  let clear_context = Lui_ui.context application clear_scope in
+  let clear_initial = make_picker ~on_clear:51 50 in
+  let clear_state = Signal.state scheduler clear_initial in
+  let clear_events = ref [] in
+  let clear_root =
+    Lui_elements.mount clear_context
+      (Plugin_surface_view.render_signaled
+         (fun ~slot ~args -> clear_events := (slot, args) :: !clear_events)
+         (Signal.value clear_state) [] clear_initial)
+  in
+  Signal.mount clear_scope;
+  ignore (Lui_runtime.flush application);
+  let today = Dates.fields (Dates.date_now ()) in
+  let today_id = Printf.sprintf "calendar-day-%04d-%02d-%02d" today.year today.month today.day in
+  let today_iso = Printf.sprintf "%04d-%02d-%02d" today.year today.month today.day in
+  let today_btn () =
+    match find_by_a11y_id clear_root today_id with
+    | Some id -> id
+    | None -> failwith ("missing " ^ today_id)
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (today_btn ())));
+  ignore (Lui_runtime.flush application);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (today_btn ())));
+  ignore (Lui_runtime.flush application);
+  check "date-picker deduplicates consecutive identical picks before clear"
+    (List.length !clear_events = 1);
+  let clear_btn2 =
+    match find_by_a11y_id clear_root "calendar-clear" with
+    | Some id -> id
+    | None -> failwith "missing clear_root calendar-clear"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press clear_btn2));
+  ignore (Lui_runtime.flush application);
+  check "date-picker clear removes focused selection attribute"
+    (match data_attrs_prop (today_btn ()) with
+     | Some attrs -> not (List.mem_assoc "data-focused" (Lui_protocol.data_attrs_decode attrs))
+     | None -> true);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (today_btn ())));
+  ignore (Lui_runtime.flush application);
+  check "date-picker clear re-enables picking the same date without a tree update (signaled)"
+    (match !clear_events with
+     | [ (50, Json.Object second); (51, Json.Null); (50, Json.Object first) ] ->
+         List.assoc_opt "date" first = Some (Json.String today_iso)
+         && List.assoc_opt "date" second = Some (Json.String today_iso)
+     | _ -> false);
+  Signal.dispose_scope clear_scope;
+  Lui_runtime.drop_subtree application clear_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value clear_state);
+  (* 4. Static render path via Plugin_renderer_hooks.render_tree_hook (including pick -> clear -> same-day pick) *)
+  let static_scope = Signal.scope "date-picker-static-probe" in
+  let static_context = Lui_ui.context application static_scope in
+  let static_events = ref [] in
+  let static_root =
+    Lui_elements.mount static_context
+      (!Plugin_renderer_hooks.render_tree_hook
+         (fun ~slot ~args -> static_events := (slot, args) :: !static_events)
+         (make_picker ~value:"2026-04-15" ~on_clear:41 40))
+  in
+  Signal.mount static_scope;
+  ignore (Lui_runtime.flush application);
+  let static_day () =
+    match find_by_a11y_id static_root "calendar-day-2026-04-18" with
+    | Some id -> id
+    | None -> failwith "missing static calendar-day-2026-04-18"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (static_day ())));
+  ignore (Lui_runtime.flush application);
+  let static_clear =
+    match find_by_a11y_id static_root "calendar-clear" with
+    | Some id -> id
+    | None -> failwith "missing static calendar-clear"
+  in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press static_clear));
+  ignore (Lui_runtime.flush application);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press (static_day ())));
+  ignore (Lui_runtime.flush application);
+  check "date-picker static render dispatches pick, clear, and same-day pick again"
+    (match !static_events with
+     | [ (40, Json.Object second); (41, Json.Null); (40, Json.Object first) ] ->
+         List.assoc_opt "date" first = Some (Json.String "2026-04-18")
+         && List.assoc_opt "dayInt" first = Some (Json.Number 20260418.)
+         && List.assoc_opt "date" second = Some (Json.String "2026-04-18")
+     | _ -> false);
+  Signal.dispose_scope static_scope;
+  Lui_runtime.drop_subtree application static_root;
+  ignore (Lui_runtime.flush application);
+  (* 5. Finding #3: Spring-forward DST gap times retain wall-clock fields *)
+  let previous_tz = Sys.getenv_opt "TZ" in
+  Fun.protect
+    ~finally:(fun () ->
+      match previous_tz with
+      | Some tz -> Unix.putenv "TZ" tz
+      | None -> Unix.putenv "TZ" "UTC")
+    (fun () ->
+      Unix.putenv "TZ" "America/New_York";
+      let normalized =
+        Dates.fields (Dates.make ~year:2027 ~month:3 ~day:14 ~hours:2 ~minutes:30 ())
+      in
+      check "America/New_York 2027-03-14T02:30 exercises a real spring-forward DST gap"
+        (normalized.hours = 3 && normalized.minutes = 30);
+      let dst_scope = Signal.scope "date-picker-dst-probe" in
+      let dst_context = Lui_ui.context application dst_scope in
+      let dst_initial = make_picker ~value:"2027-03-14T02:30" ~include_time:true 60 in
+      let dst_state = Signal.state scheduler dst_initial in
+      let dst_events = ref [] in
+      let dst_root =
+        Lui_elements.mount dst_context
+          (Plugin_surface_view.render_signaled
+             (fun ~slot ~args -> dst_events := (slot, args) :: !dst_events)
+             (Signal.value dst_state) [] dst_initial)
+      in
+      Signal.mount dst_scope;
+      ignore (Lui_runtime.flush application);
+      check "date-picker opens at wall-clock 02:30 during DST spring-forward gap"
+        (Option.bind (find_by_a11y_id dst_root "calendar-time-input") text_prop = Some "02:30");
+      let dst_day =
+        match find_by_a11y_id dst_root "calendar-day-2027-03-14" with
+        | Some id -> id
+        | None -> failwith "missing calendar-day-2027-03-14"
+      in
+      ignore (Lui_runtime.dispatch application (Lui_protocol.Press dst_day));
+      ignore (Lui_runtime.flush application);
+      check "date-picker picking DST gap day emits wall-clock 02:30 without shifting"
+        (!dst_events
+         = [ 60,
+             Json.Object
+               [ "date", Json.String "2027-03-14T02:30"
+               ; "year", Json.Number 2027.
+               ; "month", Json.Number 3.
+               ; "day", Json.Number 14.
+               ; "dayInt", Json.Number 20270314.
+               ; "hour", Json.Number 2.
+               ; "minute", Json.Number 30. ] ]);
+      submit_text dst_root "calendar-date-input" "2027-03-15T04:15";
+      submit_text dst_root "calendar-date-input" "2027-03-14T02:30";
+      check "date-picker typed DST gap datetime emits wall-clock 02:30"
+        (match !dst_events with
+         | (60, Json.Object fields) :: _ ->
+             List.assoc_opt "date" fields = Some (Json.String "2027-03-14T02:30")
+             && List.assoc_opt "hour" fields = Some (Json.Number 2.)
+             && List.assoc_opt "minute" fields = Some (Json.Number 30.)
+         | _ -> false);
+      Signal.dispose_scope dst_scope;
+      Lui_runtime.drop_subtree application dst_root;
+      ignore (Lui_runtime.flush application);
+      Signal.dispose_signal (Signal.value dst_state));
+  (* 6. Finding #4: Unified year bounds (1000..9999) across navigation, outside cells, text submission, and decoder round-trip *)
+  let check_roundtrip ~include_time iso =
+    let node =
+      Json.Object
+        [ "type", Json.String "date-picker"
+        ; "value", Json.String iso
+        ; "includeTime", Json.Bool include_time
+        ; "onPick", Json.Object [ "slot", Json.Number 1. ] ]
+    in
+    Result.is_ok (Plugin_ui.decode node)
+  in
+  let min_scope = Signal.scope "date-picker-min-bound-probe" in
+  let min_context = Lui_ui.context application min_scope in
+  let min_initial = make_picker ~value:"1000-01-15" 70 in
+  let min_state = Signal.state scheduler min_initial in
+  let min_events = ref [] in
+  let min_root =
+    Lui_elements.mount min_context
+      (Plugin_surface_view.render_signaled
+         (fun ~slot ~args -> min_events := (slot, args) :: !min_events)
+         (Signal.value min_state) [] min_initial)
+  in
+  Signal.mount min_scope;
+  ignore (Lui_runtime.flush application);
+  let prev_btn = Option.get (find_by_a11y_id min_root "calendar-prev") in
+  check "date-picker disables previous-month button at 1000-01" (not (enabled_prop prev_btn));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press prev_btn));
+  ignore (Lui_runtime.flush application);
+  check "date-picker pressing previous-month at 1000-01 stays in year 1000"
+    (Option.bind (find_by_a11y_id min_root "calendar-year") text_prop = Some "1000");
+  (match find_by_a11y_id min_root "calendar-day-0999-12-31" with
+   | Some outside ->
+       check "date-picker disables out-of-bounds outside day 0999-12-31"
+         (not (enabled_prop outside));
+       ignore (Lui_runtime.dispatch application (Lui_protocol.Press outside));
+       ignore (Lui_runtime.flush application);
+       check "date-picker pressing disabled 0999-12-31 emits nothing" (!min_events = [])
+   | None -> failwith "expected disabled leading cell calendar-day-0999-12-31 in Jan 1000");
+  let min_day1 = Option.get (find_by_a11y_id min_root "calendar-day-1000-01-01") in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.NavigationKey (min_day1, "ArrowLeft", false)));
+  ignore (Lui_runtime.flush application);
+  check "date-picker keyboard ArrowLeft from 1000-01-01 does not cross into year 999"
+    (Option.bind (find_by_a11y_id min_root "calendar-year") text_prop = Some "1000");
+  submit_text min_root "calendar-date-input" "0999-12-31";
+  submit_text min_root "calendar-date-input" "0050-01-01";
+  check "date-picker rejects text submissions before year 1000" (!min_events = []);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press min_day1));
+  ignore (Lui_runtime.flush application);
+  check "date-picker boundary pick 1000-01-01 emits and round-trips through Plugin_ui.decode"
+    (match !min_events with
+     | [ (70, Json.Object fields) ] ->
+         List.assoc_opt "date" fields = Some (Json.String "1000-01-01")
+         && check_roundtrip ~include_time:false "1000-01-01"
+     | _ -> false);
+  Signal.dispose_scope min_scope;
+  Lui_runtime.drop_subtree application min_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value min_state);
+  let max_scope = Signal.scope "date-picker-max-bound-probe" in
+  let max_context = Lui_ui.context application max_scope in
+  let max_initial = make_picker ~value:"9999-12-15" 71 in
+  let max_state = Signal.state scheduler max_initial in
+  let max_events = ref [] in
+  let max_root =
+    Lui_elements.mount max_context
+      (Plugin_surface_view.render_signaled
+         (fun ~slot ~args -> max_events := (slot, args) :: !max_events)
+         (Signal.value max_state) [] max_initial)
+  in
+  Signal.mount max_scope;
+  ignore (Lui_runtime.flush application);
+  let next_btn = Option.get (find_by_a11y_id max_root "calendar-next") in
+  check "date-picker disables next-month button at 9999-12" (not (enabled_prop next_btn));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press next_btn));
+  ignore (Lui_runtime.flush application);
+  check "date-picker pressing next-month at 9999-12 stays in year 9999"
+    (Option.bind (find_by_a11y_id max_root "calendar-year") text_prop = Some "9999");
+  (match find_by_a11y_id max_root "calendar-day-10000-01-01" with
+   | Some outside ->
+       check "date-picker disables out-of-bounds trailing day 10000-01-01"
+         (not (enabled_prop outside));
+       ignore (Lui_runtime.dispatch application (Lui_protocol.Press outside));
+       ignore (Lui_runtime.flush application);
+       check "date-picker pressing disabled 10000-01-01 emits nothing" (!max_events = [])
+   | None -> ());
+  let max_day31 = Option.get (find_by_a11y_id max_root "calendar-day-9999-12-31") in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.NavigationKey (max_day31, "ArrowRight", false)));
+  ignore (Lui_runtime.flush application);
+  check "date-picker keyboard ArrowRight from 9999-12-31 does not cross into year 10000"
+    (Option.bind (find_by_a11y_id max_root "calendar-year") text_prop = Some "9999");
+  submit_text max_root "calendar-date-input" "10000-01-01";
+  check "date-picker rejects text submissions after year 9999" (!max_events = []);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press max_day31));
+  ignore (Lui_runtime.flush application);
+  check "date-picker boundary pick 9999-12-31 emits and round-trips through Plugin_ui.decode"
+    (match !max_events with
+     | [ (71, Json.Object fields) ] ->
+         List.assoc_opt "date" fields = Some (Json.String "9999-12-31")
+         && check_roundtrip ~include_time:false "9999-12-31"
+     | _ -> false);
+  Signal.dispose_scope max_scope;
+  Lui_runtime.drop_subtree application max_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value max_state)
+
 let run path =
   let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
+  keyed_container_reconcile_probe application scheduler;
   canvas_paint_layer_probe application scheduler;
   plugin_viewport_probe application scheduler;
   select_probe application scheduler;
@@ -1991,6 +3044,7 @@ let run path =
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;
   math_render_probe application scheduler;
+  date_picker_probe application scheduler;
   hover_styles_probe application scheduler;
   layout_and_typography_probe application scheduler;
   (match Plugin_protocol.surface_descriptor
@@ -2385,6 +3439,7 @@ let run path =
       let rec contains_canvas node =
         let open Plugin_ui in
         match node with
+        | Keyed node -> contains_canvas node.child
         | Canvas _ -> true
         | Button node -> Array.exists contains_canvas node.children
         | Overlay node -> Array.exists contains_canvas node.children
@@ -2398,7 +3453,7 @@ let run path =
         | Drag_source node -> contains_canvas node.source_child
         | Popover node -> contains_canvas node.trigger || contains_canvas node.content
         | Split node -> contains_canvas node.first || contains_canvas node.second
-        | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
+        | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
         | Navigation _ | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
