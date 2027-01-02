@@ -2142,6 +2142,7 @@ let install_listeners context st =
      layer); navigation must drop it like cljs' tippy instance dying with
      the reference node *)
   Ui_services.nav_subscribe_change ~scope (fun () ->
+      Plugin_host.dismiss_context_menu_without_focus ();
       S.close_ac st;
       close_cm st;
       close_pv st);

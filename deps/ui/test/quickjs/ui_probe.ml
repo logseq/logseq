@@ -1594,7 +1594,13 @@ let run path =
   (* End-to-end clickable/context-menu container + lazy host context menu overlay *)
   let cm_scope = Signal.scope "plugin-context-menu-probe" in
   let cm_ctx = Lui_ui.context application cm_scope in
-  let cm_overlay_root = Lui_elements.mount cm_ctx (Plugin_popup_view.context_menu_overlay cm_ctx) in
+  let cm_model = Signal.state scheduler !model in
+  let cm_overlay_root =
+    Lui_elements.mount cm_ctx
+      (Lui_elements.box
+         [ Popups_view.render (Signal.value cm_model)
+         ; Plugin_popup_view.context_menu_overlay cm_ctx ])
+  in
   Signal.mount cm_scope;
   ignore (Lui_runtime.flush application);
   let rec collect_nodes node acc =
@@ -1728,6 +1734,16 @@ let run path =
   check "host prepare_context_menu closes plugin menu and releases slot"
     (nodes_of_kind Lui_protocol.DropdownMenu = []
      && Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks);
+  open_menu 80. 90.;
+  let restores_before_nav = !focus_restores in
+  Platform_native.set_location_hash "#/page/context-menu-navigation";
+  ignore (Lui_runtime.flush application);
+  spin (fun () -> find_text (cm_tree ()) = Some "dismissed");
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  check "navigation closes the plugin menu without restoring focus to the old page"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && !focus_restores = restores_before_nav
+     && Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks);
   (* Startup showContextMenu rejection & zero slot leak regression:
      menus opened before activation publishes the runner must fail closed so
      replaced startup menus never lose onDismiss and failed activations never
@@ -1829,6 +1845,7 @@ let run path =
     (nodes_of_kind Lui_protocol.DropdownMenu = []
      && !focus_restores = restores_before_stale + 1);
   Signal.dispose_scope cm_scope;
+  Signal.dispose_signal (Signal.value cm_model);
   Lui_runtime.drop_subtree application cm_overlay_root;
   ignore (Lui_runtime.flush application);
   runner_shutdown_probe ();

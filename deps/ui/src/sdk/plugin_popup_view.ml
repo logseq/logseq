@@ -372,8 +372,6 @@ let context_menu_view (menu : Plugin_host.active_context_menu) =
        entries)
 
 let context_menu_overlay ctx =
-  Ui_services.nav_subscribe_change ~scope:ctx.Lui_ui.ui_scope (fun () ->
-    Plugin_host.dismiss_context_menu_without_focus ());
   let menu_s = Plugin_host.context_menu_value ctx.Lui_ui.ui_scheduler in
   keyed
     ~source:(reactive (fun active -> Option.to_list active) menu_s)
