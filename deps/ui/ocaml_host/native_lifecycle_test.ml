@@ -2,6 +2,23 @@ module U = Unicode_samples
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let call () = Js.Promise.resolve (Js.Json.JString "ready") in
+  let timed_out = Native_api_runtime.call_on_main ~timeout_seconds:0.01 call in
+  check "API requests time out even when the host mailbox is stalled"
+    (timed_out = Error "desktop API invocation timed out");
+  Host.drain ();
+  let reply = Atomic.make None in
+  let thread = Thread.create (fun () ->
+    Atomic.set reply (Some (Native_api_runtime.call_on_main ~timeout_seconds:2. call))) () in
+  while Atomic.get reply = None do
+    Host.drain ();
+    Thread.delay 0.001
+  done;
+  Thread.join thread;
+  check "Late API completions leave the next request intact"
+    (Atomic.get reply = Some (Ok (Js.Json.JString "ready")))
+
 let math_layout tex =
   match Native_katex.layout ~tex ~display:true with
   | Ok layout -> layout
