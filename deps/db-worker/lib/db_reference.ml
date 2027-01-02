@@ -61,51 +61,37 @@ let own_refs db eid : IdSet.t =
   | Some p -> IdSet.add p direct
   | None -> direct
 
-(* effective-refs(eid) = own-refs(eid) ∪ effective-refs(parent(eid)) *)
-let effective_refs_fn db =
-  let memo : (entity_id, IdSet.t) Hashtbl.t = Hashtbl.create 64 in
-  let rec eff eid =
-    match Hashtbl.find_opt memo eid with
-    | Some r -> r
-    | None ->
-        let own = own_refs db eid in
-        Hashtbl.add memo eid own;
-        let res =
-          match datom_v db eid "block/parent" with
-          | Some p -> IdSet.union own (eff p)
-          | None -> own
-        in
-        Hashtbl.replace memo eid res;
-        res
-  in
-  eff
+(* A back edge leaves intermediate results incomplete. Only the root
+   has seen every reachable reference when that walk finishes. *)
+let memoized_refs collect =
+  let memo = Hashtbl.create 64 in
+  fun root ->
+    let cyclic = ref false in
+    let rec visit path eid =
+      match Hashtbl.find_opt memo eid with
+      | Some refs -> refs
+      | None when IdSet.mem eid path ->
+          cyclic := true;
+          IdSet.empty
+      | None ->
+          let refs = collect (visit (IdSet.add eid path)) eid in
+          if not !cyclic || eid = root then Hashtbl.replace memo eid refs;
+          refs
+    in
+    visit IdSet.empty root
 
-(* allowed-subtree-refs — like subtree-refs but prunes branches under
-   an excluded ref: nodes whose effective-refs contain an exclude
-   contribute nothing to include reachability. *)
+let effective_refs_fn db =
+  memoized_refs (fun visit eid ->
+    let own = own_refs db eid in
+    match datom_v db eid "block/parent" with
+    | Some p -> IdSet.union own (visit p)
+    | None -> own)
+
 let allowed_subtree_refs_fn db eff excludes =
-  let memo : (entity_id, IdSet.t) Hashtbl.t = Hashtbl.create 64 in
-  let blocked eid =
-    excludes <> []
-    && List.exists (fun x -> IdSet.mem x (eff eid)) excludes
-  in
-  let rec sub eid =
-    match Hashtbl.find_opt memo eid with
-    | Some r -> r
-    | None ->
-        Hashtbl.add memo eid IdSet.empty;
-        let res =
-          if blocked eid then IdSet.empty
-          else
-            List.fold_left
-              (fun acc c -> IdSet.union acc (sub c))
-              (own_refs db eid)
-              (child_ids db eid)
-        in
-        Hashtbl.replace memo eid res;
-        res
-  in
-  sub
+  memoized_refs (fun visit eid ->
+    if List.exists (fun x -> IdSet.mem x (eff eid)) excludes then IdSet.empty
+    else List.fold_left (fun acc c -> IdSet.union acc (visit c))
+           (own_refs db eid) (child_ids db eid))
 
 let filter_matched_ref_blocks db top_ref_block_ids excludes ~eff
     ~class_ok ~can_satisfy_includes : IdSet.t =

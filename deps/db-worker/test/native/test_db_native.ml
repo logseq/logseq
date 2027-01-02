@@ -274,14 +274,44 @@ let test_order_list_batch () =
     Add (Entity_id (200 + i), "block/order", String "a62V")) in
   verify (Datascript.db_with crowded db)
 
+let test_stale_order_positions () =
+  let db = db_of (create_stale_sibling_conn ()) in
+  let uuid e = Printf.sprintf "00000000-0000-4000-8000-%012d" e in
+  let ids = [10; 11; 12; 13] in
+  let db = Datascript.db_with (List.concat_map (fun id ->
+    [ Add (Entity_id id, "block/uuid", Uuid (uuid id));
+      Add (Entity_id id, "logseq.property/order-list-type", String "number") ]) ids) db in
+  let verify db =
+    let requested = List.map (fun id -> Wire.Uuid (uuid id)) (List.rev ids) in
+    let blocks = Wire.get_exn "blocks" (Render_snapshot.canonical_blocks db requested) in
+    let pairs = match blocks with Wire.Map pairs -> pairs | _ -> assert false in
+    let parent = Option.get (Ldb.ent_of_id db 1) in
+    let markers = Render_delta.sibling_index_markers (Ldb.get_children parent) in
+    List.iteri (fun i id ->
+      let block = List.assoc (Wire.Uuid (uuid id)) pairs in
+      check "snapshots use live sibling positions"
+        (Wire.get_exn "block.temp/order-list-index" block = Wire.Int (i + 1));
+      check "delta markers use live sibling positions"
+        (Hashtbl.find markers id = Render_delta.Present (Wire.Int (i + 1)))) ids
+  in
+  verify db;
+  verify (Datascript.db_with (List.init 70 (fun i ->
+    Add (Entity_id (200 + i), "block/order", String "a4V"))) db)
+
 let test_linked_reference_descendants () =
   let db = Datascript.conn_from_datoms ~schema:(Db_test_util.schema ())
-    (List.map (fun (e, parent) -> datom ~e ~a:"block/parent" ~v:(Ref parent) ())
-       [10, 11; 11, 10; 12, 11; 13, 12]) |> db_of in
+    (datom ~e:11 ~a:"block/refs" ~v:(Ref 99) () ::
+     datom ~e:13 ~a:"block/refs" ~v:(Ref 98) () ::
+     List.map (fun (e, parent) -> datom ~e ~a:"block/parent" ~v:(Ref parent) ())
+       [10, 11; 11, 12; 12, 10; 13, 12]) |> db_of in
   check "overlapping and cyclic subtrees only contribute each descendant once"
     (Db_view.descendant_ids db [10; 11] = [10; 11; 12; 13]);
-  check "unmatched include terminates on a parent cycle"
-    (Db_view.matched_ref_block_ids_under_top db [10] [99] [] [] = [])
+  List.iter (fun roots ->
+    check "an excluded ancestor applies to every entry into a cycle"
+      (Db_view.matched_ref_block_ids_under_top db roots [] [99] [] = []);
+    check "a descendant can satisfy includes from every entry into a cycle"
+      (Db_view.matched_ref_block_ids_under_top db roots [98] [] [] = [10; 11; 12; 13]))
+    [[10; 11; 12]; [12; 11; 10]]
 
 (* sibling_index_markers must agree with the per-child
    order_list_index/emitted value on every child *)
@@ -4501,6 +4531,7 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "ordinary-sibling-ignores-stale-order-datoms" `Quick test_ordinary_sibling_ignores_stale_order_datoms;
     Alcotest.test_case "ordinary-sibling-preserves-parent-and-tie-order" `Quick test_ordinary_sibling_preserves_parent_and_tie_order;
     Alcotest.test_case "linked-reference-descendants" `Quick test_linked_reference_descendants;
+    Alcotest.test_case "stale-order-positions" `Quick test_stale_order_positions;
     Alcotest.test_case "order-list-batch" `Quick test_order_list_batch;
     Alcotest.test_case "order-list-index-markers-match-per-child" `Quick test_order_list_index_markers_match_per_child;
     Alcotest.test_case "order-list-shifted-uuids-reports-displaced-sibling" `Quick test_order_list_shifted_uuids_reports_displaced_sibling;

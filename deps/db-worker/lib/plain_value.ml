@@ -360,23 +360,28 @@ let order_list_type (block : entity) : string option =
 (* Ordinary siblings with the same order share a predecessor. At the
    next order, the indexed seek chooses the lowest eid among ties. *)
 let index_siblings positions children =
+  let stale = ref false in
+  let ordered = List.filter_map (fun (child : entity) ->
+    let order = Ldb.live_order child.db child.id in
+    if order <> Ldb.string_value child "block/order" then stale := true;
+    Option.map (fun key -> key, child) order) children in
+  let ordered =
+    if !stale then List.sort (fun (a, _) (b, _) -> String.compare a b) ordered
+    else ordered in
   let current = ref None and previous = ref None in
-  List.iter (fun (child : entity) ->
-    match Ldb.string_value child "block/order" with
-    | None -> ()
-    | Some order ->
-        (match !current with
-         | Some (key, _, _, _) when key = order -> ()
-         | _ -> previous := !current; current := None);
-        let kind = order_list_type child in
-        let index = match !previous with
-          | Some (_, _, prior, n) when kind = prior -> n + 1
-          | _ -> 1 in
-        Hashtbl.replace positions child.id (kind, index);
-        match !current with
-        | Some (_, id, _, _) when id < child.id -> ()
-        | _ -> current := Some (order, child.id, kind, index))
-    children
+  List.iter (fun (order, (child : entity)) ->
+    (match !current with
+     | Some (key, _, _, _) when key = order -> ()
+     | _ -> previous := !current; current := None);
+    let kind = order_list_type child in
+    let index = match !previous with
+      | Some (_, _, prior, n) when kind = prior -> n + 1
+      | _ -> 1 in
+    Hashtbl.replace positions child.id (kind, index);
+    match !current with
+    | Some (_, id, _, _) when id < child.id -> ()
+    | _ -> current := Some (order, child.id, kind, index))
+    ordered
 
 let order_list_index ?(positions = Hashtbl.create 8) (block : entity)
     (target_type : string) : Wire.t option =
@@ -390,7 +395,7 @@ let order_list_index ?(positions = Hashtbl.create 8) (block : entity)
     | None ->
         let after = function None -> 1 | Some left -> position left + 1 in
         let n =
-          match Ldb.ref_ent b "block/parent", Ldb.string_value b "block/order" with
+          match Ldb.ref_ent b "block/parent", Ldb.live_order b.db b.id with
           | Some parent, Some order when not (Ldb.non_ordinary_child b.db b.id) ->
               (match Ldb.seek_ordinary_sibling b.db ~parent_id:parent.id
                        ~eligible:(fun _ -> true) ~order `Left with
