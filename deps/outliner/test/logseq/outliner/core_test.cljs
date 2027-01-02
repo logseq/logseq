@@ -1,5 +1,6 @@
 (ns logseq.outliner.core-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.common.normalize :as normalize]
@@ -16,36 +17,36 @@
 
 (deftest insert-blocks-does-not-trust-stale-right-order
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "target"}
-                         {:block/title "original right"}]}])
-        target (db-test/find-block-by-content @conn "target")
-        stale-right-order (:block/order (db-test/find-block-by-content @conn "original right"))]
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "target")}
+                         {:block/title (sample "original right")}]}])
+        target (db-test/find-block-by-content @conn (sample "target"))
+        stale-right-order (:block/order (db-test/find-block-by-content @conn (sample "original right")))]
     (outliner-core/insert-blocks!
      conn
      [{:block/uuid (random-uuid)
-       :block/title "concurrent right"}]
+       :block/title (sample "concurrent right")}]
      target
      {:sibling? true
       :keep-uuid? true})
-    (let [target (db-test/find-block-by-content @conn "target")
+    (let [target (db-test/find-block-by-content @conn (sample "target"))
           current-right (ldb/get-right-sibling target)
           {:keys [blocks]} (outliner-core/insert-blocks
                             @conn
                             [{:block/uuid (random-uuid)
-                              :block/title "inserted"}]
+                              :block/title (sample "inserted")}]
                             target
                             {:sibling? true
                              :keep-uuid? true
                              :end-order-state [:known stale-right-order]})
           inserted (first blocks)]
-      (is (= "concurrent right" (:block/title current-right)))
+      (is (= (sample "concurrent right") (:block/title current-right)))
       (is (neg? (compare (:block/order inserted) (:block/order current-right)))
           "A stale renderer boundary must not place the new block after the current right sibling."))))
 
 (deftest insert-blocks-finds-right-order-on-1k-sibling-page
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
+              [{:page {:block/title (sample "page1")}
                 :blocks (mapv (fn [idx]
                                 {:block/title (str "block " idx)})
                               (range 1000))}])
@@ -53,7 +54,7 @@
         insert! #(outliner-core/insert-blocks
                   @conn
                   [{:block/uuid (random-uuid)
-                    :block/title "inserted"}]
+                    :block/title (sample "inserted")}]
                   target
                   {:sibling? true
                    :keep-uuid? true})
@@ -81,16 +82,16 @@
 
 (deftest existing-inline-class-uses-its-canonical-uuid
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"} :blocks []}])
+              [{:page {:block/title (sample "page1")} :blocks []}])
         class-uuid (random-uuid)
         parsed-uuid (random-uuid)
         ref {:block/type "page"
-             :block/name "existing"
-             :block/title "Existing"
+             :block/name (sample "existing")
+             :block/title (sample "Existing")
              :block/uuid parsed-uuid}
         _ (d/transact! conn [{:db/ident :user.class/existing
-                              :block/name "existing"
-                              :block/title "Existing"
+                              :block/name (sample "existing")
+                              :block/title (sample "Existing")
                               :block/uuid class-uuid
                               :block/tags :logseq.class/Tag}])
         {:keys [block page-txs]}
@@ -117,13 +118,13 @@
 
 (deftest insert-blocks-reuses-page-created-after-reference-parsing
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "host"}]}])
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "host")}]}])
         parsed-ref (gp-block/page-name->map "Esc Dup" @conn true
                                             date-time-util/default-journal-title-formatter)
         parsed-uuid (:block/uuid parsed-ref)
         [_ existing-uuid] (outliner-page/create! conn "Esc Dup" {})
-        host (db-test/find-block-by-content @conn "host")
+        host (db-test/find-block-by-content @conn (sample "host"))
         result (outliner-core/insert-blocks
                 @conn
                 [{:block/uuid (random-uuid)
@@ -143,32 +144,32 @@
 
 (deftest insert-blocks-reuses-page-when-ref-tags-are-a-scalar-keyword
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "host"}]}])
-        [_ existing-uuid] (outliner-page/create! conn "Esc Dup" {})
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "host")}]}])
+        [_ existing-uuid] (outliner-page/create! conn (sample "Esc Dup") {})
         parsed-uuid (random-uuid)
-        host (db-test/find-block-by-content @conn "host")
+        host (db-test/find-block-by-content @conn (sample "host"))
         result (outliner-core/insert-blocks
                 @conn
                 [{:block/uuid (random-uuid)
                   :block/title (str "[[" parsed-uuid "]]")
                   :block/raw-title (str "[[" parsed-uuid "]]")
                   :block/refs [{:block/uuid parsed-uuid
-                                :block/title "Esc Dup"
-                                :block/name "esc dup"
+                                :block/title (sample "Esc Dup")
+                                :block/name (sample "esc dup")
                                 :block/tags :logseq.class/Page}]}]
                 host
                 {:sibling? true
                  :keep-uuid? true})]
     (d/transact! conn (:tx-data result))
-    (is (= [existing-uuid] (page-uuids-named @conn "Esc Dup")))
+    (is (= [existing-uuid] (page-uuids-named @conn (sample "Esc Dup"))))
     (is (= existing-uuid
            (:block/uuid (first (:block/refs (first (:blocks result)))))))))
 
 (deftest insert-blocks-resolves-journal-class-tagged-refs
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "host"}]}])
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "host")}]}])
         journal-title "Dec 16th, 2024"
         journal-day 20241216
         canonical-uuid (common-uuid/gen-uuid :journal-page-uuid journal-day)
@@ -178,7 +179,7 @@
                        :block/name (common-util/page-name-sanity-lc journal-title)
                        :block/journal-day journal-day
                        :block/tags [:logseq.class/Journal]})
-        host (db-test/find-block-by-content @conn "host")
+        host (db-test/find-block-by-content @conn (sample "host"))
         insert-ref! (fn [page-uuid]
                       (let [result (outliner-core/insert-blocks
                                     @conn
@@ -215,8 +216,8 @@
   ;; and a [:block/uuid id] lookup — are dropped, and the title keeps the uuid
   ;; the user typed so it renders as a broken ref.
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "host"}]}])
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "host")}]}])
         missing-uuid (random-uuid)
         missing-uuid-2 (random-uuid)
         gen-uuid (random-uuid)
@@ -225,7 +226,7 @@
                     :block/name (str missing-uuid)
                     :block/title (str missing-uuid)
                     :block/uuid gen-uuid}
-        host (db-test/find-block-by-content @conn "host")
+        host (db-test/find-block-by-content @conn (sample "host"))
         result (outliner-core/insert-blocks
                 @conn
                 [{:block/uuid (random-uuid)
@@ -251,19 +252,19 @@
   ;; by a page-ref in the same block, and a uuid-named ref resolving to an
   ;; existing entity must all survive ref resolution.
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "host"}
-                         {:block/title "linked"}]}])
-        linked (db-test/find-block-by-content @conn "linked")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "host")}
+                         {:block/title (sample "linked")}]}])
+        linked (db-test/find-block-by-content @conn (sample "linked"))
         linked-uuid (:block/uuid linked)
-        host (db-test/find-block-by-content @conn "host")
+        host (db-test/find-block-by-content @conn (sample "host"))
         sibling-uuid (random-uuid)
         page-uuid (random-uuid)
         gen-uuid (random-uuid)
         result (outliner-core/insert-blocks
                 @conn
                 [{:block/uuid sibling-uuid
-                  :block/title "sibling"}
+                  :block/title (sample "sibling")}
                  {:block/uuid (random-uuid)
                   :block/title (str "[[" gen-uuid "]]")
                   :block/raw-title (str "[[" gen-uuid "]]")
@@ -274,8 +275,8 @@
                                 :block/title (str linked-uuid)
                                 :block/uuid gen-uuid}
                                {:block/type "page"
-                                :block/name "newpage"
-                                :block/title "newpage"
+                                :block/name (sample "newpage")
+                                :block/title (sample "newpage")
                                 :block/uuid page-uuid}
                                [:block/uuid page-uuid]]}]
                 host
@@ -291,31 +292,31 @@
 (deftest test-delete-block-with-default-property
   (testing "Delete block with default property hard retracts the block subtree"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:default "test block"}}]}])
-          block (db-test/find-block-by-content @conn "b1")]
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:default "test block"}}]}])
+          block (db-test/find-block-by-content @conn (sample "b1"))]
       (outliner-core/delete-blocks! conn [block] {})
-      (is (nil? (db-test/find-block-by-content @conn "b1"))))))
+      (is (nil? (db-test/find-block-by-content @conn (sample "b1")))))))
 
 (deftest test-delete-page-with-outliner-core
   (testing "Deleting pages through outliner-core/delete-blocks detaches page position only"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1"}]}
-                 {:page {:block/title "page2"}
-                  :blocks [{:block/title "b3"}
-                           {:block/title "b4"}]}])
-          page2 (ldb/get-page @conn "page2")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1")}]}
+                 {:page {:block/title (sample "page2")}
+                  :blocks [{:block/title (sample "b3")}
+                           {:block/title (sample "b4")}]}])
+          page2 (ldb/get-page @conn (sample "page2"))
           _ (d/transact! conn [{:db/id (:db/id page2)
                                 :block/order "a1"
-                                :block/parent (:db/id (ldb/get-page @conn "page1"))}])
-          b3 (db-test/find-block-by-content @conn "b3")
-          b4 (db-test/find-block-by-content @conn "b4")]
+                                :block/parent (:db/id (ldb/get-page @conn (sample "page1")))}])
+          b3 (db-test/find-block-by-content @conn (sample "b3"))
+          b4 (db-test/find-block-by-content @conn (sample "b4"))]
       (outliner-core/delete-blocks! conn [b3 b4 page2] {})
-      (is (some? (db-test/find-block-by-content @conn "b3")))
-      (is (some? (db-test/find-block-by-content @conn "b4")))
-      (let [page2' (ldb/get-page @conn "page2")]
-        (is (= "page2" (:block/title page2')))
+      (is (some? (db-test/find-block-by-content @conn (sample "b3"))))
+      (is (some? (db-test/find-block-by-content @conn (sample "b4"))))
+      (let [page2' (ldb/get-page @conn (sample "page2"))]
+        (is (= (sample "page2") (:block/title page2')))
         (is (nil? (:block/parent page2')))
         (is (nil? (:block/order page2')))))))
 
@@ -329,45 +330,45 @@
   "Page with a (children a1; a2 with child a2x), b, c."
   []
   (db-test/create-conn-with-blocks
-   [{:page {:block/title "page1"}
-     :blocks [{:block/title "a"
-               :build/children [{:block/title "a1"}
-                                {:block/title "a2"
-                                 :build/children [{:block/title "a2x"}]}]}
-              {:block/title "b"}
-              {:block/title "c"}]}]))
+   [{:page {:block/title (sample "page1")}
+     :blocks [{:block/title (sample "a")
+               :build/children [{:block/title (sample "a1")}
+                                {:block/title (sample "a2")
+                                 :build/children [{:block/title (sample "a2x")}]}]}
+              {:block/title (sample "b")}
+              {:block/title (sample "c")}]}]))
 
 (deftest delete-blocks-deletes-grandchild-when-selected-page-ancestor-does-not-retract-it
   (testing "Page A contains page B contains X; deleting A+X still deletes X"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page-a"}
-                  :blocks [{:block/title "a-child"}]}
-                 {:page {:block/title "page-b"}
-                  :blocks [{:block/title "x"}]}])
-          page-a (ldb/get-page @conn "page-a")
-          page-b (ldb/get-page @conn "page-b")
+                [{:page {:block/title (sample "page-a")}
+                  :blocks [{:block/title (sample "a-child")}]}
+                 {:page {:block/title (sample "page-b")}
+                  :blocks [{:block/title (sample "x")}]}])
+          page-a (ldb/get-page @conn (sample "page-a"))
+          page-b (ldb/get-page @conn (sample "page-b"))
           _ (d/transact! conn [{:db/id (:db/id page-b)
                                 :block/order "a1"
                                 :block/parent (:db/id page-a)}])
-          x (db-test/find-block-by-content @conn "x")]
+          x (db-test/find-block-by-content @conn (sample "x"))]
       (outliner-core/delete-blocks! conn [page-a x] {})
-      (is (nil? (db-test/find-block-by-content @conn "x")))
-      (is (some? (ldb/get-page @conn "page-a")))
-      (is (nil? (:block/parent (ldb/get-page @conn "page-a"))))
-      (is (some? (ldb/get-page @conn "page-b"))))))
+      (is (nil? (db-test/find-block-by-content @conn (sample "x"))))
+      (is (some? (ldb/get-page @conn (sample "page-a"))))
+      (is (nil? (:block/parent (ldb/get-page @conn (sample "page-a")))))
+      (is (some? (ldb/get-page @conn (sample "page-b")))))))
 
 (deftest delete-blocks-hard-retracts-subtree
   (let [user-uuid (random-uuid)
         conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "parent"
-                          :build/children [{:block/title "child"}]}]}])
-        parent (db-test/find-block-by-content @conn "parent")]
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "parent")
+                          :build/children [{:block/title (sample "child")}]}]}])
+        parent (db-test/find-block-by-content @conn (sample "parent"))]
     (d/transact! conn [{:block/uuid user-uuid
-                        :block/title "Alice"}])
+                        :block/title (sample "Alice")}])
     (outliner-core/delete-blocks! conn [parent] {:deleted-by-uuid user-uuid})
-    (let [parent' (db-test/find-block-by-content @conn "parent")
-          child' (db-test/find-block-by-content @conn "child")]
+    (let [parent' (db-test/find-block-by-content @conn (sample "parent"))
+          child' (db-test/find-block-by-content @conn (sample "child"))]
       (is (nil? parent'))
       (is (nil? child')))))
 
@@ -376,18 +377,18 @@
         comments-uuid (random-uuid)
         comment-uuid (random-uuid)
         conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "target 1"}
-                         {:block/title "target 2"}]}])
-        page (ldb/get-page @conn "page1")
-        target-1 (db-test/find-block-by-content @conn "target 1")
-        target-2 (db-test/find-block-by-content @conn "target 2")]
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "target 1")}
+                         {:block/title (sample "target 2")}]}])
+        page (ldb/get-page @conn (sample "page1"))
+        target-1 (db-test/find-block-by-content @conn (sample "target 1"))
+        target-2 (db-test/find-block-by-content @conn (sample "target 2"))]
     (d/transact! conn [{:db/ident :logseq.class/Comments
                         :block/uuid (random-uuid)
-                        :block/title "Comments"}
+                        :block/title (sample "Comments")}
                        {:db/id -1
                         :block/uuid comments-uuid
-                        :block/title "Comments"
+                        :block/title (sample "Comments")
                         :block/page (:db/id page)
                         :block/parent (:db/id page)
                         :block/order "a3"
@@ -397,7 +398,7 @@
                         :logseq.property.comments/blocks #{(:db/id target-1)
                                                            (:db/id target-2)}}
                        {:block/uuid comment-uuid
-                        :block/title "comment"
+                        :block/title (sample "comment")
                         :block/page (:db/id page)
                         :block/parent -1
                         :block/order "a0"
@@ -412,18 +413,18 @@
         comments-uuid (random-uuid)
         comment-uuid (random-uuid)
         conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "target 1"}
-                         {:block/title "target 2"}]}])
-        page (ldb/get-page @conn "page1")
-        target-1 (db-test/find-block-by-content @conn "target 1")
-        target-2 (db-test/find-block-by-content @conn "target 2")]
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "target 1")}
+                         {:block/title (sample "target 2")}]}])
+        page (ldb/get-page @conn (sample "page1"))
+        target-1 (db-test/find-block-by-content @conn (sample "target 1"))
+        target-2 (db-test/find-block-by-content @conn (sample "target 2"))]
     (d/transact! conn [{:db/ident :logseq.class/Comments
                         :block/uuid (random-uuid)
-                        :block/title "Comments"}
+                        :block/title (sample "Comments")}
                        {:db/id -1
                         :block/uuid comments-uuid
-                        :block/title "Comments"
+                        :block/title (sample "Comments")
                         :block/page (:db/id page)
                         :block/parent (:db/id page)
                         :block/order "a3"
@@ -433,7 +434,7 @@
                         :logseq.property.comments/blocks #{(:db/id target-1)
                                                            (:db/id target-2)}}
                        {:block/uuid comment-uuid
-                        :block/title "comment"
+                        :block/title (sample "comment")
                         :block/page (:db/id page)
                         :block/parent -1
                         :block/order "a0"
@@ -478,61 +479,61 @@
         placeholder (d/entity @conn :logseq.property/description)]
     (is (thrown-with-msg? js/Error #"Built-in.*can't be modified"
           (db-test/silence-stderr
-            (outliner-core/save-block! conn {:db/id (:db/id placeholder) :block/title "hacked"}))))))
+            (outliner-core/save-block! conn {:db/id (:db/id placeholder) :block/title (sample "hacked")}))))))
 
 (deftest move-blocks-rejects-built-in-entity
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "target"}]}])
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "target")}]}])
         placeholder (d/entity @conn :logseq.property/description)
-        target (db-test/find-block-by-content @conn "target")]
+        target (db-test/find-block-by-content @conn (sample "target"))]
     (is (thrown-with-msg? js/Error #"Built-in.*can't be modified"
           (db-test/silence-stderr
             (outliner-core/move-blocks! conn [placeholder] target {:sibling? true}))))))
 
 (deftest moves-keep-selected-descendants-under-their-ancestor
   (doseq [[operation reversed? expected-order]
-          [[:move false ["b" "a" "c"]]
-           [:move true ["b" "a" "c"]]
-           [:up false ["a" "b" "c"]]
-           [:down false ["b" "a" "c"]]]]
+          [[:move false [(sample "b") (sample "a") (sample "c")]]
+           [:move true [(sample "b") (sample "a") (sample "c")]]
+           [:up false [(sample "a") (sample "b") (sample "c")]]
+           [:down false [(sample "b") (sample "a") (sample "c")]]]]
     (testing (str operation ", reversed selection: " reversed?)
       (let [conn (nested-outline-conn)
-            page (db-test/find-page-by-title @conn "page1")
-            a (db-test/find-block-by-content @conn "a")
-            a2 (db-test/find-block-by-content @conn "a2")
-            a2x (db-test/find-block-by-content @conn "a2x")
-            b (db-test/find-block-by-content @conn "b")
+            page (db-test/find-page-by-title @conn (sample "page1"))
+            a (db-test/find-block-by-content @conn (sample "a"))
+            a2 (db-test/find-block-by-content @conn (sample "a2"))
+            a2x (db-test/find-block-by-content @conn (sample "a2x"))
+            b (db-test/find-block-by-content @conn (sample "b"))
             selection (if reversed? [a2x a] [a a2x])]
         (case operation
           :move (outliner-core/move-blocks! conn selection b {:sibling? true})
           :up (outliner-core/move-blocks-up-down! conn selection true)
           :down (outliner-core/move-blocks-up-down! conn selection false))
         (is (= expected-order (child-titles conn page)))
-        (is (= ["a1" "a2"] (child-titles conn a)))
-        (is (= ["a2x"] (child-titles conn a2)))))))
+        (is (= [(sample "a1") (sample "a2")] (child-titles conn a)))
+        (is (= [(sample "a2x")] (child-titles conn a2)))))))
 
 (deftest resolve-position-places-moved-blocks
   (doseq [[position moved target parent expected]
-          [["before" ["c"] "b" "page1" ["a" "c" "b"]]
-           ["before" ["c"] "a" "page1" ["c" "a" "b"]]
-           ["before" ["c"] "a2" "a" ["a1" "c" "a2"]]
-           ["before" ["a" "b"] "c" "page1" ["a" "b" "c"]]
-           ["after" ["a"] "b" "page1" ["b" "a" "c"]]
-           ["after" ["c"] "a1" "a" ["a1" "c" "a2"]]
-           ["after" ["a2" "b"] "a1" "a" ["a1" "a2" "b"]]
-           ["first-child" ["c"] "a" "a" ["c" "a1" "a2"]]
-           ["last-child" ["c"] "a" "a" ["a1" "a2" "c"]]
-           ["first-child" ["c"] "page1" "page1" ["c" "a" "b"]]
-           ["last-child" ["a"] "page1" "page1" ["b" "c" "a"]]
-           ["last-child" ["a" "c"] "page1" "page1" ["b" "a" "c"]]
-           ["last-child" ["b" "c"] "page1" "page1" ["a" "b" "c"]]
-           ["last-child" ["a1" "a2"] "a" "a" ["a1" "a2"]]
-           ["first-child" ["a" "c"] "page1" "page1" ["a" "c" "b"]]]]
+          [["before" [(sample "c")] (sample "b") (sample "page1") [(sample "a") (sample "c") (sample "b")]]
+           ["before" [(sample "c")] (sample "a") (sample "page1") [(sample "c") (sample "a") (sample "b")]]
+           ["before" [(sample "c")] (sample "a2") (sample "a") [(sample "a1") (sample "c") (sample "a2")]]
+           ["before" [(sample "a") (sample "b")] (sample "c") (sample "page1") [(sample "a") (sample "b") (sample "c")]]
+           ["after" [(sample "a")] (sample "b") (sample "page1") [(sample "b") (sample "a") (sample "c")]]
+           ["after" [(sample "c")] (sample "a1") (sample "a") [(sample "a1") (sample "c") (sample "a2")]]
+           ["after" [(sample "a2") (sample "b")] (sample "a1") (sample "a") [(sample "a1") (sample "a2") (sample "b")]]
+           ["first-child" [(sample "c")] (sample "a") (sample "a") [(sample "c") (sample "a1") (sample "a2")]]
+           ["last-child" [(sample "c")] (sample "a") (sample "a") [(sample "a1") (sample "a2") (sample "c")]]
+           ["first-child" [(sample "c")] (sample "page1") (sample "page1") [(sample "c") (sample "a") (sample "b")]]
+           ["last-child" [(sample "a")] (sample "page1") (sample "page1") [(sample "b") (sample "c") (sample "a")]]
+           ["last-child" [(sample "a") (sample "c")] (sample "page1") (sample "page1") [(sample "b") (sample "a") (sample "c")]]
+           ["last-child" [(sample "b") (sample "c")] (sample "page1") (sample "page1") [(sample "a") (sample "b") (sample "c")]]
+           ["last-child" [(sample "a1") (sample "a2")] (sample "a") (sample "a") [(sample "a1") (sample "a2")]]
+           ["first-child" [(sample "a") (sample "c")] (sample "page1") (sample "page1") [(sample "a") (sample "c") (sample "b")]]]]
     (testing (str "move " moved " " position " " target)
       (let [conn (nested-outline-conn)
             lookup (fn [title]
-                     (if (= "page1" title)
+                     (if (= (sample "page1") title)
                        (db-test/find-page-by-title @conn title)
                        (db-test/find-block-by-content @conn title)))
             blocks (mapv lookup moved)
@@ -543,7 +544,7 @@
 
 (deftest resolve-position-rejects-sibling-positions-for-pages
   (let [conn (nested-outline-conn)
-        page (db-test/find-page-by-title @conn "page1")]
+        page (db-test/find-page-by-title @conn (sample "page1"))]
     (is (nil? (outliner-core/resolve-position @conn page "before")))
     (is (nil? (outliner-core/resolve-position @conn page "after")))))
 
@@ -551,10 +552,10 @@
   (let [conn (db-test/create-conn-with-blocks
               {:properties {:summary {:logseq.property/type :default}}
                :pages-and-blocks
-               [{:page {:block/title "page1"}
-                 :blocks [{:block/title "note"
+               [{:page {:block/title (sample "page1")}
+                 :blocks [{:block/title (sample "note")
                            :build/properties {:summary "Launch on Friday"}}]}]})
-        note (db-test/find-block-by-content @conn "note")
+        note (db-test/find-block-by-content @conn (sample "note"))
         value (:user.property/summary note)]
     (is (some? (:logseq.property/created-from-property value)))
     (is (nil? (outliner-core/resolve-position @conn value "before")))
@@ -562,17 +563,17 @@
 
 (deftest move-blocks-protects-comment-blocks
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "target"}
-                         {:block/title "tagged comment"}
-                         {:block/title "normal parent"
-                          :build/children [{:block/title "ordinary"}]}
-                         {:block/title "Comments"}]}])
-        page (ldb/get-page @conn "page1")
-        target (db-test/find-block-by-content @conn "target")
-        tagged-comment (db-test/find-block-by-content @conn "tagged comment")
-        ordinary (db-test/find-block-by-content @conn "ordinary")
-        comments-area (db-test/find-block-by-content @conn "Comments")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "target")}
+                         {:block/title (sample "tagged comment")}
+                         {:block/title (sample "normal parent")
+                          :build/children [{:block/title (sample "ordinary")}]}
+                         {:block/title (sample "Comments")}]}])
+        page (ldb/get-page @conn (sample "page1"))
+        target (db-test/find-block-by-content @conn (sample "target"))
+        tagged-comment (db-test/find-block-by-content @conn (sample "tagged comment"))
+        ordinary (db-test/find-block-by-content @conn (sample "ordinary"))
+        comments-area (db-test/find-block-by-content @conn (sample "Comments"))
         original-comment-parent-id (:db/id (:block/parent tagged-comment))]
     (d/transact! conn [{:db/id -1
                         :db/ident :logseq.class/Tag
@@ -581,11 +582,11 @@
                         :block/tags #{-1}}
                        {:db/ident :logseq.class/Comments
                         :block/uuid (random-uuid)
-                        :block/title "Comments"
+                        :block/title (sample "Comments")
                         :block/tags #{-1}}
                        {:db/ident :logseq.class/Comment
                         :block/uuid (random-uuid)
-                        :block/title "Comment"
+                        :block/title (sample "Comment")
                         :block/tags #{-1}}
                        [:db/add (:db/id comments-area) :block/tags :logseq.class/Comments]
                        [:db/add (:db/id tagged-comment) :block/tags :logseq.class/Comment]])
@@ -613,7 +614,7 @@
             children (->> (:block/_parent page')
                           ldb/sort-by-order
                           (mapv :block/title))]
-        (is (= ["target" "Comments" "tagged comment" "normal parent"] children))))
+        (is (= [(sample "target") (sample "Comments") (sample "tagged comment") (sample "normal parent")] children))))
 
     (testing "ordinary blocks can be moved as siblings of #Comments blocks"
       (outliner-core/move-blocks! conn [ordinary] comments-area {:sibling? true})
@@ -644,51 +645,51 @@
 (deftest page-updated-at-bumps-on-child-insert-reorder-and-move
   (testing "inserting a child block bumps the page updated-at"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "parent"}]}])
-          page (db-test/find-page-by-title @conn "page1")
-          parent (db-test/find-block-by-content @conn "parent")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "parent")}]}])
+          page (db-test/find-page-by-title @conn (sample "page1"))
+          parent (db-test/find-block-by-content @conn (sample "parent"))
           before (reset-page-updated-at! conn page)]
       (outliner-core/insert-blocks!
        conn
        [{:block/uuid (random-uuid)
-         :block/title "inserted-child"}]
+         :block/title (sample "inserted-child")}]
        parent
        {:sibling? false
         :keep-uuid? true})
-      (is (some? (db-test/find-block-by-content @conn "inserted-child")))
+      (is (some? (db-test/find-block-by-content @conn (sample "inserted-child"))))
       (is (> (page-updated-at conn page) before)
           "Adding a child block must bump the page :block/updated-at")))
 
   (testing "reordering sibling blocks bumps the page updated-at"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "first"}
-                           {:block/title "second"}]}])
-          page (db-test/find-page-by-title @conn "page1")
-          second-block (db-test/find-block-by-content @conn "second")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "first")}
+                           {:block/title (sample "second")}]}])
+          page (db-test/find-page-by-title @conn (sample "page1"))
+          second-block (db-test/find-block-by-content @conn (sample "second"))
           before (reset-page-updated-at! conn page)]
       (outliner-core/move-blocks-up-down! conn [second-block] true)
-      (is (= "second"
+      (is (= (sample "second")
              (:block/title (first (ldb/sort-by-order (:block/_parent (d/entity @conn (:db/id page))))))))
       (is (> (page-updated-at conn page) before)
           "Changing block order must bump the page :block/updated-at")))
 
   (testing "move-blocks bumps source and destination page updated-at"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "moved"}]}
-                 {:page {:block/title "page2"}
-                  :blocks [{:block/title "dest"}]}])
-          page1 (db-test/find-page-by-title @conn "page1")
-          page2 (db-test/find-page-by-title @conn "page2")
-          moved (db-test/find-block-by-content @conn "moved")
-          dest (db-test/find-block-by-content @conn "dest")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "moved")}]}
+                 {:page {:block/title (sample "page2")}
+                  :blocks [{:block/title (sample "dest")}]}])
+          page1 (db-test/find-page-by-title @conn (sample "page1"))
+          page2 (db-test/find-page-by-title @conn (sample "page2"))
+          moved (db-test/find-block-by-content @conn (sample "moved"))
+          dest (db-test/find-block-by-content @conn (sample "dest"))
           before-src (reset-page-updated-at! conn page1)
           before-dest (reset-page-updated-at! conn page2)]
       (outliner-core/move-blocks! conn [moved] dest {:sibling? false})
       (is (= (:db/id dest)
-             (:db/id (:block/parent (db-test/find-block-by-content @conn "moved")))))
+             (:db/id (:block/parent (db-test/find-block-by-content @conn (sample "moved"))))))
       (is (> (page-updated-at conn page1) before-src)
           "Removing a block must bump the source page :block/updated-at")
       (is (> (page-updated-at conn page2) before-dest)
@@ -696,12 +697,12 @@
 
   (testing "apply-ops move-blocks bumps page updated-at"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "first"}
-                           {:block/title "second"}]}])
-          page (db-test/find-page-by-title @conn "page1")
-          first-block (db-test/find-block-by-content @conn "first")
-          second-block (db-test/find-block-by-content @conn "second")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "first")}
+                           {:block/title (sample "second")}]}])
+          page (db-test/find-page-by-title @conn (sample "page1"))
+          first-block (db-test/find-block-by-content @conn (sample "first"))
+          second-block (db-test/find-block-by-content @conn (sample "second"))
           before (reset-page-updated-at! conn page)]
       (outliner-op/apply-ops!
        conn
@@ -710,18 +711,18 @@
                        {:sibling? false}]]]
        {})
       (is (= (:db/id first-block)
-             (:db/id (:block/parent (db-test/find-block-by-content @conn "second")))))
+             (:db/id (:block/parent (db-test/find-block-by-content @conn (sample "second"))))))
       (is (> (page-updated-at conn page) before)
           "move-blocks via apply-ops must bump the page :block/updated-at")))
 
   (testing "moving a page between parent pages bumps both parents"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "Projects"}}
-                 {:page {:block/title "Alpha"}}
-                 {:page {:block/title "Archive"}}])
-          projects (db-test/find-page-by-title @conn "Projects")
-          alpha (db-test/find-page-by-title @conn "Alpha")
-          archive (db-test/find-page-by-title @conn "Archive")]
+                [{:page {:block/title (sample "Projects")}}
+                 {:page {:block/title (sample "Alpha")}}
+                 {:page {:block/title (sample "Archive")}}])
+          projects (db-test/find-page-by-title @conn (sample "Projects"))
+          alpha (db-test/find-page-by-title @conn (sample "Alpha"))
+          archive (db-test/find-page-by-title @conn (sample "Archive"))]
       (outliner-core/move-blocks! conn [alpha] projects {:sibling? false})
       (is (= (:db/id projects)
              (:db/id (:block/parent (d/entity @conn (:db/id alpha))))))
@@ -741,14 +742,14 @@
 (deftest page-updated-at-bumps-source-page-on-keep-uuid-reparent
   (testing "keep-uuid insert of a live block stamps the source and destination pages"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "source"}
-                  :blocks [{:block/title "moved"}]}
-                 {:page {:block/title "dest"}
-                  :blocks [{:block/title "anchor"}]}])
-          source (db-test/find-page-by-title @conn "source")
-          dest (db-test/find-page-by-title @conn "dest")
-          moved (db-test/find-block-by-content @conn "moved")
-          dest-anchor (db-test/find-block-by-content @conn "anchor")
+                [{:page {:block/title (sample "source")}
+                  :blocks [{:block/title (sample "moved")}]}
+                 {:page {:block/title (sample "dest")}
+                  :blocks [{:block/title (sample "anchor")}]}])
+          source (db-test/find-page-by-title @conn (sample "source"))
+          dest (db-test/find-page-by-title @conn (sample "dest"))
+          moved (db-test/find-block-by-content @conn (sample "moved"))
+          dest-anchor (db-test/find-block-by-content @conn (sample "anchor"))
           before-src (reset-page-updated-at! conn source)
           before-dest (reset-page-updated-at! conn dest)]
       (outliner-core/insert-blocks!
@@ -767,13 +768,13 @@
 (deftest page-updated-at-bumps-on-child-delete
   (testing "deleting a child block bumps the page updated-at"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "doomed"}]}])
-          page (db-test/find-page-by-title @conn "page1")
-          doomed (db-test/find-block-by-content @conn "doomed")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "doomed")}]}])
+          page (db-test/find-page-by-title @conn (sample "page1"))
+          doomed (db-test/find-block-by-content @conn (sample "doomed"))
           before (reset-page-updated-at! conn page)]
       (outliner-core/delete-blocks! conn [doomed] {})
-      (is (nil? (db-test/find-block-by-content @conn "doomed")))
+      (is (nil? (db-test/find-block-by-content @conn (sample "doomed"))))
       (is (> (page-updated-at conn page) before)
           "Deleting a child block must bump the page :block/updated-at"))))
 
@@ -796,24 +797,24 @@
 (deftest paste-existing-asset-blocks-embeds-each-original
   (testing "copy+paste of multiple assets embeds each original without colliding uuids"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "source"}
-                  :blocks [{:block/title "report"
+                [{:page {:block/title (sample "source")}
+                  :blocks [{:block/title (sample "report")
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "pdf"
                                                :logseq.property.asset/checksum "abc"
                                                :logseq.property.asset/size 42
                                                :logseq.property/order-list-type "number"}}
-                           {:block/title "photo"
+                           {:block/title (sample "photo")
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "png"
                                                :logseq.property.asset/checksum "img"
                                                :logseq.property.asset/size 10}}]}
-                 {:page {:block/title "dest"}
-                  :blocks [{:block/title "target"
+                 {:page {:block/title (sample "dest")}
+                  :blocks [{:block/title (sample "target")
                             :build/properties {:logseq.property/order-list-type "number"}}]}])
-          report (db-test/find-block-by-content @conn "report")
-          photo (db-test/find-block-by-content @conn "photo")
-          target (db-test/find-block-by-content @conn "target")
+          report (db-test/find-block-by-content @conn (sample "report"))
+          photo (db-test/find-block-by-content @conn (sample "photo"))
+          target (db-test/find-block-by-content @conn (sample "target"))
           copied-blocks [(assoc (clipboard-asset-block report) :logseq.property/order-list-type "number")
                          (clipboard-asset-block photo)]
           list-type-id (:db/id (:logseq.property/order-list-type report))
@@ -825,10 +826,10 @@
               :outliner-op :paste
               :ordered-list? false
               :keep-uuid? false})
-          dest-children (->> (:block/_parent (ldb/get-page @conn "dest"))
+          dest-children (->> (:block/_parent (ldb/get-page @conn (sample "dest")))
                              ldb/sort-by-order)
-          pasted (remove #(= "target" (:block/title %)) dest-children)]
-      (is (= ["report" "photo"] (page-child-titles @conn "source")))
+          pasted (remove #(= (sample "target") (:block/title %)) dest-children)]
+      (is (= [(sample "report") (sample "photo")] (page-child-titles @conn (sample "source"))))
       (is (every? #(not (contains? #{(:block/uuid report) (:block/uuid photo)} (:block/uuid %))) pasted))
       (is (= 2 (count pasted)))
       (is (= 2 (count (set (map :block/uuid pasted)))))
@@ -841,15 +842,15 @@
 (deftest paste-cut-asset-block-reinserts-same-identity
   (testing "cut+paste of an existing asset reinserts the same uuid-backed asset"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "source"}
-                  :blocks [{:block/title "report"
+                [{:page {:block/title (sample "source")}
+                  :blocks [{:block/title (sample "report")
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "pdf"
                                                :logseq.property.asset/checksum "abc"
                                                :logseq.property.asset/size 42}}]}
-                 {:page {:block/title "dest"}
+                 {:page {:block/title (sample "dest")}
                   :blocks [{:block/title ""}]}])
-          asset (db-test/find-block-by-content @conn "report")
+          asset (db-test/find-block-by-content @conn (sample "report"))
           asset-uuid (:block/uuid asset)
           clipboard (clipboard-asset-block asset)
           target (db-test/find-block-by-content @conn "")
@@ -869,7 +870,7 @@
       (let [{:keys [db-before db-after tx-data]} (last @reports)
             synced (:db-after (d/with db-before (normalize/normalize-tx-data db-after db-before tx-data)))
             moved (d/entity @conn [:block/uuid asset-uuid])
-            dest-page (ldb/get-page @conn "dest")]
+            dest-page (ldb/get-page @conn (sample "dest"))]
         (is (= "pdf" (:logseq.property.asset/type (d/entity synced [:block/uuid asset-uuid]))))
         (is (= (:block/uuid dest-page)
                (:block/uuid (:block/parent (d/entity synced [:block/uuid asset-uuid])))))
@@ -878,30 +879,30 @@
         (is (= "abc" (:logseq.property.asset/checksum moved)))
         (is (= (:db/id dest-page) (:db/id (:block/parent moved)))
             "Cut+paste should move the asset without creating a blank node")
-        (is (empty? (page-child-titles @conn "source")))
-        (is (= ["report"] (page-child-titles @conn "dest")))
+        (is (empty? (page-child-titles @conn (sample "source"))))
+        (is (= [(sample "report")] (page-child-titles @conn (sample "dest"))))
         (when moved
           (outliner-core/insert-blocks! conn [clipboard] moved
                                         {:sibling? true :outliner-op :paste :keep-uuid? true})
-          (let [copies (ldb/sort-by-order (:block/_parent (ldb/get-page @conn "dest")))]
+          (let [copies (ldb/sort-by-order (:block/_parent (ldb/get-page @conn (sample "dest"))))]
             (is (= [asset-uuid] (mapv :block/uuid (filter ldb/asset? copies))))
             (is (= asset-uuid (:block/uuid (:block/link (last copies)))))))))))
 
 (deftest insert-template-still-skips-asset-blocks
   (testing "template insertion continues to drop assets that cannot clone their files"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "template"}
-                  :blocks [{:block/title "report"
+                [{:page {:block/title (sample "template")}
+                  :blocks [{:block/title (sample "report")
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "pdf"
                                                :logseq.property.asset/checksum "abc"
                                                :logseq.property.asset/size 42}}
-                           {:block/title "note"}]}
-                 {:page {:block/title "dest"}
-                  :blocks [{:block/title "target"}]}])
-          asset (db-test/find-block-by-content @conn "report")
-          note (db-test/find-block-by-content @conn "note")
-          target (db-test/find-block-by-content @conn "target")]
+                           {:block/title (sample "note")}]}
+                 {:page {:block/title (sample "dest")}
+                  :blocks [{:block/title (sample "target")}]}])
+          asset (db-test/find-block-by-content @conn (sample "report"))
+          note (db-test/find-block-by-content @conn (sample "note"))
+          target (db-test/find-block-by-content @conn (sample "target"))]
       (outliner-core/insert-blocks!
        conn
        [(clipboard-asset-block asset)
@@ -912,38 +913,38 @@
         :outliner-op :insert-template-blocks
         :insert-template? true
         :keep-uuid? false})
-      (is (= ["target" "note"] (page-child-titles @conn "dest"))))))
+      (is (= [(sample "target") (sample "note")] (page-child-titles @conn (sample "dest")))))))
 
 (defn- asset-paste-fixture
   []
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "source"}
-                :blocks [{:block/title "report"
+              [{:page {:block/title (sample "source")}
+                :blocks [{:block/title (sample "report")
                           :build/tags #{:logseq.class/Asset}
                           :build/properties {:logseq.property.asset/type "pdf"
                                              :logseq.property.asset/checksum "abc"
                                              :logseq.property.asset/size 42}
-                          :build/children [{:block/title "annotation"}]}]}
-               {:page {:block/title "dest"}
-                :blocks [{:block/title "target"}]}])]
+                          :build/children [{:block/title (sample "annotation")}]}]}
+               {:page {:block/title (sample "dest")}
+                :blocks [{:block/title (sample "target")}]}])]
     {:conn conn
-     :asset (db-test/find-block-by-content @conn "report")
-     :child (db-test/find-block-by-content @conn "annotation")
-     :target (db-test/find-block-by-content @conn "target")}))
+     :asset (db-test/find-block-by-content @conn (sample "report"))
+     :child (db-test/find-block-by-content @conn (sample "annotation"))
+     :target (db-test/find-block-by-content @conn (sample "target"))}))
 
 (deftest paste-asset-embeds-subtree-without-cloning-descendants
   (let [{:keys [conn asset child target]} (asset-paste-fixture)
         child-map (assoc (into {} child) :db/id (:db/id child)
                          :block/parent [:block/uuid (:block/uuid asset)])
-        sibling {:block/uuid (random-uuid) :block/title "note"}]
+        sibling {:block/uuid (random-uuid) :block/title (sample "note")}]
     (outliner-core/insert-blocks! conn [(clipboard-asset-block asset) child-map sibling]
                                   target {:sibling? true :outliner-op :paste})
-    (let [[_ pasted note] (ldb/sort-by-order (:block/_parent (ldb/get-page @conn "dest")))]
+    (let [[_ pasted note] (ldb/sort-by-order (:block/_parent (ldb/get-page @conn (sample "dest"))))]
       (is (= (:db/id asset) (:db/id (:block/link pasted))))
       (is (empty? (:block/_parent pasted)))
       (is (= [(:db/id child)] (mapv :db/id (:block/_parent (:block/link pasted)))))
-      (is (= "note" (:block/title note)))
-      (is (= 1 (count (d/datoms @conn :avet :block/title "annotation")))))))
+      (is (= (sample "note") (:block/title note)))
+      (is (= 1 (count (d/datoms @conn :avet :block/title (sample "annotation"))))))))
 
 (deftest paste-preserves-untitled-target-asset
   (doseq [cut? [false true]]
@@ -964,7 +965,7 @@
         (is (= "png" (:logseq.property.asset/type preserved)))
         (is (= "" (:block/title preserved)))
         (is (nil? (:block/link preserved)))
-        (is (= ["" "report"] (page-child-titles @conn "dest")))))))
+        (is (= ["" (sample "report")] (page-child-titles @conn (sample "dest"))))))))
 
 (deftest paste-asset-rejects-missing-source
   (let [{:keys [conn asset target]} (asset-paste-fixture)
@@ -986,13 +987,13 @@
 
 (deftest detaching-a-page-must-not-create-a-duplicate-root
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "child"}}
-               {:page {:block/title "Parent"}}
-               {:page {:block/title "Nested"}}])
-        parent-id (:db/id (ldb/get-page @conn "Parent"))
-        nested (ldb/get-page @conn "Nested")]
+              [{:page {:block/title (sample "child")}}
+               {:page {:block/title (sample "Parent")}}
+               {:page {:block/title (sample "Nested")}}])
+        parent-id (:db/id (ldb/get-page @conn (sample "Parent")))
+        nested (ldb/get-page @conn (sample "Nested"))]
     (d/transact! conn [{:db/id (:db/id nested)
-                        :block/title "Child" :block/name "child"
+                        :block/title (sample "Child") :block/name (sample "child")
                         :block/parent parent-id :block/order "a1"}])
     (is (thrown-with-msg?
          js/Error #"Duplicate page"

@@ -1,5 +1,6 @@
 (ns logseq.db-sync.index-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
@@ -20,7 +21,7 @@
 (deftest index-list-includes-graph-e2ee-flag-test
   (async done
          (let [rows #js [#js {"graph_id" "graph-1"
-                              "graph_name" "Graph 1"
+                              "graph_name" (sample "Graph 1")
                               "schema_version" "65"
                               "role" "manager"
                               "invited_by" nil
@@ -55,10 +56,10 @@
 (deftest semantic-graphs-list-is-bounded-and-includes-e2ee-test
   (async done
          (let [call (atom nil)
-               rows #js [#js {"graph_id" "graph-1" "graph_name" "test-mcp"
+               rows #js [#js {"graph_id" "graph-1" "graph_name" (sample "test-mcp")
                               "updated_at" 20 "created_at" 10 "schema_version" "65"
                               "graph_e2ee" 0 "graph_ready_for_use" 1 "role" "manager" "invited_by" nil}
-                         #js {"graph_id" "graph-2" "graph_name" "test-mcp-2"
+                         #js {"graph_id" "graph-2" "graph_name" (sample "test-mcp-2")
                               "updated_at" 19 "created_at" 11 "schema_version" "65"
                               "graph_e2ee" 1 "graph_ready_for_use" 1 "role" "member" "invited_by" "u2"}]]
            (-> (p/with-redefs [common/<d1-all
@@ -66,7 +67,7 @@
                                  (reset! call {:sql sql :args args})
                                  (p/resolved #js {:results rows}))
                                common/get-sql-rows (fn [result] (aget result "results"))]
-                 (index/<semantic-graphs-list :db "user-1" {:name "test-mcp" :limit 1 :cursor nil}))
+                 (index/<semantic-graphs-list :db "user-1" {:name (sample "test-mcp") :limit 1 :cursor nil}))
                (p/then (fn [{:keys [graphs next-cursor]}]
                          (is (= 1 (count graphs)))
                          (is (string? next-cursor))
@@ -84,19 +85,19 @@
          (let [raw (new node-storage/sqlite ":memory:" nil)
                db (#'node-storage/wrap-db raw)]
            (-> (p/let [_ (index/<index-init! db)
-                       first-create (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false false)
-                       retry (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false false)
-                       other-id (index/<create-graph! db "graph-2" "Graph" "owner-1" "65" false false)
-                       other-owner (index/<create-graph! db "graph-1" "Graph" "owner-2" "65" false false)
+                       first-create (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" false false)
+                       retry (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" false false)
+                       other-id (index/<create-graph! db "graph-2" (sample "Graph") "owner-1" "65" false false)
+                       other-owner (index/<create-graph! db "graph-1" (sample "Graph") "owner-2" "65" false false)
                        changed-name (index/<create-graph! db "graph-1" "Other" "owner-1" "65" false false)
-                       changed-e2ee (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" true false)
-                       changed-ready (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false true)
+                       changed-e2ee (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" true false)
+                       changed-ready (index/<create-graph! db "graph-1" (sample "Graph") "owner-1" "65" false true)
                        graphs (index/<index-list db "owner-1")
                        unrelated (index/<index-list db "owner-2")]
                  (is (= {:graph-id "graph-1" :graph-e2ee? false :graph-ready-for-use? false}
                         first-create retry))
                  (is (every? nil? [other-id other-owner changed-name changed-e2ee changed-ready]))
-                 (is (= [{:graph-id "graph-1" :graph-name "Graph" :role "manager"
+                 (is (= [{:graph-id "graph-1" :graph-name (sample "Graph") :role "manager"
                           :graph-e2ee? false :graph-ready-for-use? false}]
                         (mapv #(select-keys % [:graph-id :graph-name :role :graph-e2ee? :graph-ready-for-use?]) graphs)))
                  (is (empty? unrelated)))
@@ -111,7 +112,7 @@
     (let [raw (new node-storage/sqlite ":memory:" nil)
           db (#'node-storage/wrap-db raw)
           id "dc4981ed-79e8-8ff3-aa9f-2480bde4538f"
-          create #(index/<create-graph! db % "Graph" "owner" "65" false false)]
+          create #(index/<create-graph! db % (sample "Graph") "owner" "65" false false)]
       (-> (p/let [_ (index/<index-init! db)
                   initial (create id)
                   _ (index/<graph-ready-for-use-set! db id true)
@@ -139,7 +140,7 @@
           profile #(js->clj (.get (.prepare raw "select email, email_verified, username from users where id = ?") id)
                             :keywordize-keys true)]
       (-> (p/let [_ (index/<index-init! db)
-                  _ (index/<user-upsert! db #js {"sub" id "email" email "email_verified" true "cognito:username" "owner"})
+                  _ (index/<user-upsert! db #js {"sub" id "email" email "email_verified" true "cognito:username" (sample "owner")})
                   _ (index/<user-upsert! db #js {:sub id})
                   invited (index/<user-id-by-email db email)
                   retained (profile)
@@ -148,9 +149,9 @@
                   _ (index/<user-upsert! db #js {:sub id :email email :email_verified true})
                   _ (index/<user-upsert! db #js {:sub id :email "new@example.org"})]
             (is (= id invited))
-            (is (= {:email email :email_verified 1 :username "owner"} retained))
+            (is (= {:email email :email_verified 1 :username (sample "owner")} retained))
             (is (= 0 (:email_verified unverified)))
-            (is (= {:email "new@example.org" :email_verified nil :username "owner"} (profile))))
+            (is (= {:email "new@example.org" :email_verified nil :username (sample "owner")} (profile))))
           (p/catch (fn [error] (is false (str error))))
           (p/finally (fn [] (.close raw) (done)))))))
 

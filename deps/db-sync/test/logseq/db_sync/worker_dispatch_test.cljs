@@ -1,5 +1,6 @@
 (ns logseq.db-sync.worker-dispatch-test
-  (:require [cljs.test :refer [async deftest is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is]]
             [clojure.string :as string]
             [logseq.common.authorization :as authorization]
             [logseq.db :as ldb]
@@ -284,7 +285,7 @@
 
 (deftest semantic-api-lists-non-e2ee-graphs-with-pagination-test
   (async done
-         (let [{:keys [request claims]} (semantic-request "/api/v1/graphs?name=test-mcp&limit=1" "logseq/read")
+         (let [{:keys [request claims]} (semantic-request (str "/api/v1/graphs?name=" (js/encodeURIComponent (sample "test-mcp")) "&limit=1") "logseq/read")
                calls (atom [])
                limit-calls (atom [])
                env #js {"DB" #js {}
@@ -293,14 +294,14 @@
                                index/<semantic-graphs-list
                                (fn [_db user-id opts]
                                  (swap! calls conj [user-id opts])
-                                 (p/resolved {:graphs [{:graph-id "graph-1" :graph-name "test-mcp"}]
+                                 (p/resolved {:graphs [{:graph-id "graph-1" :graph-name (sample "test-mcp")}]
                                               :next-cursor "cursor-1"}))]
                  (p/let [response (dispatch/handle-worker-fetch request env)
                          body (json-body response)]
                    (is (= 200 (.-status response)))
-                   (is (= [{:graph-id "graph-1" :graph-name "test-mcp"}] (:graphs body)))
+                   (is (= [{:graph-id "graph-1" :graph-name (sample "test-mcp")}] (:graphs body)))
                    (is (= "cursor-1" (:next-cursor body)))
-                   (is (= [["user-1" {:name "test-mcp" :limit 1 :cursor nil}]] @calls))
+                   (is (= [["user-1" {:name (sample "test-mcp") :limit 1 :cursor nil}]] @calls))
                    (is (= 1 (count @limit-calls)))))
                (p/then (fn [] (done)))
                (p/catch (fn [error]
@@ -368,7 +369,7 @@
                                     #js {:method "POST"
                                          :headers #js {"authorization" "Bearer semantic-token"
                                                        "content-type" "application/json"}
-                                         :body (js/JSON.stringify #js {:texts #js ["hello" "世界"]
+                                         :body (js/JSON.stringify #js {:texts #js [(sample "hello") (sample "世界")]
                                                                      :key key-b64})})
                claims #js {"sub" "user-1" "scope" "logseq/write"}
                env #js {"DB" #js {}
@@ -396,7 +397,7 @@
   (async done
          (let [aes-key (js/crypto.getRandomValues (js/Uint8Array. 32))
                key-b64 (js/btoa (.join (js/Array.from aes-key (fn [b] (js/String.fromCharCode b))) ""))
-               plaintext "hello encrypted world"
+               plaintext (sample "hello encrypted world")
                env #js {"DB" #js {}
                         "SEMANTIC_WRITE_RATE_LIMITER" (rate-limiter true (atom []))
                         "SEMANTIC_READ_RATE_LIMITER" (rate-limiter true (atom []))}
@@ -668,7 +669,7 @@
                                   (d1-results
                                    [{"id" "pat-1"
                                      "graph_id" "graph-1"
-                                     "graph_name" "Graph 1"
+                                     "graph_name" (sample "Graph 1")
                                      "token_prefix" "logseq_pat_abcd"
                                      "permission" "read"
                                      "created_at" 10
@@ -684,7 +685,7 @@
                    (is (= 200 (.-status list-response)))
                    (is (= [{:id "pat-1"
                             :graph-id "graph-1"
-                            :graph-name "Graph 1"
+                            :graph-name (sample "Graph 1")
                             :token-prefix "logseq_pat_abcd"
                             :permission "read"
                             :created-at 10

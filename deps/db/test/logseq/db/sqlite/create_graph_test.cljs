@@ -1,5 +1,6 @@
 (ns logseq.db.sqlite.create-graph-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [clojure.data :as data]
             [clojure.set :as set]
             [clojure.string :as string]
@@ -144,10 +145,10 @@
        conn
        {:properties {:url {:logseq.property/type :url}}
         :pages-and-blocks
-        [{:page {:block/title "page1"}
-          :blocks [{:block/title "b1" :build/properties {:url "https://logseq.com"}}
+        [{:page {:block/title (sample "page1")}
+          :blocks [{:block/title (sample "b1") :build/properties {:url "https://logseq.com"}}
                    ;; :url macros are used for consistently building urls with the same hostname e.g. docs graph
-                   {:block/title "b2" :build/properties {:url "{{docs-base-url test}}"}}]}]})
+                   {:block/title (sample "b2") :build/properties {:url "{{docs-base-url test}}"}}]}]})
 
       (is (empty? (map :entity (:errors (db-validate/validate-local-db! @conn))))
           "Graph with different :url blocks has no validation errors"))))

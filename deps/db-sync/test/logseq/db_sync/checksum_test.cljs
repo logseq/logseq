@@ -1,5 +1,6 @@
 (ns logseq.db-sync.checksum-test
-  (:require ["fs" :as fs]
+  (:require [logseq.test-text :as u :refer [sample sync-page sync-title]]
+            ["fs" :as fs]
             [cljs.reader :as reader]
             [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
@@ -16,20 +17,20 @@
     (-> (d/empty-db db-schema/schema)
         (d/db-with [{:db/id 1
                      :block/uuid page-a-uuid
-                     :block/name "page-a"
-                     :block/title "Page A"}
+                     :block/name (sample "page-a")
+                     :block/title (sample "Page A")}
                     {:db/id 2
                      :block/uuid page-b-uuid
-                     :block/name "page-b"
-                     :block/title "Page B"}
+                     :block/name (sample "page-b")
+                     :block/title (sample "Page B")}
                     {:db/id 3
                      :block/uuid parent-uuid
-                     :block/title "Parent"
+                     :block/title (sample "Parent")
                      :block/parent 1
                      :block/page 1}
                     {:db/id 4
                      :block/uuid child-uuid
-                     :block/title "Child"
+                     :block/title (sample "Child")
                      :block/parent 3
                      :block/page 1}]))))
 
@@ -75,10 +76,10 @@
   ;; The OCaml Native and Melange checksum tests use the same logical data.
   (let [u (uuid "0180a55d-0000-7000-0000-000000000001")
         base (d/db-with (d/empty-db db-schema/schema)
-                        [{:db/id 1 :block/uuid u :block/name "𐐷-café"
-                          :block/title "中文🙂 café e\u0301"}])
+                        [{:db/id 1 :block/uuid u :block/name sync-page
+                          :block/title sync-title}])
         initial (checksum/recompute-checksum base)
-        edited (assert-incremental=full! base initial [[:db/add 1 :block/title "漢字🚀 hélène"]])
+        edited (assert-incremental=full! base initial [[:db/add 1 :block/title (str u/han-rocket " hélène")]])
         encrypted (assert-incremental=full! (:db edited) (:checksum edited)
                                            [{:db/ident :logseq.kv/graph-rtc-e2ee? :kv/value true}])]
     (is (= "33be0e894dfdda13" initial))
@@ -89,7 +90,7 @@
   (let [base (d/db-with (d/empty-db db-schema/schema)
                         [{:db/id 1 :db/ident :logseq.class/Page}
                          {:db/id 2 :block/uuid (random-uuid) :block/tags [1]
-                          :block/title "Page identified only by tag"}])
+                          :block/title (sample "Page identified only by tag")}])
         initial (checksum/recompute-checksum base)
         renamed (assert-incremental=full! base initial
                                          [[:db/add 1 :db/ident :test/ordinary-tag]])]
@@ -137,8 +138,8 @@
 (deftest incremental-checksum-matches-recompute-on-replace-datom-test
   (testing "incremental checksum matches full recompute when replacing existing values"
     (let [db-before (sample-db)
-          tx-report (d/with db-before [[:db/add 4 :block/title "Child updated"]
-                                       [:db/add 1 :block/name "page-a-updated"]])]
+          tx-report (d/with db-before [[:db/add 4 :block/title (sample "Child updated")]
+                                       [:db/add 1 :block/name (sample "page-a-updated")]])]
       (is (= (checksum/recompute-checksum (:db-after tx-report))
              (checksum/update-checksum (checksum/recompute-checksum db-before) tx-report))))))
 
@@ -151,16 +152,16 @@
                                    (assert-incremental=full! db checksum tx-data))
                                  {:db db0
                                   :checksum (checksum/recompute-checksum db0)}
-                                 [{:tx-data [[:db/add 4 :block/title "Child edited"]]}
-                                  {:tx-data [[:db/add 1 :block/name "page-a-renamed"]
-                                             [:db/add 1 :block/title "Page A Renamed"]]}
+                                 [{:tx-data [[:db/add 4 :block/title (sample "Child edited")]]}
+                                  {:tx-data [[:db/add 1 :block/name (sample "page-a-renamed")]
+                                             [:db/add 1 :block/title (sample "Page A Renamed")]]}
                                   {:tx-data [[:db/add 4 :block/parent 2]
                                              [:db/add 4 :block/page 2]]}
                                   {:tx-data [[:db/add -1 :block/uuid new-block-uuid]
-                                             [:db/add -1 :block/title "New block"]
+                                             [:db/add -1 :block/title (sample "New block")]
                                              [:db/add -1 :block/parent 2]
                                              [:db/add -1 :block/page 2]]}
-                                  {:tx-data [[:db/retract 3 :block/title "Parent"]]}
+                                  {:tx-data [[:db/retract 3 :block/title (sample "Parent")]]}
                                   {:tx-data [[:db/retractEntity [:block/uuid new-block-uuid]]]}
                                   {:tx-data [[:db/add 4 :block/updated-at 1773661308002]]}])]
       (is (= checksum (checksum/recompute-checksum db))))))
@@ -168,7 +169,7 @@
 (deftest incremental-checksum-uses-recompute-when-initial-checksum-missing-test
   (testing "nil initial checksum uses db-before recompute as baseline"
     (let [db-before (sample-db)
-          tx-report (d/with db-before [[:db/add 4 :block/title "Child updated"]])]
+          tx-report (d/with db-before [[:db/add 4 :block/title (sample "Child updated")]])]
       (is (= (checksum/recompute-checksum (:db-after tx-report))
              (checksum/update-checksum nil tx-report))))))
 
@@ -178,8 +179,8 @@
                         (d/db-with [{:db/ident :logseq.kv/graph-rtc-e2ee?
                                      :kv/value true}]))
           checksum-before (checksum/recompute-checksum db-before)
-          tx-report (d/with db-before [[:db/add 4 :block/title "Encrypted title update"]
-                                       [:db/add 1 :block/name "encrypted-name-update"]])]
+          tx-report (d/with db-before [[:db/add 4 :block/title (sample "Encrypted title update")]
+                                       [:db/add 1 :block/name (sample "encrypted-name-update")]])]
       (is (= checksum-before
              (checksum/recompute-checksum (:db-after tx-report))))
       (is (= checksum-before
@@ -232,14 +233,14 @@
     (let [db-before (-> (d/empty-db db-schema/schema)
                         (d/db-with [{:db/id 1
                                      :block/uuid (random-uuid)
-                                     :block/name "page-a"
-                                     :block/title "Page A"}
+                                     :block/name (sample "page-a")
+                                     :block/title (sample "Page A")}
                                     {:db/id 2
                                      :block/uuid (random-uuid)
-                                     :block/title "Orphan parent"}
+                                     :block/title (sample "Orphan parent")}
                                     {:db/id 3
                                      :block/uuid (random-uuid)
-                                     :block/title "Child"
+                                     :block/title (sample "Child")
                                      :block/parent 2
                                      :block/page 1}]))
           before-checksum (checksum/recompute-checksum db-before)
@@ -258,14 +259,14 @@
           db-before (-> (d/empty-db db-schema/schema)
                         (d/db-with [{:db/id 1
                                      :block/uuid page-uuid
-                                     :block/name "page-a"
-                                     :block/title "Page A"}
+                                     :block/name (sample "page-a")
+                                     :block/title (sample "Page A")}
                                     {:db/id 2
                                      :block/uuid parent-uuid
-                                     :block/title "Orphan parent"}
+                                     :block/title (sample "Orphan parent")}
                                     {:db/id 3
                                      :block/uuid child-uuid
-                                     :block/title "Child"
+                                     :block/title (sample "Child")
                                      :block/parent 2
                                      :block/page 1}]))
           before-checksum (checksum/recompute-checksum db-before)
@@ -287,7 +288,7 @@
           {:keys [db checksum]} (assert-incremental=full! db0 checksum0 [[:db/retractEntity [:block/uuid child-uuid]]])]
       (assert-incremental=full! db checksum [{:db/id -1
                                               :block/uuid child-uuid
-                                              :block/title "Child"
+                                              :block/title (sample "Child")
                                               :block/parent [:block/uuid parent-uuid]
                                               :block/page [:block/uuid page-uuid]}]))))
 
@@ -300,7 +301,7 @@
           page-uuid (:block/uuid (d/entity db0 1))
           parent-uuid (:block/uuid (d/entity db0 3))
           tx-data [[:db/add block-tempid :block/uuid block-uuid 536871536]
-                   [:db/add block-tempid :block/title "undo redo block" 536871536]
+                   [:db/add block-tempid :block/title (sample "undo redo block") 536871536]
                    [:db/add block-tempid :block/parent [:block/uuid parent-uuid] 536871536]
                    [:db/add block-tempid :block/order "a0" 536871536]
                    [:db/add block-tempid :block/page [:block/uuid page-uuid] 536871536]]
@@ -310,7 +311,7 @@
        db
        checksum
        [[:db/add block-tempid :block/uuid block-uuid 536871538]
-        [:db/add block-tempid :block/title "undo redo block" 536871538]
+        [:db/add block-tempid :block/title (sample "undo redo block") 536871538]
         [:db/add block-tempid :block/parent [:block/uuid parent-uuid] 536871538]
         [:db/add block-tempid :block/order "a0" 536871538]
         [:db/add block-tempid :block/page [:block/uuid page-uuid] 536871538]]))))
@@ -324,7 +325,7 @@
           parent-uuid (:block/uuid (d/entity db-before 3))
           page-uuid (:block/uuid (d/entity db-before 1))
           normalized-tx-data [[:db/add block-tempid :block/uuid block-uuid 536871538]
-                              [:db/add block-tempid :block/title "normalized block" 536871538]
+                              [:db/add block-tempid :block/title (sample "normalized block") 536871538]
                               [:db/add block-tempid :block/parent [:block/uuid parent-uuid] 536871538]
                               [:db/add block-tempid :block/order "a0" 536871538]
                               [:db/add block-tempid :block/page [:block/uuid page-uuid] 536871538]]
@@ -346,12 +347,12 @@
                              [:db/retractEntity [:block/uuid parent-uuid]]]}
                   {:tx-data [{:db/id -1
                               :block/uuid parent-uuid
-                              :block/title "Parent"
+                              :block/title (sample "Parent")
                               :block/parent [:block/uuid page-uuid]
                               :block/page [:block/uuid page-uuid]}
                              {:db/id -2
                               :block/uuid child-uuid
-                              :block/title "Child"
+                              :block/title (sample "Child")
                               :block/parent [:block/uuid parent-uuid]
                               :block/page [:block/uuid page-uuid]}]}
                   {:tx-data [[:db/retractEntity [:block/uuid child-uuid]]
@@ -398,7 +399,7 @@
   (testing "incremental checksum converges to the same value regardless of tx partitioning"
     (let [db0 (sample-db)
           tx-a [[:db/add 4 :block/order "aBL"]
-                [:db/add 4 :block/title "Child v2"]]
+                [:db/add 4 :block/title (sample "Child v2")]]
           tx-b [[:db/add 3 :block/order "aBK"]
                 [:db/add 4 :block/parent 2]
                 [:db/add 4 :block/page 2]]
@@ -421,10 +422,10 @@
   (testing "incremental checksum converges when commuting tx batches are applied in different order"
     (let [db0 (sample-db)
           checksum0 (checksum/recompute-checksum db0)
-          tx-a [[:db/add 3 :block/title "Parent v2"]
+          tx-a [[:db/add 3 :block/title (sample "Parent v2")]
                 [:db/add 4 :block/order "a9"]]
-          tx-b [[:db/add 1 :block/name "page-a-v2"]
-                [:db/add 2 :block/title "Page B v2"]]
+          tx-b [[:db/add 1 :block/name (sample "page-a-v2")]
+                [:db/add 2 :block/title (sample "Page B v2")]]
           report-a (d/with db0 tx-a)
           checksum-a (checksum/update-checksum checksum0 report-a)
           db-a (:db-after report-a)
@@ -453,13 +454,13 @@
           uuid-b (random-uuid)
           tx-order-a [{:db/id -1
                        :block/uuid uuid-a
-                       :block/title "Inserted A"
+                       :block/title (sample "Inserted A")
                        :block/order "a5"
                        :block/parent 3
                        :block/page 1}
                       {:db/id -2
                        :block/uuid uuid-b
-                       :block/title "Inserted B"
+                       :block/title (sample "Inserted B")
                        :block/order "a6"
                        :block/parent 3
                        :block/page 1}]
@@ -507,7 +508,7 @@
           transient-uuid (random-uuid)
           report-1 (d/with db0 [{:db/id -1
                                  :block/uuid transient-uuid
-                                 :block/title "Transient"
+                                 :block/title (sample "Transient")
                                  :block/parent parent-id
                                  :block/page page-id}])
           db1 (:db-after report-1)
@@ -531,7 +532,7 @@
           transient-uuid (random-uuid)
           report-1 (d/with db0 [{:db/id -1
                                  :block/uuid transient-uuid
-                                 :block/title "Transient"
+                                 :block/title (sample "Transient")
                                  :block/order "a1"
                                  :block/parent parent-id
                                  :block/page page-id}])
@@ -552,7 +553,7 @@
           shared-uuid (random-uuid)
           db1 (:db-after (d/with db0 [{:db/id 5
                                        :block/uuid shared-uuid
-                                       :block/title "Peer"
+                                       :block/title (sample "Peer")
                                        :block/parent 1
                                        :block/page 1}]))
           original-parent-uuid (:block/uuid (d/entity db1 3))
@@ -570,11 +571,11 @@
 (deftest incremental-checksum-matches-recompute-for-entity-with-two-block-uuids-test
   (testing "an edit of an entity whose stored datoms hold 2 :block/uuid values (init-db does not check cardinality) keeps the incremental checksum equal to the recompute, which counts the entity once per uuid datom"
     (let [db (d/init-db (map (fn [[e a v]] (d/datom e a v))
-                             [[1 :block/uuid (random-uuid)] [1 :block/name "page-a"]
+                             [[1 :block/uuid (random-uuid)] [1 :block/name (sample "page-a")]
                               [2 :block/uuid (random-uuid)] [2 :block/uuid (random-uuid)]
                               [2 :block/title "Block"] [2 :block/page 1]])
                         db-schema/schema)
-          tx-report (d/with db [[:db/add 2 :block/title "Block edited"]])
+          tx-report (d/with db [[:db/add 2 :block/title (sample "Block edited")]])
           checksum-before (checksum/recompute-checksum (:db-before tx-report))]
       (is (= (checksum/recompute-checksum (:db-after tx-report))
              (checksum/update-checksum checksum-before tx-report))))))
@@ -619,4 +620,4 @@
            (checksum/update-checksum nil report))
         "An invalid initial checksum is still repaired")
     (assert-incremental=full! db checksum-before
-                              (conj tx [:db/add 3 :block/title "Changed title"]))))
+                              (conj tx [:db/add 3 :block/title (sample "Changed title")]))))

@@ -1,5 +1,6 @@
 (ns logseq.db.frontend.reaction-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.common.util :as common-util]
             [logseq.db.frontend.validate :as db-validate]
@@ -9,7 +10,7 @@
   (testing "reaction entity passes db validation"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
+                 [{:page {:block/title (sample "Page")}
                    :blocks [{:block/title "Block"}]}]})
           block (db-test/find-block-by-content @conn "Block")
           now (common-util/time-ms)

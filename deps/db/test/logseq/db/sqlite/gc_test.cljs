@@ -1,5 +1,6 @@
 (ns logseq.db.sqlite.gc-test
-  (:require ["fs" :as fs]
+  (:require [logseq.test-text :refer [sample]]
+            ["fs" :as fs]
             ["path" :as node-path]
             [cljs.test :refer [deftest async use-fixtures is testing]]
             [datascript.core :as d]
@@ -28,7 +29,7 @@
 
     (let [{:keys [conn sqlite]} (sqlite-cli/open-sqlite-datascript! "tmp/graphs" "test-db")
           tx-data (map (fn [i] {:block/uuid (random-uuid)
-                                :block/title (str "title " i)})
+                                :block/title (str (sample "title ") i)})
                        (range 0 500000))]
       (println "DB start transacting")
       (d/transact! conn tx-data)

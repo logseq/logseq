@@ -1,5 +1,6 @@
 (ns logseq.db.common.reference-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.db.common.initial-data :as common-initial-data]
             [logseq.db.common.reference :as db-reference]
@@ -18,14 +19,14 @@
   (db-test/create-conn-with-blocks
    {:pages-and-blocks
     [{:page {:block/title "SelfRefTarget"}
-      :blocks [{:block/title "self-linked mentions [[SelfRefTarget]]"}
-               {:block/title "self-unlinked mentions SelfRefTarget"}]}
-     {:page {:block/title "SelfRefAlias"}
-      :blocks [{:block/title "alias-linked mentions [[SelfRefTarget]]"}
-               {:block/title "alias-unlinked mentions SelfRefTarget"}]}
-     {:page {:block/title "SelfRefOther"}
-      :blocks [{:block/title "other-linked mentions [[SelfRefTarget]]"}
-               {:block/title "other-unlinked mentions SelfRefTarget"}]}]}))
+      :blocks [{:block/title (str "self-linked " (sample "mentions [[SelfRefTarget]]"))}
+               {:block/title (sample "self-unlinked mentions SelfRefTarget")}]}
+     {:page {:block/title (sample "SelfRefAlias")}
+      :blocks [{:block/title (str "alias-linked " (sample "mentions [[SelfRefTarget]]"))}
+               {:block/title (sample "alias-unlinked mentions SelfRefTarget")}]}
+     {:page {:block/title (sample "SelfRefOther")}
+      :blocks [{:block/title (str "other-linked " (sample "mentions [[SelfRefTarget]]"))}
+               {:block/title (sample "other-unlinked mentions SelfRefTarget")}]}]}))
 
 (deftest get-linked-references-excludes-blocks-on-the-page-itself
   (let [conn (create-self-ref-conn)
@@ -46,7 +47,7 @@
 (deftest get-linked-references-excludes-blocks-on-alias-pages
   (let [conn (create-self-ref-conn)
         target (db-test/find-page-by-title @conn "SelfRefTarget")
-        alias (db-test/find-page-by-title @conn "SelfRefAlias")
+        alias (db-test/find-page-by-title @conn (sample "SelfRefAlias"))
         self-linked (db-test/find-block-by-content @conn #"^self-linked")
         alias-linked (db-test/find-block-by-content @conn #"^alias-linked")
         other-linked (db-test/find-block-by-content @conn #"^other-linked")
@@ -63,24 +64,24 @@
   (let [conn (create-self-ref-conn)
         target (db-test/find-page-by-title @conn "SelfRefTarget")
         titles (unlinked-titles (db-reference/get-unlinked-references @conn (:db/id target)))]
-    (is (contains? titles "other-unlinked mentions SelfRefTarget")
+    (is (contains? titles (sample "other-unlinked mentions SelfRefTarget"))
         "A plain-text mention from another page stays in Unlinked References.")
-    (is (not (contains? titles "self-unlinked mentions SelfRefTarget"))
+    (is (not (contains? titles (sample "self-unlinked mentions SelfRefTarget")))
         "A plain-text mention that lives on the page itself is excluded.")
-    (is (contains? titles "alias-unlinked mentions SelfRefTarget")
+    (is (contains? titles (sample "alias-unlinked mentions SelfRefTarget"))
         "A mention on a page that is not an alias remains an unlinked reference.")))
 
 (deftest get-unlinked-references-excludes-blocks-on-alias-pages
   (let [conn (create-self-ref-conn)
         target (db-test/find-page-by-title @conn "SelfRefTarget")
-        alias (db-test/find-page-by-title @conn "SelfRefAlias")
+        alias (db-test/find-page-by-title @conn (sample "SelfRefAlias"))
         _ (d/transact! conn [[:db/add (:db/id target) :block/alias (:db/id alias)]])
         titles (unlinked-titles (db-reference/get-unlinked-references @conn (:db/id target)))]
-    (is (contains? titles "other-unlinked mentions SelfRefTarget"))
-    (is (not (contains? titles "self-unlinked mentions SelfRefTarget")))
-    (is (not (contains? titles "alias-unlinked mentions SelfRefTarget"))
+    (is (contains? titles (sample "other-unlinked mentions SelfRefTarget")))
+    (is (not (contains? titles (sample "self-unlinked mentions SelfRefTarget"))))
+    (is (not (contains? titles (sample "alias-unlinked mentions SelfRefTarget")))
         "A plain-text mention that lives on an alias of the page is excluded.")
-    (is (not (contains? titles "SelfRefAlias"))
+    (is (not (contains? titles (sample "SelfRefAlias")))
         "The alias page entity itself is not an unlinked reference.")))
 
 (deftest get-unlinked-references-ignores-ref-ids-in-block-titles
@@ -90,27 +91,27 @@
                 {:page {:block/title "C"
                         :block/uuid #uuid "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
                         :build/keep-uuid? true}}
-                {:page {:block/title "Notes"}
+                {:page {:block/title (sample "Notes")}
                  :blocks [{:block/title "[[C]]"}
                           {:block/title "a[[C]]a"}
-                          {:block/title "plain mention of aa"}]}]})
+                          {:block/title (sample "plain mention of aa")}]}]})
         page-a (db-test/find-page-by-title @conn "aa")
         refs (db-reference/get-unlinked-references @conn (:db/id page-a))]
-    (is (= #{"plain mention of aa"} (set (map :block/title refs)))
+    (is (= #{(sample "plain mention of aa")} (set (map :block/title refs)))
         "Reference IDs and text across reference boundaries are not unlinked mentions.")))
 
 (deftest get-unlinked-references-matches-alias-titles
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
-               [{:page {:block/title "λόγος"}}
+               [{:page {:block/title (sample "λόγος")}}
                 {:page {:block/title "Logos"}}
-                {:page {:block/title "Notes"}
-                 :blocks [{:block/title "Logos is a rational form of discourse"}]}]})
-        target (db-test/find-page-by-title @conn "λόγος")
+                {:page {:block/title (sample "Notes")}
+                 :blocks [{:block/title (sample "Logos is a rational form of discourse")}]}]})
+        target (db-test/find-page-by-title @conn (sample "λόγος"))
         alias (db-test/find-page-by-title @conn "Logos")
         _ (d/transact! conn [[:db/add (:db/id target) :block/alias (:db/id alias)]])
         titles (unlinked-titles (db-reference/get-unlinked-references @conn (:db/id target)))]
-    (is (contains? titles "Logos is a rational form of discourse")
+    (is (contains? titles (sample "Logos is a rational form of discourse"))
         "A plain-text mention of an alias is an unlinked reference of the page")))
 
 (deftest get-block-refs-count-excludes-blocks-on-the-page-itself
@@ -127,7 +128,7 @@
   (testing "alias-page self-mentions are also omitted from the count"
     (let [conn (create-self-ref-conn)
           target (db-test/find-page-by-title @conn "SelfRefTarget")
-          alias (db-test/find-page-by-title @conn "SelfRefAlias")
+          alias (db-test/find-page-by-title @conn (sample "SelfRefAlias"))
           _ (d/transact! conn [[:db/add (:db/id target) :block/alias (:db/id alias)]])
           target-id (:db/id target)
           count* (common-initial-data/get-block-refs-count @conn target-id)]

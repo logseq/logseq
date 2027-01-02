@@ -1,5 +1,6 @@
 (ns logseq.db.common.delete-blocks-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [logseq.common.util :as common-util]
             [logseq.db :as ldb]
@@ -8,10 +9,10 @@
 
 (deftest delete-rewrites-only-node-references
   (let [conn (db-test/create-conn-with-blocks
-              {:pages-and-blocks [{:page {:block/title "Page"}
-                                   :blocks [{:block/title "Target"} {:block/title "Source"}]}]})
-        target (db-test/find-block-by-content @conn "Target")
-        source (db-test/find-block-by-content @conn "Source")
+              {:pages-and-blocks [{:page {:block/title (sample "Page")}
+                                   :blocks [{:block/title (sample "Target")} {:block/title (sample "Source")}]}]})
+        target (db-test/find-block-by-content @conn (sample "Target"))
+        source (db-test/find-block-by-content @conn (sample "Source"))
         id (:block/uuid target)
         literal (str "((" id ")) {{embed ((" id "))}}")
         title (str "[[" id "]] " literal " [[" id "]]")]
@@ -20,13 +21,13 @@
                        [:db/add (:db/id source) :block/refs (:db/id target)]])
     (let [tx [[:db/retractEntity (:db/id target)]]]
       (d/transact! conn (concat tx (delete-blocks/update-refs-history @conn tx {}))))
-    (is (= (str "Target " literal " Target") (:block/title (d/entity @conn (:db/id source)))))))
+    (is (= (str (sample "Target") " " literal " " (sample "Target")) (:block/title (d/entity @conn (:db/id source)))))))
 
 (deftest delete-blocks-removes-reactions
   (testing "reactions targeting deleted blocks are retracted"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
+                 [{:page {:block/title (sample "Page")}
                    :blocks [{:block/title "Block"}]}]})
           block (db-test/find-block-by-content @conn "Block")
           now (common-util/time-ms)
@@ -48,15 +49,15 @@
           conn (db-test/create-conn-with-blocks
                 {:properties {:user.property/cli-http-prop {:logseq.property/type :default}}
                  :pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Parent"
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Parent")
                              :build/properties
                              {:user.property/cli-http-prop
                               {:build/property-value :block
-                               :block/title "Property value"
+                               :block/title (sample "Property value")
                                :block/uuid property-value-uuid
                                :build/keep-uuid? true}}}]}]})
-          parent (db-test/find-block-by-content @conn "Parent")
+          parent (db-test/find-block-by-content @conn (sample "Parent"))
           property-value (d/entity @conn [:block/uuid property-value-uuid])
           txs [[:db/retractEntity (:db/id parent)]]
           expanded (delete-blocks/expand-delete-blocks-tx @conn txs {:outliner-op :delete-blocks})]
@@ -67,11 +68,11 @@
   (testing "property history entries referencing a deleted block are retracted"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}
-                            {:block/title "Choice value"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
-          choice-value-block (db-test/find-block-by-content @conn "Choice value")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}
+                            {:block/title (sample "Choice value")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
+          choice-value-block (db-test/find-block-by-content @conn (sample "Choice value"))
           history-uuid (random-uuid)
           now (common-util/time-ms)
           _ (d/transact! conn [{:block/uuid history-uuid
@@ -90,15 +91,15 @@
   (testing "history block updates do not delete the history entity"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}
-                            {:block/title "Choice value"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
-          choice-value-block (db-test/find-block-by-content @conn "Choice value")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}
+                            {:block/title (sample "Choice value")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
+          choice-value-block (db-test/find-block-by-content @conn (sample "Choice value"))
           history-uuid (random-uuid)
           now (common-util/time-ms)
           _ (d/transact! conn [{:block/uuid history-uuid
-                                :block/title "History entry"
+                                :block/title (sample "History entry")
                                 :block/page (:db/id (:block/page target-block))
                                 :block/parent (:db/id (:block/page target-block))
                                 :block/order "a0"
@@ -108,8 +109,8 @@
                                 :logseq.property.history/property (:db/id (d/entity @conn :logseq.property/status))
                                 :logseq.property.history/ref-value (:db/id choice-value-block)}])
           history-entity (d/entity @conn [:block/uuid history-uuid])
-          txs [[:db/retract (:db/id history-entity) :block/title "History entry"]
-               [:db/add (:db/id history-entity) :block/title "Updated history entry"]
+          txs [[:db/retract (:db/id history-entity) :block/title (sample "History entry")]
+               [:db/add (:db/id history-entity) :block/title (sample "Updated history entry")]
                [:db/retract (:db/id history-entity) :block/parent (:db/id (:block/page history-entity))]
                [:db/add (:db/id history-entity) :block/parent (:db/id target-block)]
                [:db/retract (:db/id history-entity) :block/order "a0"]
@@ -117,7 +118,7 @@
           extra (delete-blocks/update-refs-history @conn txs {})]
       (d/transact! conn (concat txs extra))
       (let [updated-history (d/entity @conn (:db/id history-entity))]
-        (is (= {:block/title "Updated history entry"
+        (is (= {:block/title (sample "Updated history entry")
                 :block/parent (:db/id target-block)
                 :block/order "b0"}
                {:block/title (:block/title updated-history)
@@ -128,11 +129,11 @@
   (testing "remote delete-blocks datoms fully retract property history blocks"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}
-                            {:block/title "Choice value"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
-          choice-value-block (db-test/find-block-by-content @conn "Choice value")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}
+                            {:block/title (sample "Choice value")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
+          choice-value-block (db-test/find-block-by-content @conn (sample "Choice value"))
           history-uuid (random-uuid)
           now (common-util/time-ms)
           _ (d/transact! conn [{:block/uuid history-uuid
@@ -151,11 +152,11 @@
   (testing "history blocks created in the same tx as their deleted owner are retracted"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}
-                            {:block/title "Choice value"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
-          choice-value-block (db-test/find-block-by-content @conn "Choice value")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}
+                            {:block/title (sample "Choice value")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
+          choice-value-block (db-test/find-block-by-content @conn (sample "Choice value"))
           history-uuid (random-uuid)
           now (common-util/time-ms)
           txs [{:block/uuid history-uuid
@@ -173,11 +174,11 @@
   (testing "remote normalized delete-blocks datoms fully retract new property history blocks"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}
-                            {:block/title "Choice value"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
-          choice-value-block (db-test/find-block-by-content @conn "Choice value")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}
+                            {:block/title (sample "Choice value")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
+          choice-value-block (db-test/find-block-by-content @conn (sample "Choice value"))
           history-uuid (random-uuid)
           history-eid 1000000
           now (common-util/time-ms)
@@ -197,10 +198,10 @@
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
                  [{:page {:block/title "Journal"}
-                   :blocks [{:block/title "b1"}]}
-                  {:page {:block/title "Page to delete"}}]})
-          block (db-test/find-block-by-content @conn "b1")
-          page (db-test/find-page-by-title @conn "Page to delete")
+                   :blocks [{:block/title (sample "b1")}]}
+                  {:page {:block/title (sample "Page to delete")}}]})
+          block (db-test/find-block-by-content @conn (sample "b1"))
+          page (db-test/find-page-by-title @conn (sample "Page to delete"))
           history-uuid (random-uuid)
           now (common-util/time-ms)
           _ (d/transact! conn [{:block/uuid history-uuid
@@ -217,10 +218,10 @@
   (testing "property history entries for a deleted property are retracted"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}]}]
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}]}]
                  :properties {:obsolete {:logseq.property/type :string}}})
-          block (db-test/find-block-by-content @conn "Target block")
+          block (db-test/find-block-by-content @conn (sample "Target block"))
           property (d/entity @conn :user.property/obsolete)
           history-uuid (random-uuid)
           now (common-util/time-ms)
@@ -240,15 +241,15 @@
   (testing "property history entries attached to a deleted block's view are retracted"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
           view-uuid (random-uuid)
           target-history-uuid (random-uuid)
           view-history-uuid (random-uuid)
           now (common-util/time-ms)
           _ (d/transact! conn [{:block/uuid view-uuid
-                                :block/title "Target view"
+                                :block/title (sample "Target view")
                                 :block/created-at now
                                 :block/updated-at now
                                 :logseq.property/view-for (:db/id target-block)
@@ -275,15 +276,15 @@
   (testing "reference title rewrite should skip generated views deleted by the same cleanup"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Asset target"}]}]})
-          target-block (db-test/find-block-by-content @conn "Asset target")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Asset target")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Asset target"))
           page (:block/page target-block)
           view-uuid (random-uuid)
           now (common-util/time-ms)
           _ (d/transact! conn [{:block/uuid view-uuid
-                                :block/title "Unlinked references"
-                                :block/raw-title "Unlinked references"
+                                :block/title (sample "Unlinked references")
+                                :block/raw-title (sample "Unlinked references")
                                 :block/created-at now
                                 :block/updated-at now
                                 :block/page (:db/id page)
@@ -297,21 +298,21 @@
           retracts [[:db/retractEntity (:db/id target-block)]]
           extra (delete-blocks/update-refs-history @conn retracts {})]
       (is (some #(= [:db/retractEntity (:db/id view)] %) extra))
-      (is (not-any? #(= [:db/add (:db/id view) :block/title "Unlinked references"] %) extra)))))
+      (is (not-any? #(= [:db/add (:db/id view) :block/title (sample "Unlinked references")] %) extra)))))
 
 (deftest delete-blocks-does-not-rewrite-title-for-deleted-history
   (testing "reference title rewrite should skip history entities deleted by the same cleanup"
     (let [conn (db-test/create-conn-with-blocks
                 {:pages-and-blocks
-                 [{:page {:block/title "Page"}
-                   :blocks [{:block/title "Target block"}]}]})
-          target-block (db-test/find-block-by-content @conn "Target block")
+                 [{:page {:block/title (sample "Page")}
+                   :blocks [{:block/title (sample "Target block")}]}]})
+          target-block (db-test/find-block-by-content @conn (sample "Target block"))
           page (:block/page target-block)
           history-uuid (random-uuid)
           now (common-util/time-ms)
           _ (d/transact! conn [{:block/uuid history-uuid
-                                :block/title "History entry"
-                                :block/raw-title "History entry"
+                                :block/title (sample "History entry")
+                                :block/raw-title (sample "History entry")
                                 :block/created-at now
                                 :block/updated-at now
                                 :block/page (:db/id page)
@@ -325,4 +326,4 @@
           retracts [[:db/retractEntity (:db/id target-block)]]
           extra (delete-blocks/update-refs-history @conn retracts {})]
       (is (some #(= [:db/retractEntity (:db/id history)] %) extra))
-      (is (not-any? #(= [:db/add (:db/id history) :block/title "History entry"] %) extra)))))
+      (is (not-any? #(= [:db/add (:db/id history) :block/title (sample "History entry")] %) extra)))))

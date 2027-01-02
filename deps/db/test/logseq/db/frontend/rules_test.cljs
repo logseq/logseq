@@ -1,5 +1,7 @@
 (ns logseq.db.frontend.rules-test
-  (:require [cljs.test :refer [deftest is testing are]]
+  (:require [logseq.test-text :refer [sample]]
+            [clojure.walk :as walk]
+            [cljs.test :refer [deftest is testing are]]
             [datascript.core :as d]
             [logseq.db.frontend.rules :as rules]
             [logseq.db.test.helper :as db-test]))
@@ -23,26 +25,30 @@
       [:priority] priority-deps
       [:task :priority] task-priority-deps)))
 
+(defn- property-query [query db]
+  ;; These quoted Datalog forms use string literals for fixture titles and values.
+  (q-with-rules (walk/postwalk #(if (string? %) (sample %) %) query) db))
+
 (deftest has-property-rule
   (let [conn (db-test/create-conn-with-blocks
               {:properties {:foo {:logseq.property/type :default}
                             :foo2 {:logseq.property/type :default}}
                :pages-and-blocks
-               [{:page {:block/title "Page1"
-                        :build/properties {:foo "bar"}}}]})]
+               [{:page {:block/title (sample "Page1")
+                        :build/properties {:foo (sample "bar")}}}]})]
 
-    (is (= ["Page1"]
-           (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (has-property ?b :user.property/foo)]
+    (is (= [(sample "Page1")]
+           (->> (property-query '[:find (pull ?b [:block/title]) :where (has-property ?b :user.property/foo)]
                               @conn)
                 (map (comp :block/title first))))
         "has-property returns result when block has property")
     (is (= []
-           (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (has-property ?b :user.property/foo2)]
+           (->> (property-query '[:find (pull ?b [:block/title]) :where (has-property ?b :user.property/foo2)]
                               @conn)
                 (map (comp :block/title first))))
         "has-property returns no result when block doesn't have property")
     (is (= [:block/tags :user.property/foo]
-           (q-with-rules '[:find [?p ...]
+           (property-query '[:find [?p ...]
                            :where (has-property ?b ?p) [?b :block/title "Page1"]]
                          @conn))
         "has-property can bind to property arg")))
@@ -56,41 +62,41 @@
                             :page-many {:logseq.property/type :node
                                         :db/cardinality :many}}
                :pages-and-blocks
-               [{:page {:block/title "Page1"
-                        :build/properties {:foo "bar" :number-many #{5 10} :page-many #{[:build/page {:block/title "Page A"}]}}}}
-                {:page {:block/title "Page A"
-                        :build/properties {:foo "bar A"}}}]})]
+               [{:page {:block/title (sample "Page1")
+                        :build/properties {:foo (sample "bar") :number-many #{5 10} :page-many #{[:build/page {:block/title (sample "Page A")}]}}}}
+                {:page {:block/title (sample "Page A")
+                        :build/properties {:foo (sample "bar A")}}}]})]
     (testing "cardinality :one property"
-      (is (= ["Page1"]
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/foo "bar")]
+      (is (= [(sample "Page1")]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/foo "bar")]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns result when page has property")
       (is (= []
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/foo "baz")]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/foo "baz")]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns no result when page doesn't have property value")
       (is (= #{:user.property/foo}
-             (->> (q-with-rules '[:find [?p ...]
+             (->> (property-query '[:find [?p ...]
                                   :where (ref-property ?b ?p "bar") [?b :block/title "Page1"]]
                                 @conn)
                   set))
           "property can bind to property arg with bound property value"))
 
     (testing "cardinality :many property"
-      (is (= ["Page1"]
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/number-many 5)]
+      (is (= [(sample "Page1")]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/number-many 5)]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns result when page has property")
       (is (= []
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/number-many 20)]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (ref-property ?b :user.property/number-many 20)]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns no result when page doesn't have property value")
       (is (= #{:user.property/number-many}
-             (->> (q-with-rules '[:find [?p ...]
+             (->> (property-query '[:find [?p ...]
                                   :where (ref-property ?b ?p 5) [?b :block/title "Page1"]]
                                 @conn)
                   set))
@@ -98,14 +104,14 @@
 
     ;; NOTE: Querying a ref's name is different than before and requires more than just the rule
     (testing ":ref property"
-      (is (= ["Page1"]
-             (->> (q-with-rules '[:find (pull ?b [:block/title])
+      (is (= [(sample "Page1")]
+             (->> (property-query '[:find (pull ?b [:block/title])
                                   :where (ref-property ?b :user.property/page-many "Page A")]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns result when page has property")
       (is (= []
-             (->> (q-with-rules '[:find (pull ?b [:block/title])
+             (->> (property-query '[:find (pull ?b [:block/title])
                                   :where [?b :user.property/page-many ?pv] [?pv :block/title "Page B"]]
                                 @conn)
                   (map (comp :block/title first))))
@@ -113,23 +119,23 @@
 
     (testing "bindings with property value"
       (is (= #{:user.property/foo :user.property/number-many :user.property/page-many :block/tags}
-             (->> (q-with-rules '[:find [?p ...]
+             (->> (property-query '[:find [?p ...]
                                   :where (ref-property ?b ?p _) [?b :block/title "Page1"]]
                                 @conn)
                   set))
           "property can bind to property arg with unbound property value")
       (is (= #{[:user.property/number-many 10]
                [:user.property/number-many 5]
-               [:user.property/foo "bar"]
-               [:user.property/page-many "Page A"]
+               [:user.property/foo (sample "bar")]
+               [:user.property/page-many (sample "Page A")]
                [:block/tags "Page"]}
-             (->> (q-with-rules '[:find ?p ?val
+             (->> (property-query '[:find ?p ?val
                                   :where (ref-property ?b ?p ?val) [?b :block/title "Page1"]]
                                 @conn)
                   set))
           "property can bind to property and property value args")
-      (is (= #{"Page1"}
-             (->> (q-with-rules '[:find (pull ?b [:block/title])
+      (is (= #{(sample "Page1")}
+             (->> (property-query '[:find (pull ?b [:block/title])
                                   :where
                                   [?b :user.property/page-many ?pv]
                                   (ref-property ?pv :user.property/foo "bar A")]
@@ -147,41 +153,41 @@
                             :page-many {:logseq.property/type :node
                                         :db/cardinality :many}}
                :pages-and-blocks
-               [{:page {:block/title "Page1"
-                        :build/properties {:foo "bar" :number-many #{5 10} :page-many #{[:build/page {:block/title "Page A"}]}}}}
-                {:page {:block/title "Page A"
-                        :build/properties {:foo "bar A"}}}]})]
+               [{:page {:block/title (sample "Page1")
+                        :build/properties {:foo (sample "bar") :number-many #{5 10} :page-many #{[:build/page {:block/title (sample "Page A")}]}}}}
+                {:page {:block/title (sample "Page A")
+                        :build/properties {:foo (sample "bar A")}}}]})]
     (testing "cardinality :one property"
-      (is (= ["Page1"]
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (property ?b :user.property/foo "bar")]
+      (is (= [(sample "Page1")]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (property ?b :user.property/foo "bar")]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns result when page has property")
       (is (= []
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (property ?b :user.property/foo "baz")]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (property ?b :user.property/foo "baz")]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns no result when page doesn't have property value")
       (is (= #{:user.property/foo}
-             (->> (q-with-rules '[:find [?p ...]
+             (->> (property-query '[:find [?p ...]
                                   :where (property ?b ?p "bar") [?b :block/title "Page1"]]
                                 @conn)
                   set))
           "property can bind to property arg with bound property value"))
 
     (testing "cardinality :many property"
-      (is (= ["Page1"]
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (property ?b :user.property/number-many 5)]
+      (is (= [(sample "Page1")]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (property ?b :user.property/number-many 5)]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns result when page has property")
       (is (= []
-             (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (property ?b :user.property/number-many 20)]
+             (->> (property-query '[:find (pull ?b [:block/title]) :where (property ?b :user.property/number-many 20)]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns no result when page doesn't have property value")
       (is (= #{:user.property/number-many}
-             (->> (q-with-rules '[:find [?p ...]
+             (->> (property-query '[:find [?p ...]
                                   :where (property ?b ?p 5) [?b :block/title "Page1"]]
                                 @conn)
                   set))
@@ -189,14 +195,14 @@
 
     ;; NOTE: Querying a ref's name is different than before and requires more than just the rule
     (testing ":ref property"
-      (is (= ["Page1"]
-             (->> (q-with-rules '[:find (pull ?b [:block/title])
+      (is (= [(sample "Page1")]
+             (->> (property-query '[:find (pull ?b [:block/title])
                                   :where (property ?b :user.property/page-many "Page A")]
                                 @conn)
                   (map (comp :block/title first))))
           "property returns result when page has property")
       (is (= []
-             (->> (q-with-rules '[:find (pull ?b [:block/title])
+             (->> (property-query '[:find (pull ?b [:block/title])
                                   :where [?b :user.property/page-many ?pv] [?pv :block/title "Page B"]]
                                 @conn)
                   (map (comp :block/title first))))
@@ -204,23 +210,23 @@
 
     (testing "bindings with property value"
       (is (= #{:user.property/foo :user.property/number-many :user.property/page-many :block/tags}
-             (->> (q-with-rules '[:find [?p ...]
+             (->> (property-query '[:find [?p ...]
                                   :where (property ?b ?p _) [?b :block/title "Page1"]]
                                 @conn)
                   set))
           "property can bind to property arg with unbound property value")
       (is (= #{[:user.property/number-many 10]
                [:user.property/number-many 5]
-               [:user.property/foo "bar"]
-               [:user.property/page-many "Page A"]
+               [:user.property/foo (sample "bar")]
+               [:user.property/page-many (sample "Page A")]
                [:block/tags "Page"]}
-             (->> (q-with-rules '[:find ?p ?val
+             (->> (property-query '[:find ?p ?val
                                   :where (property ?b ?p ?val) [?b :block/title "Page1"]]
                                 @conn)
                   set))
           "property can bind to property and property value args")
-      (is (= #{"Page1"}
-             (->> (q-with-rules '[:find (pull ?b [:block/title])
+      (is (= #{(sample "Page1")}
+             (->> (property-query '[:find (pull ?b [:block/title])
                                   :where
                                   [?b :user.property/page-many ?pv]
                                   (property ?pv :user.property/foo "bar A")]
@@ -232,17 +238,17 @@
 (deftest tags-test
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
-               [{:page {:block/title "Page1"
+               [{:page {:block/title (sample "Page1")
                         :build/tags [:Person]}}
-                {:page {:block/title "Page2"
+                {:page {:block/title (sample "Page2")
                         :build/tags [:Person]}}
-                {:page {:block/title "Page3"
+                {:page {:block/title (sample "Page3")
                         :build/tags [:Employee]}}]})
         person-eid (:db/id (d/entity @conn :user.class/Person))]
     (d/transact! conn [{:db/ident :user.class/Employee
                         :logseq.property.class/extends :user.class/Person}])
     (testing "tags query with eid"
-      (is (= #{"Page1" "Page2" "Page3"}
+      (is (= #{(sample "Page1") (sample "Page2") (sample "Page3")}
              (->> (d/q
                    '[:find (pull ?b [:block/title])
                      :in $ % ?tag-ids
@@ -253,13 +259,13 @@
                   (map (comp :block/title first))
                   set))))
     (testing "tags query with db/ident"
-      (is (= #{"Page1" "Page2" "Page3"}
+      (is (= #{(sample "Page1") (sample "Page2") (sample "Page3")}
              (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (tags ?b #{:user.class/Person})]
                                 @conn)
                   (map (comp :block/title first))
                   set))))
     (testing "tags query with block/title"
-      (is (= #{"Page1" "Page2" "Page3"}
+      (is (= #{(sample "Page1") (sample "Page2") (sample "Page3")}
              (->> (q-with-rules '[:find (pull ?b [:block/title]) :where (tags ?b #{"Person"})]
                                 @conn)
                   (map (comp :block/title first))
@@ -269,34 +275,34 @@
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
                [{:page {:block/title "Page1"}
-                 :blocks [{:block/title "doing task"
+                 :blocks [{:block/title (sample "doing task")
                            :build/tags [:logseq.class/Task]
                            :build/properties {:logseq.property/status :logseq.property/status.doing}}
-                          {:block/title "review task"
+                          {:block/title (sample "review task")
                            :build/tags [:logseq.class/Task]
                            :build/properties {:logseq.property/status :logseq.property/status.in-review}}
-                          {:block/title "waiting task"
+                          {:block/title (sample "waiting task")
                            :build/tags [:logseq.class/Task]
                            :build/properties {:logseq.property/status [:build/page {:block/title "QA Ready"}]}}
-                          {:block/title "urgent task"
+                          {:block/title (sample "urgent task")
                            :build/properties {:logseq.property/priority [:build/page {:block/title "Very High"}]}}]}]})
         titles (fn [q] (->> (q-with-rules q @conn)
                             (map (comp :block/title first))))]
     (testing "task rule accepts capitalized sets from direct callers (e.g. journal queries)"
-      (is (= ["doing task"]
+      (is (= [(sample "doing task")]
              (titles '[:find (pull ?b [:block/title]) :where (task ?b #{"Doing"})]))))
     (testing "task rule accepts lowercase sets produced by the DSL"
-      (is (= ["doing task"]
+      (is (= [(sample "doing task")]
              (titles '[:find (pull ?b [:block/title]) :where (task ?b #{"doing"})])))
-      (is (= ["review task"]
+      (is (= [(sample "review task")]
              (titles '[:find (pull ?b [:block/title]) :where (task ?b #{"in review"})]))))
     (testing "task rule matches custom mixed-case values exactly and lowercased"
-      (is (= ["waiting task"]
+      (is (= [(sample "waiting task")]
              (titles '[:find (pull ?b [:block/title]) :where (task ?b #{"QA Ready"})])))
-      (is (= ["waiting task"]
+      (is (= [(sample "waiting task")]
              (titles '[:find (pull ?b [:block/title]) :where (task ?b #{"qa ready"})]))))
     (testing "priority rule"
-      (is (= ["urgent task"]
+      (is (= [(sample "urgent task")]
              (titles '[:find (pull ?b [:block/title]) :where (priority ?b #{"Very High"})])))
-      (is (= ["urgent task"]
+      (is (= [(sample "urgent task")]
              (titles '[:find (pull ?b [:block/title]) :where (priority ?b #{"very high"})]))))))

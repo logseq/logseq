@@ -1,5 +1,6 @@
 (ns logseq.publish.routes-test
-  (:require [cljs.test :refer [async deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is testing]]
             [logseq.common.authorization :as authorization]
             [logseq.publish.common :as publish-common]
             [logseq.publish.routes :as routes]
@@ -111,7 +112,9 @@
 (deftest protected-short-link-uses-a-form-body-and-private-html
   (async done
     (let [url "https://publish.example/p/abc123"
-          password "local synthetic + password"
+          ;; Fetch headers require ByteString; only the form can carry arbitrary text.
+          header-password "local synthetic + password"
+          password (sample header-password)
           request (fn [target form-data]
                     (let [encoded (.encode (js/TextEncoder.) (str (js/URLSearchParams. form-data)))
                           split (quot (.-byteLength encoded) 2)
@@ -136,9 +139,12 @@
                                                   :padding (.repeat "x" 16384)}) env)
                   unlocked (routes/handle-fetch (request target #js {:password password}) env)
                   conditional
-                  (routes/handle-fetch
-                   (js/Request. url #js {:headers #js {"x-publish-password" password
-                                                      "if-none-match" "etag-1"}}) env)
+                  (p/then (publish-common/hash-password header-password)
+                          (fn [header-hash]
+                            (routes/handle-fetch
+                             (js/Request. url #js {:headers #js {"x-publish-password" header-password
+                                                                "if-none-match" "etag-1"}})
+                             (short-url-env header-hash))))
                   public (routes/handle-fetch (js/Request. url) (short-url-env nil))]
             (is (= "/p/abc123" action))
             (is (= 401 (.-status locked) (.-status wrong) (.-status oversized)))

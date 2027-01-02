@@ -1,17 +1,18 @@
 (ns logseq.graph-parser.text-test
-  (:require [cljs.test :refer [are deftest testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [are deftest testing]]
             [logseq.graph-parser.text :as text]
             [logseq.graph-parser.mldoc :as gp-mldoc]))
 
 (deftest test-get-page-name
   (are [x y] (= (text/get-page-name x) y)
          "[[page]]" "page"
-         "[[another page]]" "another page"
-         "[single bracket]" nil
-         "no brackets" nil
+         (str "[[" (sample "another page]]")) (sample "another page")
+         (str "[" (sample "single bracket]")) nil
+         (sample "no brackets") nil
 
-         "[[another page]]" "another page"
-         "[[nested [[page]]]]" "nested [[page]]"
+         (str "[[" (sample "another page]]")) (sample "another page")
+         (str "[[" (sample "nested [[page]]]]")) (sample "nested [[page]]")
 
          "[[file:./page.org][page]]" "page"
          "[[file:./pages/page.org][page]]" "page"
@@ -29,10 +30,10 @@
 (deftest page-ref-un-brackets!
   (are [x y] (= (text/page-ref-un-brackets! x) y)
     "[[page]]" "page"
-    "[[another page]]" "another page"
-    "[[nested [[page]]]]" "nested [[page]]"
-    "[single bracket]" "[single bracket]"
-    "no brackets" "no brackets"))
+    (str "[[" (sample "another page]]")) (sample "another page")
+    (str "[[" (sample "nested [[page]]]]")) (sample "nested [[page]]")
+    (str "[" (sample "single bracket]")) (str "[" (sample "single bracket]"))
+    (sample "no brackets") (sample "no brackets")))
 
 (def block-patterns
   {:markdown "-"
@@ -41,21 +42,21 @@
 (deftest remove-level-spaces
   (testing "markdown"
     (are [x y] (= (text/remove-level-spaces x :markdown (block-patterns :markdown) true) y)
-      "- foobar" "foobar"
-      " - foobar" "foobar"))
+      (str "- " (sample "foobar")) (sample "foobar")
+      (str " - " (sample "foobar")) (sample "foobar")))
   (testing "markdown without spaces between the `#` and title"
     (are [x y] (= (text/remove-level-spaces x :markdown (block-patterns :markdown)) y)
-      "-foobar" "foobar"))
+      (str "-" (sample "foobar")) (sample "foobar")))
   (testing "org"
     (are [x y] (= (text/remove-level-spaces x :org (block-patterns :org) true) y)
-      "* foobar" "foobar"
-      "**   foobar" "foobar"
-      "*********************   foobar" "foobar"))
+      (str "* " (sample "foobar")) (sample "foobar")
+      (str "**   " (sample "foobar")) (sample "foobar")
+      (str "*********************   " (sample "foobar")) (sample "foobar")))
   (testing "org without spaces between the `#` and title"
     (are [x y] (= (text/remove-level-spaces x :org (block-patterns :org)) y)
-      "*foobar" "foobar"
-      "**foobar" "foobar"
-      "*********************foobar" "foobar")))
+      (str "*" (sample "foobar")) (sample "foobar")
+      (str "**" (sample "foobar")) (sample "foobar")
+      (str "*********************" (sample "foobar")) (sample "foobar"))))
 
 (defn- parse-property
   [k v user-config]
@@ -78,7 +79,7 @@
   (testing "for user comma separated properties with mixed values"
     (are [k v y] (= (parse-property k v {:property/separated-by-commas #{:comma-prop}}) y)
          :comma-prop "foo, #bar" #{"foo", "bar"}
-         :comma-prop "comma, separated, [[page ref]], [[nested [[page]]]], #[[nested [[tag]]]], end" #{"page ref" "nested [[page]]" "nested [[tag]]" "comma" "separated" "end"}))
+         :comma-prop (str "comma, separated, [[page ref]], [[" (sample "nested [[page]]]], #[[nested [[tag]]]], end")) #{"page ref" (sample "nested [[page]]") "nested [[tag]]" "comma" "separated" "end"}))
 
   (testing "for normal properties"
     (are [k v y] (= (parse-property k v {}) y)
@@ -88,7 +89,7 @@
          :normal "[[foo]], [[bar]], #baz" #{"foo" "bar" "baz"}
          :normal "[[foo [[bar]]]]" #{"foo [[bar]]"}
          :normal "[[foo [[bar]]]], [[baz]]" #{"baz" "foo [[bar]]"}
-         :title "comma, is ok" "comma, is ok"))
+         :title (sample "comma, is ok") (sample "comma, is ok")))
 
   (testing "for tags in properties with punctuation"
     (are [k v y] (= (parse-property k v {}) y)

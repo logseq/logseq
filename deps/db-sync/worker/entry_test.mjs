@@ -1,3 +1,4 @@
+import sample from "../../test-support/sample.cjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -208,12 +209,12 @@ test("ChatGPT asset upload preserves the original bytes and derives metadata", a
   const result = await uploadChatGptAsset({
     graphId: "graph-1",
     pageId: "page-1",
-    title: "Logseq Logo 2.0",
+    title: sample("Logseq Logo 2.0"),
     file: {
       download_url: "https://files.openai.example/logo.jpg",
       file_id: "file-1",
       mime_type: "image/jpeg",
-      file_name: "logo.jpg",
+      file_name: sample("logo.jpg"),
     },
   }, {
     origin: "https://api.logseq.io",
@@ -235,9 +236,9 @@ test("ChatGPT asset upload preserves the original bytes and derives metadata", a
 
   const url = new URL(semanticRequest.url);
   assert.equal(url.pathname, "/api/v1/graphs/graph-1/assets");
-  assert.equal(url.searchParams.get("file-name"), "logo.jpg");
+  assert.equal(url.searchParams.get("file-name"), sample("logo.jpg"));
   assert.equal(url.searchParams.get("page-id"), "page-1");
-  assert.equal(url.searchParams.get("title"), "Logseq Logo 2.0");
+  assert.equal(url.searchParams.get("title"), sample("Logseq Logo 2.0"));
   assert.equal(url.searchParams.get("size"), "106816");
   assert.equal(url.searchParams.get("checksum"), "2845255da015e951337b70413a1af5b661c59e41cfe5ba4c64dd1b8168143b60");
   assert.equal(semanticRequest.headers.get("authorization"), "Bearer token");
@@ -252,7 +253,7 @@ test("ChatGPT asset upload rejects missing length without buffering the file", a
     file: {
       download_url: "https://files.openai.example/logo.jpg",
       file_id: "file-1",
-      file_name: "logo.jpg",
+      file_name: sample("logo.jpg"),
     },
   }, {
     origin: "https://api.logseq.io",

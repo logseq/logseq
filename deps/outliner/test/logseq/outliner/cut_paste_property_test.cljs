@@ -1,5 +1,6 @@
 (ns logseq.outliner.cut-paste-property-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
             [datascript.impl.entity :as de]
             [logseq.db :as ldb]
@@ -97,13 +98,13 @@
 (def ^:private property-cases
   [{:title "default cardinality-one text"
     :properties {:p1 {:logseq.property/type :default}}
-    :block-props {:p1 "value"}
-    :expected {:user.property/p1 "value"}}
+    :block-props {:p1 (sample "value")}
+    :expected {:user.property/p1 (sample "value")}}
    {:title "default cardinality-many text"
     :properties {:p-many {:logseq.property/type :default
                           :db/cardinality :many}}
-    :block-props {:p-many #{"alpha" "beta"}}
-    :expected {:user.property/p-many #{"alpha" "beta"}}}
+    :block-props {:p-many #{(sample "alpha") (sample "beta")}}
+    :expected {:user.property/p-many #{(sample "alpha") (sample "beta")}}}
    {:title "number cardinality-one"
     :properties {:num {:logseq.property/type :number}}
     :block-props {:num 2}
@@ -145,23 +146,23 @@
     :expected {:user.property/due-many #{20250203 20250204}}}
    {:title "node page ref"
     :properties {:page {:logseq.property/type :node}}
-    :extra-pages [{:page {:block/title "Linked Page"}}]
-    :block-props {:page [:build/page {:block/title "Linked Page"}]}
-    :expected {:user.property/page "Linked Page"}}
+    :extra-pages [{:page {:block/title (sample "Linked Page")}}]
+    :block-props {:page [:build/page {:block/title (sample "Linked Page")}]}
+    :expected {:user.property/page (sample "Linked Page")}}
    {:title "node cardinality-many"
     :properties {:pages {:logseq.property/type :node
                          :db/cardinality :many}}
-    :extra-pages [{:page {:block/title "Page A"}}
-                  {:page {:block/title "Page B"}}]
-    :block-props {:pages #{[:build/page {:block/title "Page A"}]
-                           [:build/page {:block/title "Page B"}]}}
-    :expected {:user.property/pages #{"Page A" "Page B"}}}
+    :extra-pages [{:page {:block/title (sample "Page A")}}
+                  {:page {:block/title (sample "Page B")}}]
+    :block-props {:pages #{[:build/page {:block/title (sample "Page A")}]
+                           [:build/page {:block/title (sample "Page B")}]}}
+    :expected {:user.property/pages #{(sample "Page A") (sample "Page B")}}}
    {:title "asset ref"
     :properties {:cover {:logseq.property/type :asset}}
-    :extra-pages [{:page {:block/title "poster"
+    :extra-pages [{:page {:block/title (sample "poster")
                           :build/tags [:logseq.class/Asset]}}]
-    :block-props {:cover [:build/page {:block/title "poster"}]}
-    :expected {:user.property/cover "poster"}}
+    :block-props {:cover [:build/page {:block/title (sample "poster")}]}
+    :expected {:user.property/cover (sample "poster")}}
    {:title "closed-value status"
     :block-props {:logseq.property/status :logseq.property/status.doing}
     :expected {:logseq.property/status :logseq.property/status.doing}}
@@ -181,12 +182,12 @@
     :or {block-title "b1"}}]
   (db-test/create-conn-with-blocks
    (cond-> {:pages-and-blocks
-            (into [{:page {:block/title "page1"}
+            (into [{:page {:block/title (sample "page1")}
                     :blocks [(cond-> {:block/title block-title
                                       :build/properties block-props}
                                (seq block-tags)
                                (assoc :build/tags block-tags))
-                             {:block/title "target"}]}]
+                             {:block/title (sample "target")}]}]
                   extra-pages)}
      (seq properties)
      (assoc :properties properties))))
@@ -195,7 +196,7 @@
   (testing "cut then paste of a text property block without value children matches the original failure"
     (let [conn (create-case-conn (first property-cases))
           block (find-source-block @conn (first property-cases))
-          target (db-test/find-block-by-content @conn "target")
+          target (db-test/find-block-by-content @conn (sample "target"))
           copied (copied-blocks-for @conn block false)
           value-uuid (:block/uuid (:user.property/p1 block))]
       (is (= 1 (count copied))
@@ -218,7 +219,7 @@
     (testing title
       (let [conn (create-case-conn test-case)
             block (find-source-block @conn test-case)
-            target (db-test/find-block-by-content @conn "target")
+            target (db-test/find-block-by-content @conn (sample "target"))
             block-uuid (:block/uuid block)]
         (is (some? block) (str title " source block exists"))
         (cut-paste! conn block target true)
@@ -241,7 +242,7 @@
 (deftest copy-paste-duplicates-text-property-values
   (let [conn (create-case-conn (first property-cases))
         block (find-source-block @conn (first property-cases))
-        target (db-test/find-block-by-content @conn "target")
+        target (db-test/find-block-by-content @conn (sample "target"))
         original-uuid (:block/uuid block)
         original-value-uuid (:block/uuid (:user.property/p1 block))
         copied (copied-blocks-for @conn block true)]
@@ -260,8 +261,8 @@
                       first)]
       (is (some? original) "Original block remains")
       (is (some? pasted) "Pasted duplicate exists")
-      (is (= "value" (property-contents (:user.property/p1 original))))
-      (is (= "value" (property-contents (:user.property/p1 pasted))))
+      (is (= (sample "value") (property-contents (:user.property/p1 original))))
+      (is (= (sample "value") (property-contents (:user.property/p1 pasted))))
       (is (not= original-value-uuid
                 (:block/uuid (:user.property/p1 pasted)))
           "Copy duplicates the text property value instead of sharing it"))))
@@ -287,7 +288,7 @@
 (deftest copy-paste-text-property-value-as-regular-block
   (let [conn (create-case-conn (first property-cases))
         block (find-source-block @conn (first property-cases))
-        target (db-test/find-block-by-content @conn "target")
+        target (db-test/find-block-by-content @conn (sample "target"))
         value (:user.property/p1 block)
         original-value-uuid (:block/uuid value)
         copied (copied-blocks-for @conn value true)]
@@ -302,20 +303,20 @@
                       (remove #(contains? #{(:block/uuid block) (:block/uuid target)}
                                           (:block/uuid %)))
                       first)]
-      (is (= "value" (property-contents (:user.property/p1 original)))
+      (is (= (sample "value") (property-contents (:user.property/p1 original)))
           "Copy leaves the original text property value in place")
       (is (= original-value-uuid (:block/uuid (:user.property/p1 original))))
       (is (some? pasted) "Copied text property value pastes as a visible outline block")
-      (is (= "value" (:block/title pasted)))
+      (is (= (sample "value") (:block/title pasted)))
       (is (nil? (:logseq.property/created-from-property pasted))
           "Pasted value is a regular block, not a hidden property value")
       (is (not= original-value-uuid (:block/uuid pasted)))
-      (is (some #{"value"} (outline-sibling-titles target'))))))
+      (is (some #{(sample "value")} (outline-sibling-titles target'))))))
 
 (deftest cut-paste-text-property-value-as-regular-block
   (let [conn (create-case-conn (first property-cases))
         block (find-source-block @conn (first property-cases))
-        target (db-test/find-block-by-content @conn "target")
+        target (db-test/find-block-by-content @conn (sample "target"))
         value (:user.property/p1 block)
         value-uuid (:block/uuid value)
         copied (copied-blocks-for @conn value true)]
@@ -330,7 +331,7 @@
       (is (nil? (property-contents (:user.property/p1 host)))
           "Cut removes the text property value from its host")
       (is (some? pasted) "Cut text property value pastes as a block")
-      (is (= "value" (:block/title pasted)))
+      (is (= (sample "value") (:block/title pasted)))
       (is (nil? (:logseq.property/created-from-property pasted))
           "Cut+paste converts the value into a regular outline block")
-      (is (some #{"value"} (outline-sibling-titles target'))))))
+      (is (some #{(sample "value")} (outline-sibling-titles target'))))))

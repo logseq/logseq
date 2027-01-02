@@ -1,9 +1,10 @@
 (ns logseq.db-sync.malli-schema-test
-  (:require [cljs.test :refer [deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing]]
             [logseq.db-sync.malli-schema :as db-sync-schema]))
 
 (def ^:private request-samples
-  {:graphs/create {:graph-name "Demo"}
+  {:graphs/create {:graph-name (sample "Demo")}
    :graph-members/create {:email "user@example.com"}
    :graph-members/update {:role "member"}
    :sync/tx-batch {:t-before 0 :txs []}
@@ -32,7 +33,7 @@
   (let [body {:type "tx/batch"
               :t-before 0
               :txs []
-              :client-revision "test-revision"}]
+              :client-revision (sample "test-revision")}]
     (is (= body (db-sync-schema/ws-client-message-coercer body)))))
 
 (deftest tx-batch-request-client-revision-rejects-non-string-test

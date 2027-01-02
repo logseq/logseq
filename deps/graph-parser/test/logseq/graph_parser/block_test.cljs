@@ -1,5 +1,6 @@
 (ns logseq.graph-parser.block-test
-  (:require [cljs.test :refer [deftest are testing is]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest are testing is]]
             [datascript.core :as d]
             [logseq.common.uuid :as common-uuid]
             [logseq.db.test.helper :as db-test]
@@ -50,9 +51,9 @@
      :properties-text-values {},
      :properties-order []}
 
-    {:properties {:id "63f199bc-c737-459f-983d-84acfcda14fe"}, :tags [], :format :markdown, :meta {:start_pos 51, :end_pos 101}, :macros [], :title "bar\n  \n  id:: 63f199bc-c737-459f-983d-84acfcda14fe\nblock body", :properties-text-values {:id "63f199bc-c737-459f-983d-84acfcda14fe"}, :level 1, :uuid #uuid "63f199bc-c737-459f-983d-84acfcda14fe", :properties-order [:id]}
+    {:properties {:id "63f199bc-c737-459f-983d-84acfcda14fe"}, :tags [], :format :markdown, :meta {:start_pos 51, :end_pos 101}, :macros [], :title (str "bar\n  \n  id:: 63f199bc-c737-459f-983d-84acfcda14fe\n" (sample "block body")), :properties-text-values {:id "63f199bc-c737-459f-983d-84acfcda14fe"}, :level 1, :uuid #uuid "63f199bc-c737-459f-983d-84acfcda14fe", :properties-order [:id]}
     {:properties {},
-     :title "bar\nblock body",
+     :title (str "bar\n" (sample "block body")),
      :properties-text-values {},
      :properties-order []}))
 
@@ -60,21 +61,21 @@
   (are [x y] (= (:properties (extract-properties x {})) y)
        ;; Built-in properties
     [["background-color" "#000000"]] {:background-color "#000000"}
-    [["alias" "[[name/with space]]"]] {:alias #{"name/with space"}}
+    [["alias" (str "[[" (sample "name/with space]]"))]] {:alias #{(sample "name/with space")}}
     [["tags" "[[foo]], [[bar]]"]] {:tags #{"foo" "bar"}}
     [["tags" "[[foo]] [[bar]]"]] {:tags #{"foo" "bar"}}
     [["tags" "bar"]] {:tags #{"bar"}}
-    [["file-path" "file:///home/x, y.pdf"]] {:file-path "file:///home/x, y.pdf"}
+    [["file-path" (str "file:///home/" (sample "x, y.pdf"))]] {:file-path (str "file:///home/" (sample "x, y.pdf"))}
 
        ;; User properties
     [["year" "1000"]] {:year 1000}
     [["year" "\"1000\""]] {:year "\"1000\""}
-    [["year" "1000"] ["alias" "[[name/with space]]"]] {:year 1000, :alias #{"name/with space"}}
-    [["year" "1000"] ["tags" "[[name/with space]]"]] {:year 1000, :tags #{"name/with space"}}
-    [["year" "1000"] ["tags" "[[name/with space]], [[another]]"]] {:year 1000, :tags #{"name/with space" "another"}}
-    [["year" "1000"] ["alias" "[[name/with space]], [[another]]"]] {:year 1000, :alias #{"name/with space" "another"}}
-    [["year" "1000"] ["alias" "[[name/with space]], [[another [[nested]]]]"]] {:year 1000, :alias #{"name/with space" "another [[nested]]"}}
-    [["year" "1000"] ["alias" "[[name/with space]], [[[[nested]] another]]"]] {:year 1000, :alias #{"name/with space" "[[nested]] another"}}
+    [["year" "1000"] ["alias" (str "[[" (sample "name/with space]]"))]] {:year 1000, :alias #{(sample "name/with space")}}
+    [["year" "1000"] ["tags" (str "[[" (sample "name/with space]]"))]] {:year 1000, :tags #{(sample "name/with space")}}
+    [["year" "1000"] ["tags" (str "[[" (sample "name/with space]], [[another]]"))]] {:year 1000, :tags #{(sample "name/with space") "another"}}
+    [["year" "1000"] ["alias" (str "[[" (sample "name/with space]], [[another]]"))]] {:year 1000, :alias #{(sample "name/with space") "another"}}
+    [["year" "1000"] ["alias" (str "[[" (sample "name/with space]], [[another [[nested]]]]"))]] {:year 1000, :alias #{(sample "name/with space") "another [[nested]]"}}
+    [["year" "1000"] ["alias" (str "[[" (sample "name/with space]], [[[[nested]] another]]"))]] {:year 1000, :alias #{(sample "name/with space") "[[nested]] another"}}
     [["foo" "bar"]] {:foo "bar"}
     [["foo" "[[bar]], [[baz]]"]] {:foo #{"bar" "baz"}}
     [["foo" "[[bar]], [[baz]]"]] {:foo #{"bar" "baz"}}
@@ -133,8 +134,8 @@
              (:block/uuid journal)))
       (is (nil? (:block/namespace journal)))))
   (testing "non-journal slash pages keep namespace metadata"
-    (is (= {:block/name "project"}
-           (:block/namespace (gp-block/page-name->map "project/child" nil false "yyyy/MM/dd"))))))
+    (is (= {:block/name (sample "project")}
+           (:block/namespace (gp-block/page-name->map (sample "project/child") nil false "yyyy/MM/dd"))))))
 
 (deftest db-graph-journal-map-uses-configured-formatter
   (testing "DB graphs store journal :block/name in the configured format"
@@ -214,7 +215,7 @@
     (are [content page-ref]
          (= page-ref
             (gp-block/get-page-reference (first-heading-link content) :markdown))
-      "- [k](a.md)" "k"
-      "- [~~k~~](a.md)" "k"
-      "- [**k**](a.md)" "k"
-      "- [*k*](a.md)" "k")))
+      (str "- [" (sample "k") "](a.md)") (sample "k")
+      (str "- [~~" (sample "k") "~~](a.md)") (sample "k")
+      (str "- [**" (sample "k") "**](a.md)") (sample "k")
+      (str "- [*" (sample "k") "*](a.md)") (sample "k"))))

@@ -1,4 +1,4 @@
-{:paths ["src"]
+{:paths ["../test-support" "src"]
  :deps
  {logseq/db
   {:local/root "../db"}

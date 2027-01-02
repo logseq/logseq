@@ -1,5 +1,6 @@
 (ns logseq.publish.common-test
-  (:require [cljs.test :refer [async deftest is testing]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [async deftest is testing]]
             [logseq.publish.common :as publish-common]
             [promesa.core :as p]))
 
@@ -24,8 +25,8 @@
       (is (nil? (publish-common/parse-meta-header request))))))
 
 (deftest valid-meta-requires-core-fields
-  (is (some? (publish-common/valid-meta? {:content_hash "h" :graph "g" :page_uuid "p"})))
-  (is (nil? (publish-common/valid-meta? {:content_hash "h" :graph "g"})))
+  (is (some? (publish-common/valid-meta? {:content_hash "h" :graph (sample "g") :page_uuid "p"})))
+  (is (nil? (publish-common/valid-meta? {:content_hash "h" :graph (sample "g")})))
   (is (nil? (publish-common/valid-meta? nil))))
 
 (deftest get-sql-rows-handles-supported-shapes
@@ -43,7 +44,7 @@
   (async done
     (-> (p/let [unauthorized (publish-common/unauthorized)
                 forbidden (publish-common/forbidden)
-                bad-request (publish-common/bad-request "bad")
+                bad-request (publish-common/bad-request (sample "bad"))
                 not-found (publish-common/not-found)
                 unauthorized-body (.json unauthorized)
                 forbidden-body (.json forbidden)
@@ -55,7 +56,7 @@
           (is (= 404 (.-status not-found)))
           (is (= "unauthorized" (aget unauthorized-body "error")))
           (is (= "forbidden" (aget forbidden-body "error")))
-          (is (= "bad" (aget bad-request-body "error")))
+          (is (= (sample "bad") (aget bad-request-body "error")))
           (is (= "not found" (aget not-found-body "error")))
           (done))
         (p/catch (fn [error]
@@ -68,7 +69,7 @@
   (is (nil? (publish-common/normalize-etag nil))))
 
 (deftest encode-path-encodes-path-segments
-  (is (= "with%20space/plus%2Bsign" (publish-common/encode-path "with space/plus+sign"))))
+  (is (= (str (js/encodeURIComponent (sample "with")) "%20space/plus%2Bsign") (publish-common/encode-path (sample "with space/plus+sign")))))
 
 (deftest short-id-for-page-is-deterministic-and-fixed-length
   (async done
@@ -85,9 +86,9 @@
 
 (deftest hash-and-verify-password-roundtrip
   (async done
-    (-> (p/let [hashed (publish-common/hash-password "secret-value")
-                ok? (publish-common/verify-password "secret-value" hashed)
-                wrong? (publish-common/verify-password "wrong-value" hashed)]
+    (-> (p/let [hashed (publish-common/hash-password (sample "secret-value"))
+                ok? (publish-common/verify-password (sample "secret-value") hashed)
+                wrong? (publish-common/verify-password (sample "wrong-value") hashed)]
           (is (string? hashed))
           (is (true? ok?))
           (is (false? wrong?))
@@ -97,4 +98,4 @@
                    (done))))))
 
 (deftest verify-password-rejects-invalid-hash-format
-  (is (false? (publish-common/verify-password "secret" "not-a-valid-hash"))))
+  (is (false? (publish-common/verify-password (sample "secret") "not-a-valid-hash"))))

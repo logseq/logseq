@@ -1,3 +1,4 @@
+const sample = require("../../../test-support/sample.cjs");
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
@@ -13,11 +14,11 @@ function runCli(args) {
 }
 
 test("parseCliArgs accepts --username", () => {
-  const parsed = parseCliArgs(["--username", "alice"]);
+  const parsed = parseCliArgs(["--username", sample("alice")]);
 
   assert.equal(parsed.lookupField, "username");
   assert.equal(parsed.lookupLabel, "username");
-  assert.equal(parsed.lookupValue, "alice");
+  assert.equal(parsed.lookupValue, sample("alice"));
   assert.equal(parsed.env, "prod");
   assert.equal(parsed.database, "DB");
   assert.equal(parsed.config, path.resolve(defaultConfigPath));
@@ -39,7 +40,7 @@ test("CLI --help exits successfully", () => {
 });
 
 test("CLI rejects passing both --username and --user-id", () => {
-  const result = runCli(["--username", "alice", "--user-id", "user-123"]);
+  const result = runCli(["--username", sample("alice"), "--user-id", "user-123"]);
 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Pass exactly one of --username or --user-id\./);

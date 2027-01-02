@@ -1,5 +1,6 @@
 (ns logseq.outliner.property-test
-  (:require [cljs.test :refer [deftest is testing are]]
+  (:require [logseq.test-text :refer [sample]]
+            [cljs.test :refer [deftest is testing are]]
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.frontend.property :as db-property]
@@ -51,8 +52,8 @@
 (deftest upsert-property-rejects-type-change-with-existing-data
   (testing "Changing type is rejected when property has values"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:status "active"}}]}])]
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:status "active"}}]}])]
       (is (thrown-with-msg?
            js/Error #"Disallowed type change with existing data"
            (outliner-property/upsert-property! conn :user.property/status {:logseq.property/type :number} {})))))
@@ -64,11 +65,11 @@
 
 (deftest upsert-property-converts-plain-page
   (let [conn (db-test/create-conn)
-        [_ page-uuid] (outliner-page/create! conn "PlainPage" {})
+        [_ page-uuid] (outliner-page/create! conn (sample "PlainPage") {})
         page (d/entity @conn [:block/uuid page-uuid])
         property (outliner-property/upsert-property!
                   conn nil {:logseq.property/type :default}
-                  {:property-name "PlainPage"
+                  {:property-name (sample "PlainPage")
                    :properties {:db/id (:db/id page)}})
         converted (d/entity @conn (:db/id page))]
     (is (ldb/property? property))
@@ -78,9 +79,9 @@
 
 (deftest upsert-property-refuses-namespaced-page
   (let [conn (db-test/create-conn)
-        [_ bar-uuid] (outliner-page/create! conn "Foo/Bar" {:split-namespace? true})
+        [_ bar-uuid] (outliner-page/create! conn (sample "Foo/Bar") {:split-namespace? true})
         bar (d/entity @conn [:block/uuid bar-uuid])
-        foo (ldb/get-page @conn "foo")
+        foo (ldb/get-page @conn (sample "foo"))
         convert-error (fn [page property-name]
                         (try
                           (outliner-property/upsert-property!
@@ -99,7 +100,7 @@
         (is (not (ldb/property? bar')))))
 
     (testing "Namespace root"
-      (let [err (convert-error foo "Foo")
+      (let [err (convert-error foo (sample "Foo"))
             foo' (d/entity @conn (:db/id foo))]
         (is (= :notification (:type (ex-data err))))
         (is (= :page.convert/page-to-property-namespaced
@@ -127,15 +128,15 @@
 (deftest upsert-property-schema-restore-skips-many-to-one-when-other-fields-present
   (testing "replaying a schema that includes :one plus type keeps :many when values exist"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:note "text 1"}}]}])]
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:note "text 1"}}]}])]
       (outliner-property/upsert-property! conn :user.property/note {:db/cardinality :many} {})
       (outliner-property/upsert-property! conn :user.property/note
                                           {:logseq.property/type :default
                                            :db/cardinality :one}
                                           {})
       (is (db-property/many? (d/entity @conn :user.property/note)))
-      (is (set? (:user.property/note (db-test/find-block-by-content @conn "b1")))))))
+      (is (set? (:user.property/note (db-test/find-block-by-content @conn (sample "b1"))))))))
 
 (deftest upsert-property-omitted-cardinality-keeps-many-with-closed-values
   (testing "omitting :db/cardinality does not convert many to one when choices exist"
@@ -143,19 +144,19 @@
                 {:properties {:status {:logseq.property/type :default
                                        :build/closed-values [{:value "active"}]}}
                  :pages-and-blocks
-                 [{:page {:block/title "page1"}
-                   :blocks [{:block/title "b1" :build/properties {:status "active"}}]}]})]
+                 [{:page {:block/title (sample "page1")}
+                   :blocks [{:block/title (sample "b1") :build/properties {:status "active"}}]}]})]
       (outliner-property/upsert-property! conn :user.property/status {:db/cardinality :many} {})
       (is (db-property/many? (d/entity @conn :user.property/status)))
       (outliner-property/upsert-property! conn :user.property/status {:logseq.property/type :default} {})
       (is (db-property/many? (d/entity @conn :user.property/status)))
-      (is (set? (:user.property/status (db-test/find-block-by-content @conn "b1")))))))
+      (is (set? (:user.property/status (db-test/find-block-by-content @conn (sample "b1"))))))))
 
 (deftest upsert-property-rejects-many-to-one-with-existing-data
   (testing "Changing many to one is rejected when property has values"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:note "text 1"}}]}])]
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:note "text 1"}}]}])]
       (outliner-property/upsert-property! conn :user.property/note {:db/cardinality :many} {})
       (is (db-property/many? (d/entity @conn :user.property/note)))
       (is (thrown-with-msg?
@@ -178,13 +179,13 @@
 (deftest create-property-text-block!
   (testing "Create a new :default property value"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:default "foo"}}
-                           {:block/title "b2"}]}])
-          block (db-test/find-block-by-content @conn "b2")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:default "foo"}}
+                           {:block/title (sample "b2")}]}])
+          block (db-test/find-block-by-content @conn (sample "b2"))
           ;; Use same args as outliner.op
           _ (outliner-property/create-property-text-block! conn (:db/id block) :user.property/default "" {})
-          new-property-value (:user.property/default (db-test/find-block-by-content @conn "b2"))]
+          new-property-value (:user.property/default (db-test/find-block-by-content @conn (sample "b2")))]
 
       (is (some? (:db/id new-property-value)) "New property value created")
       (is (= "" (db-property/property-value-content new-property-value))
@@ -195,13 +196,13 @@
 
   (testing "Create cases for a new :one :number property value"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:num 2}}
-                           {:block/title "b2"}]}])
-          block (db-test/find-block-by-content @conn "b2")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:num 2}}
+                           {:block/title (sample "b2")}]}])
+          block (db-test/find-block-by-content @conn (sample "b2"))
           ;; Use same args as outliner.op
           _ (outliner-property/create-property-text-block! conn (:db/id block) :user.property/num "3" {})
-          new-property-value (:user.property/num (db-test/find-block-by-content @conn "b2"))]
+          new-property-value (:user.property/num (db-test/find-block-by-content @conn (sample "b2")))]
 
       (is (some? (:db/id new-property-value)) "New property value created")
       (is (= 3 (db-property/property-value-content new-property-value))
@@ -218,15 +219,15 @@
 
   (testing "Create new :many :number property values"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:num-many #{2}}}
-                           {:block/title "b2"}]}])
-          block (db-test/find-block-by-content @conn "b2")
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:num-many #{2}}}
+                           {:block/title (sample "b2")}]}])
+          block (db-test/find-block-by-content @conn (sample "b2"))
           ;; Use same args as outliner.op
           _ (outliner-property/create-property-text-block! conn (:db/id block) :user.property/num-many "3" {})
           _ (outliner-property/create-property-text-block! conn (:db/id block) :user.property/num-many "4" {})
           _ (outliner-property/create-property-text-block! conn (:db/id block) :user.property/num-many "5" {})
-          new-property-values (:user.property/num-many (db-test/find-block-by-content @conn "b2"))]
+          new-property-values (:user.property/num-many (db-test/find-block-by-content @conn (sample "b2")))]
 
       (is (seq new-property-values) "New property values created")
       (is (= #{3 4 5} (set (map db-property/property-value-content new-property-values)))
@@ -245,15 +246,15 @@
 (deftest set-block-property-basic-cases
   (testing "Set a :number value with existing value"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:num 2}}
-                           {:block/title "b2"}]}])
-          property-value (:user.property/num (db-test/find-block-by-content @conn "b1"))
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:num 2}}
+                           {:block/title (sample "b2")}]}])
+          property-value (:user.property/num (db-test/find-block-by-content @conn (sample "b1")))
           _ (assert (:db/id property-value))
-          block-uuid (:block/uuid (db-test/find-block-by-content @conn "b2"))
+          block-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "b2")))
           _ (outliner-property/set-block-property! conn [:block/uuid block-uuid] :user.property/num (:db/id property-value))]
       (is (= (:db/id property-value)
-             (:db/id (:user.property/num (db-test/find-block-by-content @conn "b2")))))
+             (:db/id (:user.property/num (db-test/find-block-by-content @conn (sample "b2"))))))
       (let [empty-placeholder-id (:db/id (d/entity @conn :logseq.property/empty-placeholder))]
         (outliner-property/set-block-property! conn [:block/uuid block-uuid] :user.property/num empty-placeholder-id)
         (is (= empty-placeholder-id
@@ -261,24 +262,24 @@
 
   (testing "Update a :number value with existing value"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:num 2}}
-                           {:block/title "b2" :build/properties {:num 3}}]}])
-          property-value (:user.property/num (db-test/find-block-by-content @conn "b1"))
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:num 2}}
+                           {:block/title (sample "b2") :build/properties {:num 3}}]}])
+          property-value (:user.property/num (db-test/find-block-by-content @conn (sample "b1")))
           _ (assert (:db/id property-value))
-          block-uuid (:block/uuid (db-test/find-block-by-content @conn "b2"))
+          block-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "b2")))
           _ (outliner-property/set-block-property! conn [:block/uuid block-uuid] :user.property/num (:db/id property-value))]
       (is (= (:db/id property-value)
-             (:db/id (:user.property/num (db-test/find-block-by-content @conn "b2"))))))))
+             (:db/id (:user.property/num (db-test/find-block-by-content @conn (sample "b2")))))))))
 
 (deftest set-block-property-skips-identical-many-ref-values
   (let [conn (db-test/create-conn-with-blocks
               {:properties {:nodes {:logseq.property/type :node :db/cardinality :db.cardinality/many}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"
-                                             :build/properties {:nodes #{[:build/page {:block/title "A"}]
-                                                                         [:build/page {:block/title "B"}]}}}]}]})
-        block-id (:db/id (db-test/find-block-by-content @conn "b1"))
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")
+                                             :build/properties {:nodes #{[:build/page {:block/title (sample "A")}]
+                                                                         [:build/page {:block/title (sample "B")}]}}}]}]})
+        block-id (:db/id (db-test/find-block-by-content @conn (sample "b1")))
         value-ids (set (map :db/id (:user.property/nodes (d/entity @conn block-id))))
         tx-count (atom 0)]
     (is (= 2 (count value-ids)))
@@ -291,37 +292,37 @@
 (deftest batch-set-property-stores-explicit-literal-numbers
   (testing "Literal integers including 0, negatives, and coincidental entity ids store as numbers"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1"}
-                           {:block/title "b2"}]}])
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1")}
+                           {:block/title (sample "b2")}]}])
           _ (outliner-property/upsert-property! conn nil {:logseq.property/type :number} {:property-name "rating"})
-          b1-uuid (:block/uuid (db-test/find-block-by-content @conn "b1"))
-          b2-uuid (:block/uuid (db-test/find-block-by-content @conn "b2"))]
+          b1-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "b1")))
+          b2-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "b2")))]
       (outliner-property/batch-set-property! conn [b1-uuid] :user.property/rating 0 {:entity-id? false})
       (is (= 0 (db-property/property-value-content
-                (:user.property/rating (db-test/find-block-by-content @conn "b1")))))
+                (:user.property/rating (db-test/find-block-by-content @conn (sample "b1"))))))
 
       (outliner-property/batch-set-property! conn [b1-uuid] :user.property/rating -3 {:entity-id? false})
       (is (= -3 (db-property/property-value-content
-                 (:user.property/rating (db-test/find-block-by-content @conn "b1")))))
+                 (:user.property/rating (db-test/find-block-by-content @conn (sample "b1"))))))
 
       (outliner-property/batch-set-property! conn [b1-uuid] :user.property/rating 2 {:entity-id? false})
-      (let [value-block-id (:db/id (:user.property/rating (db-test/find-block-by-content @conn "b1")))]
+      (let [value-block-id (:db/id (:user.property/rating (db-test/find-block-by-content @conn (sample "b1"))))]
         (outliner-property/batch-set-property! conn [b2-uuid] :user.property/rating value-block-id {:entity-id? false})
         (is (= value-block-id
                (db-property/property-value-content
-                (:user.property/rating (db-test/find-block-by-content @conn "b2"))))
+                (:user.property/rating (db-test/find-block-by-content @conn (sample "b2")))))
             "A number that coincides with another value block's entity id is stored as that number")
         (is (not= value-block-id
-                  (:db/id (:user.property/rating (db-test/find-block-by-content @conn "b2"))))
+                  (:db/id (:user.property/rating (db-test/find-block-by-content @conn (sample "b2")))))
             "Does not reuse the other block's value entity")
         (is (not= 2
                   (db-property/property-value-content
-                   (:user.property/rating (db-test/find-block-by-content @conn "b2")))))
+                   (:user.property/rating (db-test/find-block-by-content @conn (sample "b2"))))))
         (outliner-property/batch-set-property! conn [b2-uuid] :user.property/rating value-block-id {:entity-id? true})
-        (is (= value-block-id (:db/id (:user.property/rating (db-test/find-block-by-content @conn "b2")))))
+        (is (= value-block-id (:db/id (:user.property/rating (db-test/find-block-by-content @conn (sample "b2"))))))
         (is (= 2 (db-property/property-value-content
-                  (:user.property/rating (db-test/find-block-by-content @conn "b2")))))))))
+                  (:user.property/rating (db-test/find-block-by-content @conn (sample "b2"))))))))))
 
 (deftest number-closed-choices-preserve-implicit-entity-ids
   (let [first-choice (random-uuid)
@@ -330,9 +331,9 @@
               {:properties {:rating {:logseq.property/type :number
                                      :build/closed-values [{:uuid first-choice :value 1}
                                                            {:uuid second-choice :value 2}]}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "b1"}]}]})
-        block-id (:db/id (db-test/find-block-by-content @conn "b1"))
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "b1")}]}]})
+        block-id (:db/id (db-test/find-block-by-content @conn (sample "b1")))
         first-id (:db/id (d/entity @conn [:block/uuid first-choice]))
         second-id (:db/id (d/entity @conn [:block/uuid second-choice]))]
     (outliner-property/batch-set-property! conn [block-id] :user.property/rating first-id)
@@ -343,11 +344,11 @@
 
 (deftest batch-set-many-numbers-preserves-literal-mode
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "b1" :build/properties {:ratings #{2}}}
-                         {:block/title "b2"}]}])
-        value-id (:db/id (first (:user.property/ratings (db-test/find-block-by-content @conn "b1"))))
-        block-id (:db/id (db-test/find-block-by-content @conn "b2"))]
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "b1") :build/properties {:ratings #{2}}}
+                         {:block/title (sample "b2")}]}])
+        value-id (:db/id (first (:user.property/ratings (db-test/find-block-by-content @conn (sample "b1")))))
+        block-id (:db/id (db-test/find-block-by-content @conn (sample "b2")))]
     (outliner-property/batch-set-property! conn [block-id] :user.property/ratings [0 -3 value-id] {:entity-id? false})
     (is (= #{0 -3 value-id}
            (set (map db-property/property-value-content (:user.property/ratings (d/entity @conn block-id))))))))
@@ -355,52 +356,52 @@
 (deftest set-block-property-with-non-ref-values
   (testing "Setting :default with same property value reuses existing entity"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:logseq.property/order-list-type "number"}}
-                           {:block/title "b2"}]}])
-          property-value (:logseq.property/order-list-type (db-test/find-block-by-content @conn "b1"))
-          block-uuid (:block/uuid (db-test/find-block-by-content @conn "b2"))
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:logseq.property/order-list-type "number"}}
+                           {:block/title (sample "b2")}]}])
+          property-value (:logseq.property/order-list-type (db-test/find-block-by-content @conn (sample "b1")))
+          block-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "b2")))
           ;; Use same args as outliner.op
           _ (outliner-property/set-block-property! conn [:block/uuid block-uuid] :logseq.property/order-list-type "number")]
-      (is (some? (:db/id (:logseq.property/order-list-type (db-test/find-block-by-content @conn "b2"))))
+      (is (some? (:db/id (:logseq.property/order-list-type (db-test/find-block-by-content @conn (sample "b2")))))
           "New block has property set")
       (is (= (:db/id property-value)
-             (:db/id (:logseq.property/order-list-type (db-test/find-block-by-content @conn "b2")))))))
+             (:db/id (:logseq.property/order-list-type (db-test/find-block-by-content @conn (sample "b2"))))))))
 
   (testing "Setting :checkbox with same property value reuses existing entity"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "b1" :build/properties {:checkbox true}}
-                           {:block/title "b2"}]}])
-          property-value (:user.property/checkbox (db-test/find-block-by-content @conn "b1"))
-          block-uuid (:block/uuid (db-test/find-block-by-content @conn "b2"))
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "b1") :build/properties {:checkbox true}}
+                           {:block/title (sample "b2")}]}])
+          property-value (:user.property/checkbox (db-test/find-block-by-content @conn (sample "b1")))
+          block-uuid (:block/uuid (db-test/find-block-by-content @conn (sample "b2")))
           ;; Use same args as outliner.op
           _ (outliner-property/set-block-property! conn [:block/uuid block-uuid] :user.property/checkbox true)]
-      (is (true? (:user.property/checkbox (db-test/find-block-by-content @conn "b2")))
+      (is (true? (:user.property/checkbox (db-test/find-block-by-content @conn (sample "b2"))))
           "New block has property set")
-      (is (= property-value (:user.property/checkbox (db-test/find-block-by-content @conn "b2")))))))
+      (is (= property-value (:user.property/checkbox (db-test/find-block-by-content @conn (sample "b2"))))))))
 
 (deftest remove-block-property!
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "b1" :build/properties {:default "foo"}}]}])
-        block (db-test/find-block-by-content @conn "b1")
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "b1") :build/properties {:default "foo"}}]}])
+        block (db-test/find-block-by-content @conn (sample "b1"))
         _ (assert (:user.property/default block))
         ;; Use same args as outliner.op
         _ (outliner-property/remove-block-property! conn [:block/uuid (:block/uuid block)] :user.property/default)
-        updated-block (db-test/find-block-by-content @conn "b1")]
+        updated-block (db-test/find-block-by-content @conn (sample "b1"))]
     (is (some? updated-block))
     (is (nil? (:user.property/default updated-block)) "Block property is deleted")))
 
 (deftest batch-set-property!
   (testing "Set built-in property values for multiple blocks"
     (let [conn (db-test/create-conn-with-blocks
-                [{:page {:block/title "page1"}
-                  :blocks [{:block/title "item 1"}
-                           {:block/title "item 2"}]}])
-          block-ids (map #(-> (db-test/find-block-by-content @conn %) :block/uuid) ["item 1" "item 2"])
+                [{:page {:block/title (sample "page1")}
+                  :blocks [{:block/title (sample "item 1")}
+                           {:block/title (sample "item 2")}]}])
+          block-ids (map #(-> (db-test/find-block-by-content @conn %) :block/uuid) [(sample "item 1") (sample "item 2")])
           _ (outliner-property/batch-set-property! conn block-ids :logseq.property/order-list-type "number")
-          updated-blocks (map #(db-test/find-block-by-content @conn %) ["item 1" "item 2"])]
+          updated-blocks (map #(db-test/find-block-by-content @conn %) [(sample "item 1") (sample "item 2")])]
       (is (= ["number" "number"]
              (map #(db-property/property-value-content (:logseq.property/order-list-type %))
                   updated-blocks))
@@ -411,11 +412,11 @@
                 {:properties {:user.property/reproducible-steps {:logseq.property/type :default
                                                                  :db/cardinality :db.cardinality/many
                                                                  :logseq.property/public? true}}
-                 :pages-and-blocks [{:page {:block/title "page1"}
-                                     :blocks [{:block/title "target"}]}]})
-          block-id (:block/uuid (db-test/find-block-by-content @conn "target"))]
-      (outliner-property/batch-set-property! conn [block-id] :user.property/reproducible-steps ["Step 1" "Step 2" "Step 3"])
-      (is (= #{"Step 1" "Step 2" "Step 3"}
+                 :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                     :blocks [{:block/title (sample "target")}]}]})
+          block-id (:block/uuid (db-test/find-block-by-content @conn (sample "target")))]
+      (outliner-property/batch-set-property! conn [block-id] :user.property/reproducible-steps [(sample "Step 1") (sample "Step 2") (sample "Step 3")])
+      (is (= #{(sample "Step 1") (sample "Step 2") (sample "Step 3")}
              (->> (:user.property/reproducible-steps (d/entity @conn [:block/uuid block-id]))
                   (map db-property/property-value-content)
                   set))
@@ -426,16 +427,16 @@
                 {:properties {:user.property/reproducible-steps {:logseq.property/type :default
                                                                  :db/cardinality :db.cardinality/many
                                                                  :logseq.property/public? true}}
-                 :pages-and-blocks [{:page {:block/title "page1"}
-                                     :blocks [{:block/title "source"
-                                               :build/properties {:user.property/reproducible-steps #{"Step 1" "Step 2" "Step 3"}}}
-                                              {:block/title "target"}]}]})
-          source-values (->> (:user.property/reproducible-steps (db-test/find-block-by-content @conn "source"))
+                 :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                     :blocks [{:block/title (sample "source")
+                                               :build/properties {:user.property/reproducible-steps #{(sample "Step 1") (sample "Step 2") (sample "Step 3")}}}
+                                              {:block/title (sample "target")}]}]})
+          source-values (->> (:user.property/reproducible-steps (db-test/find-block-by-content @conn (sample "source")))
                              (map :db/id)
                              vec)
-          target-id (:block/uuid (db-test/find-block-by-content @conn "target"))]
+          target-id (:block/uuid (db-test/find-block-by-content @conn (sample "target")))]
       (outliner-property/batch-set-property! conn [target-id] :user.property/reproducible-steps source-values)
-      (is (= #{"Step 1" "Step 2" "Step 3"}
+      (is (= #{(sample "Step 1") (sample "Step 2") (sample "Step 3")}
              (->> (:user.property/reproducible-steps (d/entity @conn [:block/uuid target-id]))
                   (map db-property/property-value-content)
                   set))
@@ -446,9 +447,9 @@
                 {:properties {:user.property/reproducible-steps {:logseq.property/type :default
                                                                  :db/cardinality :db.cardinality/many
                                                                  :logseq.property/public? true}}
-                 :pages-and-blocks [{:page {:block/title "page1"}
-                                     :blocks [{:block/title "target"}]}]})
-          block-id (:block/uuid (db-test/find-block-by-content @conn "target"))]
+                 :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                     :blocks [{:block/title (sample "target")}]}]})
+          block-id (:block/uuid (db-test/find-block-by-content @conn (sample "target")))]
       (is (thrown-with-msg?
            js/Error
            #"Schema validation failed"
@@ -461,13 +462,13 @@
               {:classes {:Cat {}
                          :Project {:build/class-properties [:logseq.property/status]}}
                :pages-and-blocks
-               [{:page {:block/title "page1"}
+               [{:page {:block/title (sample "page1")}
                  :blocks [{:block/title ""}
-                          {:block/title "cat task" :build/tags [:Cat]}
-                          {:block/title "project task" :build/tags [:Project]}]}]})
-        page1 (:block/uuid (db-test/find-page-by-title @conn "page1"))
+                          {:block/title (sample "cat task") :build/tags [:Cat]}
+                          {:block/title (sample "project task") :build/tags [:Project]}]}]})
+        page1 (:block/uuid (db-test/find-page-by-title @conn (sample "page1")))
         [empty-task cat-task project]
-        (map #(:block/uuid (db-test/find-block-by-content @conn %)) ["" "cat task" "project task"])]
+        (map #(:block/uuid (db-test/find-block-by-content @conn %)) ["" (sample "cat task") (sample "project task")])]
 
     (outliner-property/batch-set-property! conn [empty-task] :logseq.property/status :logseq.property/status.doing)
     (is (= [:logseq.class/Task]
@@ -500,12 +501,12 @@
         (let [conn (db-test/create-conn-with-blocks
                     {:classes {:Work {:build/class-extends [:logseq.class/Task]}}
                      :pages-and-blocks
-                     [{:page {:block/title "plain page"}}
-                      {:page {:block/title "work page" :build/tags [:Work]}
-                       :blocks [{:block/title "work block" :build/tags [:Work]}]}]})
-              plain-page (:block/uuid (db-test/find-page-by-title @conn "plain page"))
-              work-page (:block/uuid (db-test/find-page-by-title @conn "work page"))
-              work-block (:block/uuid (db-test/find-block-by-content @conn "work block"))]
+                     [{:page {:block/title (sample "plain page")}}
+                      {:page {:block/title (sample "work page") :build/tags [:Work]}
+                       :blocks [{:block/title (sample "work block") :build/tags [:Work]}]}]})
+              plain-page (:block/uuid (db-test/find-page-by-title @conn (sample "plain page")))
+              work-page (:block/uuid (db-test/find-page-by-title @conn (sample "work page")))
+              work-block (:block/uuid (db-test/find-block-by-content @conn (sample "work block")))]
           (outliner-property/batch-set-property! conn [plain-page] property-id value)
           (is (= #{:logseq.class/Task :logseq.class/Page}
                  (tag-idents conn plain-page))
@@ -527,18 +528,18 @@
         prop (d/entity @conn :logseq.property/description)]
     (is (thrown-with-msg? js/Error #"Built-in.*can't be modified"
                           (db-test/silence-stderr
-                           (outliner-property/batch-set-property! conn [(:db/id placeholder)] (:db/ident prop) "hacked"))))))
+                           (outliner-property/batch-set-property! conn [(:db/id placeholder)] (:db/ident prop) (sample "hacked")))))))
 
 (deftest batch-remove-property!
   (let [conn (db-test/create-conn-with-blocks
               {:classes {:C1 {}}
                :pages-and-blocks
-               [{:page {:block/title "page1"}
-                 :blocks [{:block/title "item 1" :build/properties {:logseq.property/order-list-type "number"}}
-                          {:block/title "item 2" :build/properties {:logseq.property/order-list-type "number"}}]}]})
-        block-ids (map #(-> (db-test/find-block-by-content @conn %) :block/uuid) ["item 1" "item 2"])
+               [{:page {:block/title (sample "page1")}
+                 :blocks [{:block/title (sample "item 1") :build/properties {:logseq.property/order-list-type "number"}}
+                          {:block/title (sample "item 2") :build/properties {:logseq.property/order-list-type "number"}}]}]})
+        block-ids (map #(-> (db-test/find-block-by-content @conn %) :block/uuid) [(sample "item 1") (sample "item 2")])
         _ (outliner-property/batch-remove-property! conn block-ids :logseq.property/order-list-type)
-        updated-blocks (map #(db-test/find-block-by-content @conn %) ["item 1" "item 2"])]
+        updated-blocks (map #(db-test/find-block-by-content @conn %) [(sample "item 1") (sample "item 2")])]
     (is (= [nil nil]
            (map :logseq.property/order-list-type updated-blocks))
         "Property values are batch removed")
@@ -546,7 +547,7 @@
     (is (thrown-with-msg?
          js/Error
          #"Can't remove private"
-         (outliner-property/batch-remove-property! conn [(:db/id (db-test/find-page-by-title @conn "page1"))] :block/tags)))
+         (outliner-property/batch-remove-property! conn [(:db/id (db-test/find-page-by-title @conn (sample "page1")))] :block/tags)))
 
     (is (thrown-with-msg?
          js/Error
@@ -563,9 +564,9 @@
 
 (deftest add-existing-values-to-closed-values!
   (let [conn (db-test/create-conn-with-blocks
-              [{:page {:block/title "page1"}
-                :blocks [{:block/title "b1" :build/properties {:num 1}}
-                         {:block/title "b2" :build/properties {:num 2}}]}])
+              [{:page {:block/title (sample "page1")}
+                :blocks [{:block/title (sample "b1") :build/properties {:num 1}}
+                         {:block/title (sample "b2") :build/properties {:num 2}}]}])
         values (map (fn [d] (:block/uuid (d/entity @conn (:v d)))) (d/datoms @conn :avet :user.property/num))
         _ (outliner-property/add-existing-values-to-closed-values! conn :user.property/num values)]
     (is (= [1 2]
@@ -576,12 +577,12 @@
               {:properties {:user.property/reproducible-steps {:logseq.property/type :default
                                                                :db/cardinality :db.cardinality/many
                                                                :logseq.property/public? true}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "target"}]}]})
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "target")}]}]})
         property (d/entity @conn :user.property/reproducible-steps)
-        block (db-test/find-block-by-content @conn "target")
+        block (db-test/find-block-by-content @conn (sample "target"))
         block-uuid (:block/uuid block)]
-    (outliner-property/batch-set-property! conn [block-uuid] :user.property/reproducible-steps ["Step 1"])
+    (outliner-property/batch-set-property! conn [block-uuid] :user.property/reproducible-steps [(sample "Step 1")])
     (let [generated-value (first (:user.property/reproducible-steps (d/entity @conn [:block/uuid block-uuid])))
           value-uuid (:block/uuid generated-value)]
       (is (= (:db/id block) (:db/id (:block/parent generated-value))))
@@ -592,7 +593,7 @@
                (set (map :db/id (:block/closed-value-property closed-value)))))
         (is (= (:db/id property) (:db/id (:block/parent closed-value))))
         (is (= (:db/id property) (:db/id (:block/page closed-value))))
-        (is (= "Step 1" (db-property/closed-value-content closed-value)))
+        (is (= (sample "Step 1") (db-property/closed-value-content closed-value)))
 
         (outliner-core/delete-blocks! conn [(d/entity @conn [:block/uuid block-uuid])] {})
         (is (some? (d/entity @conn [:block/uuid value-uuid])))))))
@@ -627,10 +628,10 @@
       (let [b (first (d/q '[:find [(pull ?b [*]) ...] :where [?b :logseq.property/value 2]] @conn))
             _ (outliner-property/upsert-closed-value! conn :user.property/num {:id (:block/uuid b)
                                                                                :value 4
-                                                                               :description "choice 4"})
+                                                                               :description (sample "choice 4")})
             updated-b (d/entity @conn [:block/uuid (:block/uuid b)])]
         (is (= 4 (db-property/closed-value-content updated-b)))
-        (is (= "choice 4" (db-property/property-value-content (:logseq.property/description updated-b))))))))
+        (is (= (sample "choice 4") (db-property/property-value-content (:logseq.property/description updated-b))))))))
 
 (deftest delete-closed-value!
   (let [closed-value-uuid (random-uuid)
@@ -640,14 +641,14 @@
                                                             {:uuid used-closed-value-uuid :value "bar"}]
                                       :logseq.property/type :default}}
                :pages-and-blocks
-               [{:page {:block/title "page1"}
-                 :blocks [{:block/title "b1" :user.property/default [:block/uuid used-closed-value-uuid]}]}]})
-        _ (assert (:user.property/default (db-test/find-block-by-content @conn "b1")))
+               [{:page {:block/title (sample "page1")}
+                 :blocks [{:block/title (sample "b1") :user.property/default [:block/uuid used-closed-value-uuid]}]}]})
+        _ (assert (:user.property/default (db-test/find-block-by-content @conn (sample "b1"))))
         property-id (:db/id (d/entity @conn :user.property/default))
         closed-value-id (:db/id (d/entity @conn [:block/uuid closed-value-uuid]))
         child-uuid (random-uuid)
         _ (d/transact! conn [{:block/uuid child-uuid
-                              :block/title "closed value child"
+                              :block/title (sample "closed value child")
                               :block/page property-id
                               :block/parent closed-value-id
                               :block/order "a0"}])
@@ -679,10 +680,10 @@
               {:classes {:c1 {:build/class-properties [:p1]}
                          :c2 {:build/class-properties [:p2 :p3]}}
                :pages-and-blocks
-               [{:page {:block/title "p1"}
-                 :blocks [{:block/title "o1"
+               [{:page {:block/title (sample "p1")}
+                 :blocks [{:block/title (sample "o1")
                            :build/tags [:c1 :c2]}]}]})
-        block (db-test/find-block-by-content @conn "o1")]
+        block (db-test/find-block-by-content @conn (sample "o1"))]
     (is (= [:user.property/p1 :user.property/p2 :user.property/p3]
            (map :db/ident (:classes-properties (outliner-property/get-block-classes-properties @conn (:db/id block))))))))
 
@@ -801,10 +802,10 @@
               {:properties {:authors {:logseq.property/type :node
                                       :db/cardinality :db.cardinality/many}}
                :classes {:Paper {:build/class-properties [:authors]}}
-               :pages-and-blocks [{:page {:block/title "page1"}
-                                   :blocks [{:block/title "paper1"
+               :pages-and-blocks [{:page {:block/title (sample "page1")}
+                                   :blocks [{:block/title (sample "paper1")
                                              :build/tags [:Paper]}]}]})
-        paper1 (db-test/find-block-by-content @conn "paper1")
+        paper1 (db-test/find-block-by-content @conn (sample "paper1"))
         positioned-properties (outliner-property/get-block-positioned-properties @conn (:db/id paper1) :block-below)
         positioned-idents (set (map :db/ident positioned-properties))]
     (is (contains? positioned-idents :user.property/authors))))
