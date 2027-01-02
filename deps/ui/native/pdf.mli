@@ -53,6 +53,7 @@ type view = {
   rev : int;
 }
 val asset_signal : Lui_ui.ui_context -> Model.pdf_asset option Signal.signal
+val close_viewer : unit -> unit
 val popout_mode : unit -> bool
 val inline_workspace_width : float -> float
 val await_writes : unit -> unit Js.Promise.t

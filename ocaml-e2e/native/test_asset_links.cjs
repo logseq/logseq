@@ -160,14 +160,15 @@ function copyPdf(fixture, uuid) {
     join(assets, uuid + '.pdf'));
 }
 
-for (const [subject, pdf, local, failure] of [
+for (const [subject, pdf, local, failure, modifiers = ['Shift']] of [
   ['a website', false, false],
   ['an external PDF without a local copy', true, false],
   ['an unrelated PDF URL despite a local copy', true, true],
   ['a matching PDF URL returning 404', true, false, 404],
+  ['a matching PDF URL returning 404', true, false, 404, ['Shift', 'Meta']],
   ['a matching PDF URL returning HTML', true, false, 200],
 ]) {
-  test('Shift-click opens ' + subject + ' in a browser split', { skip: process.platform !== 'darwin' }, async t => {
+  test(modifiers.join('-') + '-click opens ' + subject + ' in a browser split', { skip: process.platform !== 'darwin' }, async t => {
     const hits = [];
     const server = createServer((req, res) => {
       hits.push(req.url);
@@ -197,7 +198,7 @@ for (const [subject, pdf, local, failure] of [
       const link = await waitFor(subject, 5000, async () =>
         (await nodes()).find(n => pdf ? n.text === 'Remote paper' : n.identifier?.startsWith('link-hover-')));
       const route = (await state()).route;
-      await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
+      await input('click', { target: { id: link.id }, modifiers });
       await waitFor('document loaded inside a new pane', 5000, async () =>
         hits.filter(hit => hit === path).length >= (failure ? 2 : 1)
         && (await nodes()).some(n => n.identifier === 'browser-3-webview'));
@@ -234,15 +235,15 @@ test('a matching remote PDF opens in the reader without creating a graph asset',
     t.after(() => { server.closeAllConnections(); server.close(); });
     await withHost(async fixture => {
       const { repo, journal, nodes, input } = await journalEditor(fixture);
-      const url = 'http://127.0.0.1:' + server.address().port + path + '#page=1';
+      const url = 'http://127.0.0.1:' + server.address().port + path + '#zoom=100&page=2';
       await remotePdf(fixture, repo, journal, url, uuid);
       const link = await waitFor('PDF link', 5000, async () => (await nodes()).find(n => n.text === 'Remote paper'));
       await input('click', { target: { id: link.id } });
-      await waitFor('remote PDF in native reader', 5000, async () =>
-        (await nodes()).some(n => n.identifier === 'native-pdf-page-input'));
-      await input('click', { target: { identifier: 'native-pdf-action-next' } });
-      await waitFor('second page', 5000, async () =>
+      await waitFor('linked page of the remote PDF', 5000, async () =>
         (await nodes()).some(n => n.identifier === 'native-pdf-page-input' && n.text === '2'));
+      await input('click', { target: { identifier: 'native-pdf-action-prev' } });
+      await waitFor('first page', 5000, async () =>
+        (await nodes()).some(n => n.identifier === 'native-pdf-page-input' && n.text === '1'));
       assert.deepEqual(hits, [path]);
       const dir = dirname(fixture.socketPath);
       assert.equal(existsSync(join(dir, 'graphs', 'Demo', 'assets', uuid + '.pdf')), false);

@@ -1137,6 +1137,9 @@ let pdf_requires_browser uuid url =
 let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
   match b.block_asset_url with
   | Some url when pdf_requires_browser uuid url -> Plugin_slots.open_link ~shift url
+  | Some url when shift && mod_click && http_media_url url
+                  && not (local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext)) ->
+      Pdf_assets.open_pdf_file ~shift ~uuid ~ext ~b
   | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
   | _ -> Pdf_assets.open_pdf_file ~shift ~uuid ~ext ~b
 

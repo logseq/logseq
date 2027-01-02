@@ -3873,11 +3873,23 @@ let test_pdf_asset_link () =
             (!windows = 1 && current_uuid () = None
              && Runtime.signal_get layout.layout = original);
           let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
-          Platform.emit_event "auxclick"
-            (Js.Json.JObject
-               [ "nodeId", Js.Json.JNumber (float_of_int id)
-               ; "target", target
-               ; "button", Js.Json.JNumber 1. ]);
+          let middle_click () =
+            Platform.emit_event "auxclick"
+              (Js.Json.JObject
+                 [ "nodeId", Js.Json.JNumber (float_of_int id)
+                 ; "target", target
+                 ; "button", Js.Json.JNumber 1. ]) in
+          layout.enabled <- false;
+          middle_click ();
+          check "Without Layout the PDF replaces the only pane"
+            (match (Layout_model.active (Runtime.signal_get layout.layout)).root with
+             | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+             | Split _ -> false);
+          Pdf.close_viewer ();
+          check "Closing a failed PDF restores the source pane without closing its window"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original);
+          layout.enabled <- true;
+          middle_click ();
           let after = Runtime.signal_get layout.layout in
           check "Middle-click opens a dedicated PDF tab without a new window"
             (!windows = 1 && after.active_ws <> original.active_ws

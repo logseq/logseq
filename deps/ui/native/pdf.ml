@@ -217,12 +217,16 @@ let close_viewer () =
   if popout_mode () then Host.request_window_close ()
   else
     match !Layout_state.st_ref with
-    | Some st when (match Layout_model.leaves
-        (Layout_model.active (Runtime.signal_get st.layout)).root with
-      | {payload = Layout_model.Pdf _; _} :: _ -> true
-      | _ -> false) ->
-        !Cmdk_state.workspace_close_hook ()
-    | _ -> Pdf_state.set_current None
+    | None -> Pdf_state.set_current None
+    | Some st ->
+        let layout = Runtime.signal_get st.layout in
+        match Layout_model.leaves (Layout_model.active layout).root with
+        | [{ payload = Pdf _; back; _ }] ->
+            if back <> [] || List.length layout.workspaces = 1 then
+              Option.iter Ui_services.nav_set_hash (Layout_state.discard_current st)
+            else Layout_state.close_workspace st layout.active_ws
+        | { payload = Pdf _; leaf_id; _ } :: _ -> Layout_state.close_leaf st leaf_id
+        | _ -> Pdf_state.set_current None
 
 
 (* The inline PDF and workspace are the two children of the native pane row.
@@ -645,6 +649,12 @@ let page_entry ~page_count input =
     | Some n -> Some (min n page_count)
     | None -> Some page_count
 
+let linked_page url =
+  Option.bind (Uri.fragment (Uri.of_string url)) (fun fragment ->
+    match List.assoc_opt "page" (Uri.query_of_encoded fragment) with
+    | Some [value] -> page_entry ~page_count:max_int value
+    | _ -> None)
+
 let persist_scale s =
   if String.trim s = "" then invalid_arg "PDF scale must not be empty";
   update_view (fun v -> { v with scale = s });
@@ -1020,12 +1030,11 @@ let load_view (a : Model.pdf_asset) =
        Pdf_state.ref_hl := None;
        let ref_hl = Option.bind highlight highlight_jump in
        let page =
-         match highlight with
-         | Some hl -> hl.hl_page
-         | None -> (
-             match launch_page with
-             | Some page when page > 0 -> page
-             | _ -> Option.value page_opt ~default:1)
+         match highlight, launch_page, Option.bind remote linked_page with
+         | Some hl, _, _ -> hl.hl_page
+         | _, Some page, _ when page > 0 -> page
+         | _, _, Some page -> page
+         | _ -> Option.value page_opt ~default:1
        in
        set_view
          (Some
