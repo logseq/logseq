@@ -1,7 +1,7 @@
 module Lui_text = Host_platform.Text
-type ink = { r : int; g : int; b : int; }
+type ink = Lui_scene.color
 val prepare :
-  ?ink:string ->
+  ?ink:Lui_scene.color ->
   ?font_size:float ->
   dark:bool -> tex:string -> display:bool -> unit -> ((unit -> Lui_scene.image), string) result
 val pointer_hit :

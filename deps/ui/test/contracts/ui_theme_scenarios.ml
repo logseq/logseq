@@ -313,7 +313,33 @@ let run () =
     check_min_contrast (mode_name ^ ".danger_text on danger_bg_hover")
       ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_text danger_bg_hover;
     check_min_contrast (mode_name ^ ".danger_foreground on danger")
-      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_fg c.danger
+      ~min:Ui_theme.Contrast.wcag_aa_normal_text danger_fg c.danger;
+    (* Every canonical Plugin_ui semantic color must map through Ui_theme
+       and emit both --lui-* and --color-* custom properties in both modes. *)
+    List.iter
+      (fun token ->
+        eqs (mode_name ^ ".semantic_color_var " ^ token)
+          (Option.value (Ui_theme.semantic_color_var token) ~default:"<none>")
+          ("var(--lui-" ^ token ^ ")");
+        check (mode_name ^ " emits --lui-" ^ token)
+          (find ("--lui-" ^ token) snap.vars <> None);
+        eqs (mode_name ^ " emits --color-" ^ token)
+          (Option.value (find ("--color-" ^ token) snap.vars) ~default:"<none>")
+          ("var(--lui-" ^ token ^ ")"))
+      Plugin_ui.semantic_colors;
+    check (mode_name ^ " rejects unknown semantic_color_var")
+      (Ui_theme.semantic_color_var "muted-fg" = None
+       && Ui_theme.semantic_color_var "text-primary" = None
+       && Ui_theme.semantic_color_var "surface-elevated" = None);
+    (* Status foreground tokens calibrated for WCAG 2.1 AA normal-text contrast *)
+    List.iter
+      (fun (bg_var, fg_var) ->
+        check_min_contrast (mode_name ^ "." ^ fg_var ^ " on " ^ bg_var)
+          ~min:Ui_theme.Contrast.wcag_aa_normal_text (var_of fg_var) (var_of bg_var))
+      [ "--lui-success", "--lui-success-foreground"
+      ; "--lui-warning", "--lui-warning-foreground"
+      ; "--lui-error", "--lui-error-foreground"
+      ]
   in
   check_mode_contrast "light" light;
   check_mode_contrast "dark" dark;

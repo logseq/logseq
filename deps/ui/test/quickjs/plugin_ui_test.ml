@@ -100,12 +100,65 @@ let () =
          obj ["type", str "divider"];
        |]];
      |]]) true;
+  let check_invalid_color name json expected =
+    match Plugin_ui.decode json with
+    | Error (Plugin_ui.Invalid_color actual) when actual = expected ->
+        incr pass_count; Printf.printf "PASS %s (ui:invalid-color:%s)\n%!" name actual
+    | Error error ->
+        failwith (name ^ ": expected Invalid_color " ^ expected ^ ", got " ^ Plugin_ui.error_name error)
+    | Ok _ -> failwith (name ^ ": decode should have failed with Invalid_color " ^ expected)
+  in
   check_decode "valid hex color"
     (obj ["type", str "text"; "content", str "x"; "color", str "#ff0080aa"]) true;
+  check_decode "valid 6-digit hex color"
+    (obj ["type", str "text"; "content", str "x"; "color", str "#12abEF"]) true;
+  check_decode "valid transparent color"
+    (obj ["type", str "text"; "content", str "x"; "color", str "transparent"]) true;
   check_decode "valid token color"
-    (obj ["type", str "text"; "content", str "x"; "color", str "accent-11"]) true;
-  check_decode "invalid color rejected"
-    (obj ["type", str "text"; "content", str "x"; "color", str "red;evil"]) false;
+    (obj ["type", str "text"; "content", str "x"; "color", str "accent"]) true;
+  List.iter (fun token ->
+    check_decode ("canonical semantic token text: " ^ token)
+      (obj ["type", str "text"; "content", str "x"; "color", str token]) true;
+    check_decode ("canonical semantic token column: " ^ token)
+      (obj ["type", str "column"; "background", str token; "borderColor", str token; "children", Json.Array [||]]) true;
+    check_decode ("canonical semantic token circle: " ^ token)
+      (obj ["type", str "circle"; "diameter", num 12.; "fill", str token; "stroke", str token]) true;
+    check_decode ("canonical semantic token math: " ^ token)
+      (obj ["type", str "math"; "tex", str "x"; "color", str token]) true)
+    Plugin_ui.semantic_colors;
+  List.iter (fun bad ->
+    check_invalid_color ("text rejects invalid color: " ^ bad)
+      (obj ["type", str "text"; "content", str "x"; "color", str bad]) bad;
+    check_invalid_color ("column background rejects invalid color: " ^ bad)
+      (obj ["type", str "column"; "background", str bad; "children", Json.Array [||]]) bad;
+    check_invalid_color ("column borderColor rejects invalid color: " ^ bad)
+      (obj ["type", str "column"; "borderColor", str bad; "children", Json.Array [||]]) bad;
+    check_invalid_color ("canvas background rejects invalid color: " ^ bad)
+      (obj ["type", str "canvas"; "background", str bad; "children", Json.Array [||]]) bad;
+    check_invalid_color ("circle fill rejects invalid color: " ^ bad)
+      (obj ["type", str "circle"; "diameter", num 12.; "fill", str bad]) bad;
+    check_invalid_color ("circle stroke rejects invalid color: " ^ bad)
+      (obj ["type", str "circle"; "diameter", num 12.; "fill", str "accent"; "stroke", str bad]) bad;
+    check_invalid_color ("path stroke rejects invalid color: " ^ bad)
+      (obj ["type", str "canvas"; "children", Json.Array [|
+         obj ["type", str "path"; "key", str "edge"; "x", num 0.; "y", num 0.;
+           "commands", Json.Array [| move 0. 0.; line 1. 1. |];
+           "stroke", str bad; "strokeWidth", num 2.]
+       |]]) bad;
+    check_invalid_color ("math color rejects invalid color: " ^ bad)
+      (obj ["type", str "math"; "tex", str "x"; "color", str bad]) bad;
+    check_invalid_color ("rich-text background rejects invalid color: " ^ bad)
+      (obj ["type", str "rich-text"; "runs", Json.Array [|
+         obj ["kind", str "text"; "text", str "tag"; "background", str bad]
+       |]]) bad)
+    ["red;evil"; "muted-fg"; "text-primary"; "surface-elevated"; "accent-11";
+     "accent-1"; "#fff"; "#12345"; "#1234567"; "#gggggg"; ""; "red";
+     "hsl(var(--background))"];
+  (match Plugin_ui.decode (obj ["type", str "text"; "content", str "x"; "color", num 42.]) with
+   | Error (Plugin_ui.Invalid_field "color") ->
+       incr pass_count; Printf.printf "PASS text rejects non-string color\n%!"
+   | Error error -> failwith ("text non-string color: unexpected " ^ Plugin_ui.error_name error)
+   | Ok _ -> failwith "text non-string color should fail");
   check_decode "link https"
     (obj ["type", str "link"; "label", str "x"; "url", str "https://example.com"]) true;
   check_decode "link javascript scheme rejected"
@@ -240,7 +293,7 @@ let () =
   check_decode "canvas layer with all four shape kinds"
     (obj ["type", str "canvas"; "children", Json.Array [|
        canvas_layer "graph" [|
-         shape_circle 10. 20. 8. ["fill", str "#112233"; "stroke", str "accent-9"; "strokeWidth", num 2.];
+         shape_circle 10. 20. 8. ["fill", str "#112233"; "stroke", str "accent"; "strokeWidth", num 2.];
          shape_circle 40. 20. 5. ["stroke", str "#445566"];
          shape_rect 0. 0. 80. 40. ["fill", str "surface-raised"];
          shape_rect 90. 10. 60. 30. ["radius", num 6.; "fill", str "#ffffff"; "stroke", str "#000000"; "strokeWidth", num 1.5];
@@ -430,7 +483,7 @@ let () =
     (obj ["type", str "canvas"; "children", Json.Array [||]; "panEnabled", num 0.]) false;
   check_decode "canvas input props valid"
     (obj ["type", str "canvas"; "children", Json.Array [||];
-       "background", str "accent-1"; "offsetX", num 12.5; "offsetY", num (-4.);
+       "background", str "surface"; "offsetX", num 12.5; "offsetY", num (-4.);
        "scale", num 1.25; "onPointer", cb 6.]) true;
   check_decode "canvas rejects zero scale"
     (obj ["type", str "canvas"; "children", Json.Array [||]; "scale", num 0.]) false;
@@ -787,6 +840,207 @@ let () =
    | Error error ->
        failwith ("container callbacks enumerated: " ^ Plugin_ui.error_name error));
 
+
+  (* date-picker contract validation *)
+  let dp fields = obj (("type", str "date-picker") :: fields) in
+  check_one "date-picker unset value" (dp ["onPick", cb 1.]) true;
+  check_one "date-picker null value" (dp ["value", Json.Null; "onPick", cb 1.]) true;
+  check_one "date-picker valid date" (dp ["value", str "2026-04-15"; "onPick", cb 1.]) true;
+  check_one "date-picker min year boundary 1000-01-01" (dp ["value", str "1000-01-01"; "onPick", cb 1.]) true;
+  check_one "date-picker max year boundary 9999-12-31" (dp ["value", str "9999-12-31"; "onPick", cb 1.]) true;
+  check_one "date-picker year 0999 rejected" (dp ["value", str "0999-12-31"; "onPick", cb 1.]) false;
+  check_one "date-picker year 10000 rejected" (dp ["value", str "10000-01-01"; "onPick", cb 1.]) false;
+  check_one "date-picker leap day 2024" (dp ["value", str "2024-02-29"; "onPick", cb 1.]) true;
+  check_one "date-picker century leap day 2000" (dp ["value", str "2000-02-29"; "onPick", cb 1.]) true;
+  check_one "date-picker non-leap century 1900 rejected" (dp ["value", str "1900-02-29"; "onPick", cb 1.]) false;
+  check_one "date-picker non-leap 2026-02-29 rejected" (dp ["value", str "2026-02-29"; "onPick", cb 1.]) false;
+  check_one "date-picker feb 30 rejected" (dp ["value", str "2026-02-30"; "onPick", cb 1.]) false;
+  check_one "date-picker apr 31 rejected" (dp ["value", str "2026-04-31"; "onPick", cb 1.]) false;
+  check_one "date-picker month 13 rejected" (dp ["value", str "2026-13-01"; "onPick", cb 1.]) false;
+  check_one "date-picker month 00 rejected" (dp ["value", str "2026-00-10"; "onPick", cb 1.]) false;
+  check_one "date-picker day 00 rejected" (dp ["value", str "2026-04-00"; "onPick", cb 1.]) false;
+  check_one "date-picker year 0000 rejected" (dp ["value", str "0000-01-01"; "onPick", cb 1.]) false;
+  check_one "date-picker year 0099 rejected" (dp ["value", str "0099-01-01"; "onPick", cb 1.]) false;
+  check_one "date-picker unpadded date rejected" (dp ["value", str "2026-4-5"; "onPick", cb 1.]) false;
+  check_one "date-picker empty string rejected" (dp ["value", str ""; "onPick", cb 1.]) false;
+  check_one "date-picker unicode suffix rejected" (dp ["value", str ("2026-04-15" ^ U.chinese); "onPick", cb 1.]) false;
+  check_one "date-picker non-string value rejected" (dp ["value", num 20260415.; "onPick", cb 1.]) false;
+  check_one "date-picker time rejected when includeTime false"
+    (dp ["value", str "2026-04-15T09:30"; "onPick", cb 1.]) false;
+  check_one "date-picker date accepted when includeTime true"
+    (dp ["value", str "2026-04-15"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker valid datetime 00:00"
+    (dp ["value", str "2026-04-15T00:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker valid datetime 23:59"
+    (dp ["value", str "2026-04-15T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker DST spring-forward wall-clock datetime accepted"
+    (dp ["value", str "2027-03-14T02:30"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker min/max boundary datetimes accepted"
+    (dp ["value", str "1000-01-01T00:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker max boundary datetime accepted"
+    (dp ["value", str "9999-12-31T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker year 0999 datetime rejected"
+    (dp ["value", str "0999-12-31T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  (match Plugin_ui.parse_date_picker_value ~include_time:true "2027-03-14T02:30" with
+   | Some (2027, 3, 14, 2, 30) ->
+       incr pass_count; Printf.printf "PASS date-picker civil parser retains DST gap fields\n%!"
+   | _ -> failwith "date-picker civil parser failed on 2027-03-14T02:30");
+  check_one "date-picker hour 24 rejected"
+    (dp ["value", str "2026-04-15T24:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker hour 25 rejected"
+    (dp ["value", str "2026-04-15T25:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker minute 60 rejected"
+    (dp ["value", str "2026-04-15T12:60"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker space separator rejected"
+    (dp ["value", str "2026-04-15 12:30"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker seconds rejected"
+    (dp ["value", str "2026-04-15T12:30:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker invalid date with valid time rejected"
+    (dp ["value", str "2026-02-30T09:30"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  check_one "date-picker non-boolean includeTime rejected"
+    (dp ["includeTime", str "true"; "onPick", cb 1.]) false;
+  check_one "date-picker missing onPick rejected"
+    (dp ["value", str "2026-04-15"]) false;
+  check_one "date-picker malformed onPick rejected"
+    (dp ["onPick", str "hack"]) false;
+  check_one "date-picker malformed onClear rejected"
+    (dp ["onPick", cb 1.; "onClear", Json.Null]) false;
+  check_one "date-picker unknown key rejected"
+    (dp ["onPick", cb 1.; "extra", str "nope"]) false;
+  (match Plugin_ui.decode (dp ["value", str "2026-02-30"; "onPick", cb 1.]) with
+   | Error (Plugin_ui.Invalid_field "value") ->
+       incr pass_count; Printf.printf "PASS date-picker invalid value error code\n%!"
+   | Ok _ -> failwith "date-picker invalid value should have failed"
+   | Error error -> failwith ("date-picker invalid value wrong error: " ^ Plugin_ui.error_name error));
+  (match Plugin_ui.decode (dp ["onPick", cb 31.]) with
+   | Ok tree when Plugin_ui.callbacks tree = [31] ->
+       incr pass_count; Printf.printf "PASS date-picker callbacks without onClear\n%!"
+   | Ok _ -> failwith "date-picker callbacks without onClear mismatch"
+   | Error error -> failwith ("date-picker callbacks without onClear: " ^ Plugin_ui.error_name error));
+  (match Plugin_ui.decode
+     (dp ["value", str "2026-04-15T09:30"; "includeTime", Json.Bool true;
+          "onPick", cb 31.; "onClear", cb 32.]) with
+   | Ok (Plugin_ui.Date_picker { value = Some "2026-04-15T09:30"; include_time = true; on_pick = 31; on_clear = Some 32 } as tree)
+     when Plugin_ui.callbacks tree = [31; 32] ->
+       incr pass_count; Printf.printf "PASS date-picker decoded fields and callbacks\n%!"
+   | Ok _ -> failwith "date-picker decoded fields mismatch"
+   | Error error -> failwith ("date-picker decoded fields: " ^ Plugin_ui.error_name error));
+
+  (* keyed node identity and sibling uniqueness *)
+  check_decode "keyed text valid"
+    (obj ["type", str "text"; "key", str "card-1"; "content", str "hello"]) true;
+  check_decode "keyed column, row, grid, divider, block valid"
+    (obj ["type", str "column"; "key", str "root"; "children", Json.Array [|
+       obj ["type", str "row"; "key", str "r1"; "children", Json.Array [|
+         obj ["type", str "text"; "key", str "t1"; "content", str "a"];
+         obj ["type", str "divider"; "key", str "d1"];
+       |]];
+       obj ["type", str "grid"; "key", str "g1"; "columns", num 2.; "children", Json.Array [|
+         obj ["type", str "block"; "key", str "b1"; "uuid", str "00000000-0000-0000-0000-000000000099"];
+         obj ["type", str "spacer"; "key", str "s1"; "size", num 8.];
+       |]];
+     |]]) true;
+  check_decode "keyed Unicode sibling key within 128 UTF-8 bytes"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str (U.chinese ^ "-" ^ U.woman_technologist_medium); "content", str "u"];
+       obj ["type", str "text"; "key", str U.hebrew; "content", str "h"];
+     |]]) true;
+  check_decode "mixed keyed and unkeyed siblings valid"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "content", str "header"];
+       obj ["type", str "text"; "key", str "card-1"; "content", str "one"];
+       obj ["type", str "text"; "key", str "card-2"; "content", str "two"];
+       obj ["type", str "divider"];
+     |]]) true;
+  check_decode "same key allowed in separate containers and nested child"
+    (obj ["type", str "row"; "children", Json.Array [|
+       obj ["type", str "column"; "key", str "col-1"; "children", Json.Array [|
+         obj ["type", str "text"; "key", str "shared"; "content", str "a"];
+         obj ["type", str "text"; "key", str "col-1"; "content", str "nested-same"];
+       |]];
+       obj ["type", str "column"; "key", str "col-2"; "children", Json.Array [|
+         obj ["type", str "text"; "key", str "shared"; "content", str "b"];
+       |]];
+     |]]) true;
+  let check_invalid_key name json =
+    match Plugin_ui.decode json with
+    | Error (Plugin_ui.Invalid_field "key") ->
+        incr pass_count; Printf.printf "PASS %s (ui:invalid-key)\n%!" name
+    | Error error ->
+        failwith (name ^ ": expected ui:invalid-key, got " ^ Plugin_ui.error_name error)
+    | Ok _ ->
+        failwith (name ^ ": decode should have failed with ui:invalid-key")
+  in
+  check_invalid_key "empty node key rejected"
+    (obj ["type", str "text"; "key", str ""; "content", str "x"]);
+  check_invalid_key "control char node key rejected"
+    (obj ["type", str "text"; "key", str "card\n1"; "content", str "x"]);
+  check_invalid_key "DEL char node key rejected"
+    (obj ["type", str "text"; "key", str "card\x7f1"; "content", str "x"]);
+  check_invalid_key "overlong ASCII node key rejected"
+    (obj ["type", str "text"; "key", str (String.make 129 'k'); "content", str "x"]);
+  check_invalid_key "overlong UTF-8 node key rejected"
+    (obj ["type", str "text"; "key", str (String.concat "" (List.init 43 (fun _ -> "中"))); "content", str "x"]);
+  check_invalid_key "non-string node key rejected"
+    (obj ["type", str "text"; "key", num 1.; "content", str "x"]);
+  check_invalid_key "column rejects duplicate sibling keys"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "dup"; "content", str "a"];
+       obj ["type", str "text"; "key", str "dup"; "content", str "b"];
+     |]]);
+  check_invalid_key "row rejects duplicate sibling keys"
+    (obj ["type", str "row"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "dup"; "content", str "a"];
+       obj ["type", str "button"; "key", str "dup"; "label", str "b"; "onPress", cb 1.];
+     |]]);
+  check_invalid_key "grid rejects duplicate sibling keys"
+    (obj ["type", str "grid"; "columns", num 2.; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "cell"; "content", str "1"];
+       obj ["type", str "text"; "key", str "cell"; "content", str "2"];
+     |]]);
+  check_invalid_key "overlay rejects duplicate sibling keys"
+    (obj ["type", str "overlay"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "ov"; "content", str "base"];
+       obj ["type", str "text"; "key", str "ov"; "content", str "top"];
+     |]]);
+  check_invalid_key "button children reject duplicate sibling keys"
+    (obj ["type", str "button"; "label", str "go"; "onPress", cb 1.; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "part"; "content", str "a"];
+       obj ["type", str "text"; "key", str "part"; "content", str "b"];
+     |]]);
+  check_invalid_key "column rejects duplicate key between keyed node and drop-target"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "card-1"; "content", str "a"];
+       obj ["type", str "drop-target"; "key", str "card-1"; "group", str "cards";
+         "child", obj ["type", str "text"; "content", str "b"]];
+     |]]);
+  check_invalid_key "column rejects duplicate drag-source sibling keys"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "drag-source"; "key", str "card-1"; "group", str "cards";
+         "child", obj ["type", str "text"; "content", str "a"]];
+       obj ["type", str "drag-source"; "key", str "card-1"; "group", str "cards";
+         "child", obj ["type", str "text"; "content", str "b"]];
+     |]]);
+  (match Plugin_ui.decode
+     (obj ["type", str "column"; "children", Json.Array [|
+        obj ["type", str "button"; "key", str "save"; "label", str "Save"; "onPress", cb 14.];
+        obj ["type", str "drop-target"; "key", str "slot-1"; "group", str "board";
+          "child", obj ["type", str "text"; "content", str "x"]];
+        obj ["type", str "drag-source"; "key", str "card-1"; "group", str "board";
+          "child", obj ["type", str "text"; "content", str "y"]];
+      |]]) with
+   | Ok (Plugin_ui.Column column) ->
+       let keys = Array.map Plugin_ui.node_key column.children in
+       if keys <> [| Some "save"; Some "slot-1"; Some "card-1" |] then
+         failwith "node_key mismatch on keyed / drop-target / drag-source children";
+       (match Plugin_ui.unwrap_keyed column.children.(0) with
+        | Plugin_ui.Button { label = "Save"; _ } -> ()
+        | _ -> failwith "unwrap_keyed did not unwrap Keyed button");
+       if Plugin_ui.callbacks (Plugin_ui.Column column) <> [14] then
+         failwith "callbacks did not traverse Keyed node";
+       incr pass_count; Printf.printf "PASS keyed node_key, unwrap_keyed, and callbacks\n%!"
+   | Ok _ -> failwith "expected Column"
+   | Error error -> failwith ("keyed metadata decode: " ^ Plugin_ui.error_name error));
   (* select *)
   let opt ?icon ?disabled value label =
     obj (["value", str value; "label", str label]

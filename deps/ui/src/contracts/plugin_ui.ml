@@ -132,6 +132,7 @@ type popover_align = Popover_start | Popover_center | Popover_end
 type split_sizing = Split_fraction of float | Split_first_width of int
 
 type node =
+  | Keyed of { key : string; child : node }
   | Text of { content : string; style : text_style }
   | Navigation of navigation
   | Button of {
@@ -152,6 +153,12 @@ type node =
       on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
+  | Date_picker of {
+      value : string option;
+      include_time : bool;
+      on_pick : callback_ref;
+      on_clear : callback_ref option;
+    }
   | Select of {
       value : string option;
       placeholder : string;
@@ -418,6 +425,31 @@ let max_paint_shapes = 8192
 let max_paint_commands = 16384
 let max_canvas_coordinate = 1e6
 
+let semantic_colors =
+  [ "background"; "foreground"
+  ; "card"; "card-foreground"
+  ; "popover"; "popover-foreground"
+  ; "primary"; "primary-foreground"
+  ; "secondary"; "secondary-foreground"
+  ; "muted"; "muted-foreground"
+  ; "accent"; "accent-foreground"
+  ; "destructive"; "destructive-foreground"
+  ; "success"; "success-foreground"
+  ; "warning"; "warning-foreground"
+  ; "error"; "error-foreground"
+  ; "info"; "info-foreground"
+  ; "surface"; "surface-foreground"
+  ; "surface-raised"; "surface-raised-foreground"
+  ; "border"; "input"; "ring"
+  ]
+
+module String_set = Set.Make (String)
+
+let semantic_color_set = String_set.of_list semantic_colors
+
+let is_hex_digit c =
+  (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+
 type decode_budget = {
   nodes : int ref;
   paint_shapes : int ref;
@@ -428,14 +460,9 @@ let valid_color s =
   let n = String.length s in
   if n = 0 then false
   else if s.[0] = '#' then
-    (n = 7 || n = 9) &&
-    String.for_all (fun c ->
-      (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
-      (String.sub s 1 (n - 1))
+    (n = 7 || n = 9) && String.for_all is_hex_digit (String.sub s 1 (n - 1))
   else
-    (* semantic token names: lowercase letters, digits, '-', must start alpha *)
-    n <= 64 && s.[0] >= 'a' && s.[0] <= 'z' &&
-    String.for_all (fun c -> (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-') s
+    s = "transparent" || String_set.mem s semantic_color_set
 
 let valid_url s =
   (String.starts_with ~prefix:"https://" s || String.starts_with ~prefix:"http://" s)
@@ -461,6 +488,58 @@ let valid_image_source s =
 let valid_dimension = function
   | Json.Number n when Float.floor n = n && n >= 1. && n <= 4096. -> Some (int_of_float n)
   | _ -> None
+
+let min_date_picker_year = 1000
+let max_date_picker_year = 9999
+
+let is_leap_year year =
+  (year mod 4 = 0 && year mod 100 <> 0) || year mod 400 = 0
+
+let days_in_month ~year ~month =
+  match month with
+  | 1 | 3 | 5 | 7 | 8 | 10 | 12 -> 31
+  | 4 | 6 | 9 | 11 -> 30
+  | 2 -> if is_leap_year year then 29 else 28
+  | _ -> 0
+
+let parse_digits s start len =
+  if start < 0 || start + len > String.length s then None
+  else
+    let rec loop index acc =
+      if index = start + len then Some acc
+      else
+        let c = s.[index] in
+        if c >= '0' && c <= '9' then
+          loop (index + 1) ((acc * 10) + (Char.code c - Char.code '0'))
+        else None
+    in
+    loop start 0
+
+let parse_date_picker_value ~include_time s =
+  let len = String.length s in
+  let parse_date () =
+    if len >= 10 && s.[4] = '-' && s.[7] = '-' then
+      match parse_digits s 0 4, parse_digits s 5 2, parse_digits s 8 2 with
+      | Some year, Some month, Some day
+        when year >= min_date_picker_year && year <= max_date_picker_year
+             && month >= 1 && month <= 12
+             && day >= 1 && day <= days_in_month ~year ~month ->
+          Some (year, month, day)
+      | _ -> None
+    else None
+  in
+  if len = 10 then
+    Option.map (fun (year, month, day) -> (year, month, day, 0, 0)) (parse_date ())
+  else if include_time && len = 16 && s.[10] = 'T' && s.[13] = ':' then
+    match parse_date (), parse_digits s 11 2, parse_digits s 14 2 with
+    | Some (year, month, day), Some hour, Some minute
+      when hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 ->
+        Some (year, month, day, hour, minute)
+    | _ -> None
+  else None
+
+let valid_date_picker_value ~include_time s =
+  Option.is_some (parse_date_picker_value ~include_time s)
 
 let overlay_alignment_of_string = function
   | "top-leading" -> Some Top_leading
@@ -837,6 +916,16 @@ let decode_navigation budget kind obj =
       end
   | _ -> Error (Invalid_field "items")
 
+let node_key = function
+  | Keyed { key; _ } -> Some key
+  | Drop_target { target_key; _ } -> Some target_key
+  | Drag_source { source_key; _ } -> Some source_key
+  | _ -> None
+
+let rec unwrap_keyed = function
+  | Keyed { child; _ } -> unwrap_keyed child
+  | node -> node
+
 (* [with_budget] counts nodes against a shared budget reference so deeply
    nested or wide trees fail closed instead of consuming renderer memory *)
 let rec decode_node budget depth json =
@@ -847,30 +936,42 @@ let rec decode_node budget depth json =
     | Json.Object obj -> (
         budget.nodes := !(budget.nodes) - 1;
         match Json.get "type" json with
-        | Some (Json.String kind) -> decode_kind budget depth kind obj
+        | Some (Json.String (("drop-target" | "drag-source") as kind)) ->
+            decode_kind budget depth kind obj
+        | Some (Json.String kind) -> (
+            match List.assoc_opt "key" obj with
+            | None -> decode_kind budget depth kind obj
+            | Some (Json.String key) when valid_canvas_key key -> (
+                let fields = List.filter (fun (field, _) -> field <> "key") obj in
+                match decode_kind budget depth kind fields with
+                | Ok child -> Ok (Keyed { key; child })
+                | Error error -> Error error)
+            | Some _ -> Error (Invalid_field "key"))
         | _ -> Error (Invalid_field "type"))
     | _ -> Error Not_an_object
 
 and decode_children budget depth obj =
   match List.assoc_opt "children" obj with
   | Some (Json.Array items) ->
-      if Array.length items > max_children then Error Resource_limit
+      let count = Array.length items in
+      if count > max_children then Error Resource_limit
       else
-        let out = ref (Ok [||]) in
-        let acc = ref [] in
-        Array.iter
-          (fun child ->
-            match !out with
-            | Error _ -> ()
-            | Ok _ -> (
-                match decode_node budget (depth + 1) child with
-                | Ok node -> acc := node :: !acc
-                | Error error -> out := Error error))
-          items;
-        ignore out;
-        (match !out with
-         | Error error -> Error error
-         | Ok _ -> Ok (Array.of_list (List.rev !acc)))
+        let seen_keys = Hashtbl.create (min 16 count) in
+        let rec loop index acc =
+          if index = count then Ok (Array.of_list (List.rev acc))
+          else
+            match decode_node budget (depth + 1) items.(index) with
+            | Error error -> Error error
+            | Ok node -> (
+                match node_key node with
+                | Some key ->
+                    if Hashtbl.mem seen_keys key then Error (Invalid_field "key")
+                    else (
+                      Hashtbl.add seen_keys key ();
+                      loop (index + 1) (node :: acc))
+                | None -> loop (index + 1) (node :: acc))
+        in
+        loop 0 []
   | _ -> Error (Invalid_field "children")
 
 and decode_children_opt budget depth obj =
@@ -1118,6 +1219,13 @@ and decode_kind budget depth kind obj =
         (match get_string "content" obj with
          | None -> Error (Invalid_field "content")
          | Some content ->
+             let* color =
+               match List.assoc_opt "color" obj with
+               | None -> Ok None
+               | Some (Json.String c) when valid_color c -> Ok (Some c)
+               | Some (Json.String c) -> Error (Invalid_color c)
+               | Some _ -> Error (Invalid_field "color")
+             in
              let* strikethrough = get_bool "strikethrough" false obj in
              let* ellipsis = get_bool "ellipsis" false obj in
              let* max_lines =
@@ -1139,7 +1247,7 @@ and decode_kind budget depth kind obj =
                  size = (match List.assoc_opt "size" obj with Some (Json.Number n) -> Some n | _ -> None);
                  weight = (match List.assoc_opt "weight" obj with Some (Json.Number n) -> Some (int_of_float n) | _ -> None);
                  line_height = (match List.assoc_opt "lineHeight" obj with Some (Json.Number n) when n > 0. && n <= 512. -> Some n | _ -> None);
-                 color = (match List.assoc_opt "color" obj with Some (Json.String c) -> Some c | _ -> None);
+                 color;
                  mono = (match List.assoc_opt "mono" obj with Some (Json.Bool b) -> b | _ -> false);
                  align = (match List.assoc_opt "align" obj with
                    | Some (Json.String ("start" | "center" | "end" as a)) -> Some a
@@ -1150,9 +1258,7 @@ and decode_kind budget depth kind obj =
                  ellipsis;
                }
              in
-             (match style.color with
-              | Some c when not (valid_color c) -> Error (Invalid_color c)
-              | _ -> Ok (Text { content; style })))
+             Ok (Text { content; style }))
   | "shortcut-dock" ->
       finish ["items"; "onSelect"] (decode_navigation budget Shortcut_dock obj)
   | "tab-list" ->
@@ -1441,6 +1547,20 @@ and decode_kind budget depth kind obj =
          | Some _, Ok None -> Error (Invalid_field "onToggle")
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "label"))
+  | "date-picker" ->
+      finish [ "value"; "includeTime"; "onPick"; "onClear" ]
+        (let ( let* ) = Result.bind in
+         let* include_time = get_bool "includeTime" false obj in
+         let* value =
+           match List.assoc_opt "value" obj with
+           | None | Some Json.Null -> Ok None
+           | Some (Json.String s) when valid_date_picker_value ~include_time s -> Ok (Some s)
+           | Some _ -> Error (Invalid_field "value")
+         in
+         let* on_pick = get_callback "onPick" obj in
+         let* on_pick = Option.to_result ~none:(Invalid_field "onPick") on_pick in
+         let* on_clear = get_callback "onClear" obj in
+         Ok (Date_picker { value; include_time; on_pick; on_clear }))
   | "select" ->
       finish [ "value"; "placeholder"; "label"; "disabled"; "options"; "onChange" ]
         (let ( let* ) = Result.bind in
@@ -1720,6 +1840,7 @@ let decode json =
 let rec callbacks node =
   let option_callbacks = function Some slot -> [ slot ] | None -> [] in
   match node with
+  | Keyed { child; _ } -> callbacks child
   | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Media _ | Math _ | Block _ | Circle _ | Rich_text _ -> []
   | Drop_target target -> callbacks target.target_child
   | Drag_source source ->
@@ -1736,6 +1857,7 @@ let rec callbacks node =
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
   | Checkbox checkbox -> [ checkbox.on_toggle ]
+  | Date_picker picker -> picker.on_pick :: option_callbacks picker.on_clear
   | Select select -> [ select.on_change ]
   | Popover popover ->
       popover.on_dismiss :: (callbacks popover.trigger @ callbacks popover.content)

@@ -54,13 +54,20 @@ let shared_asset_path ~asset_dir uri =
     | _ -> None
 
 let theme_math_ink () =
-  let hex_of = function
-    | Some { Lui_scene.r; g; b; _ } -> Some (Printf.sprintf "#%02x%02x%02x" r g b)
-    | None -> None
-  in
-  match hex_of (Theme_vars.color_of "var(--ls-primary-text-color)") with
+  match Theme_vars.color_of "var(--ls-primary-text-color)" with
   | Some _ as ink -> ink
-  | None -> hex_of (Theme_vars.color_of "foreground")
+  | None -> Theme_vars.color_of "foreground"
+
+let resolve_math_ink = function
+  | None -> theme_math_ink ()
+  | Some color -> (
+      match Theme_vars.color_of color with
+      | Some _ as ink -> ink
+      | None -> theme_math_ink ())
+
+let cache_key_of_ink = function
+  | Some { Lui_scene.r; g; b; a } -> Printf.sprintf "#%02x%02x%02x%02x" r g b a
+  | None -> "auto"
 
 let source_of_url url =
   let uri = Uri.of_string url in
@@ -260,13 +267,17 @@ let request_image t store id url max_edge scope =
 
 let request_math t url scope =
   let dark = Theme_vars.current_dark () in
-  let ink = theme_math_ink () in
-  let key = Printf.sprintf "math:%b:%s:%s" dark (Option.value ink ~default:"auto") url in
+  let resource = Native_katex.resource_of_url url in
+  let ink =
+    match resource with
+    | Some (r : Native_katex.resource) -> resolve_math_ink r.ink
+    | None -> theme_math_ink ()
+  in
+  let key = Printf.sprintf "math:%b:%s:%s" dark (cache_key_of_ink ink) url in
   let prepare () =
-    match Native_katex.resource_of_url url with
+    match resource with
     | None -> Error "Invalid formula URL"
     | Some resource ->
-        let ink = match resource.ink with Some _ as value -> value | None -> ink in
         Host_math.prepare ?ink ?font_size:resource.font_size ~dark
           ~tex:resource.tex ~display:resource.display () in
   let load =

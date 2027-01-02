@@ -528,6 +528,21 @@ and `minHeight` take precedence over the host's canvas-ancestor flex fill.
 clips overflow to enable single-line or clamped ellipsis). Inline text runs
 in `ui.richText` also accept `strikethrough`.
 
+### Preserve state across list updates with `key`
+
+Pass an optional `key` string on children of `ui.column`, `ui.row`, or
+`ui.grid` (for example board columns, cards, or calendar cells) so the host
+reconciles those children by identity instead of remounting the enclosing
+container or pane. When keyed items are inserted, removed, or reordered,
+surviving siblings and any enclosing `ui.scroll` stay mounted—preserving
+scroll offsets, focused `ui.input` controls, editable `ui.block` embeds,
+and stable event handler slots.
+
+Keys must be nonempty UTF-8 strings of at most 128 bytes without ASCII
+control characters, and must be unique among siblings in the same
+container. `ui.dropTarget` and `ui.dragSource` reuse their required `key`
+prop for sibling reconciliation automatically.
+
 ### Declarative hover and pressed styling
 
 `ui.column` and `ui.row` accept optional host-managed interaction-state props:
@@ -704,7 +719,16 @@ when generating a plugin from a short description.
 | Jump to a favorite | `ui.shortcutDock({ items, onSelect })` | App icons, wrapping, labels and tooltips |
 | Select a result | `ui.tabList({ items, selected, onSelect, emptyLabel })` | Highlight, arrow navigation and empty state |
 | Manage tabs | Add `onClose` and `onReorder` to the list | Close affordance, focus transfer, drag preview and cancellation |
+| Pick a date or date-time | `ui.datePicker({ value, includeTime, onPick, onClear })` | Native localized calendar grid, week-start setting, optional time input and clear action |
 | Read details or grade a card | `ui.actionCard({ title, body, actions })` | Title hierarchy, single action emphasis or a two-column action grid |
+
+Use `ui.datePicker` for native date and date-time selection. Values represent
+wall-clock calendar fields (years `1000..9999`) preserved without timezone or
+DST shifting. Pass `value` as `YYYY-MM-DD` (or `YYYY-MM-DDTHH:mm` when
+`includeTime: true`), `null`, or a `StateRef<string | null>`. `onPick` receives
+`{ date, year, month, day, dayInt }` (plus `hour` and `minute` when
+`includeTime` is `true`), where `dayInt` is the Logseq journal day integer
+(`YYYYMMDD`). Supply `onClear` to show the clear button.
 
 Use `ui.column([...])` to combine a list with a detail card. The optional
 `heading` on a list can include a count. In the sidebar, a heading makes
@@ -735,6 +759,30 @@ The SDK checks props before dispatch. For instance, an error naming
 within the list, nonempty and at most 256 UTF-8 bytes. Use lowercase app
 icon names such as `book-2`. A list accepts at most 512 items and counts
 toward the overall UI budget. Filter large result sets in the plugin.
+
+### Semantic UI colors
+
+Color props (`background`, `borderColor`, `color`, `fill`, `stroke`) accept
+`UiColor`: a canonical `SemanticColor` token from `SEMANTIC_COLORS`,
+`'transparent'`, or an explicit `#RRGGBB` / `#RRGGBBAA` hex color. Prefer
+semantic tokens so surfaces and text follow the user's active light, dark,
+accent, and custom themes on both Web and Native:
+
+- Surfaces and chrome: `background`, `foreground`, `card`, `card-foreground`,
+  `popover`, `popover-foreground`, `surface`, `surface-foreground`,
+  `surface-raised`, `surface-raised-foreground`, `muted`, `muted-foreground`,
+  `border`, `input`, `ring`
+- Emphasis and status: `primary`, `primary-foreground`, `secondary`,
+  `secondary-foreground`, `accent`, `accent-foreground`, `destructive`,
+  `destructive-foreground`, `success`, `success-foreground`, `warning`,
+  `warning-foreground`, `error`, `error-foreground`, `info`, `info-foreground`
+
+For a reactive color, use `logseq.state<UiColor>('popover-foreground')`
+so TypeScript keeps the color constraint. Native formulas use the supplied
+ink color. Web formulas inherit their surrounding text color.
+
+Unknown or misspelled token names (for example `'muted-fg'` or `'text-primary'`)
+fail fast in both the TypeScript SDK and the host decoder.
 
 ### Preview a starter on disposable data
 

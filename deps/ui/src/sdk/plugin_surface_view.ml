@@ -8,9 +8,13 @@
    the platform can update in place (text content, input value, checkbox
    state, progress) are lensed into the surface signal as reactive props,
    so a plugin re-render that only changes values never remounts nodes —
-   in particular a focused input keeps focus while typing. Changes to any
-   static prop (styles, layout, labels without signal variants) or to the
-   tree shape change the fingerprint and remount the panel. *)
+   in particular a focused input keeps focus while typing. Column, Row, and
+   Grid reconcile their children independently via Lui_elements.keyed
+   (by Node_key when keyed, Child_index when positional), and Canvas
+   reconciles its positioned children by key, so list updates — including
+   crossing zero keyed children — keep enclosing scrolls and surviving
+   siblings mounted. Changes to static container props or non-container
+   tree shape change the fingerprint and remount only the affected subtree. *)
 
 open Lui_elements
 
@@ -214,6 +218,33 @@ let non_empty_label = function
   | Some s when s <> "" -> Some s
   | _ -> None
 
+(* Canvas surfaces are viewport content, not inline content: every
+   container on the ancestor chain must participate in flexible layout or
+   the canvas' own [grow]/100% frame has no definite space to fill. When
+   a container does not author explicit [grow]/[minWidth]/[minHeight],
+   the host infers the fill fallback structurally for canvas ancestors
+   while letting explicit container props take precedence. *)
+let rec subtree_has_canvas node =
+  let open Plugin_ui in
+  let children nodes = Array.exists subtree_has_canvas nodes in
+  match node with
+  | Keyed keyed -> subtree_has_canvas keyed.child
+  | Canvas _ -> true
+  | Column column -> children column.children
+  | Row row -> children row.children
+  | Grid grid -> children grid.children
+  | Overlay overlay -> children overlay.children
+  | Button button -> children button.children
+  | Aligned aligned -> subtree_has_canvas aligned.child
+  | Hoverable hoverable -> subtree_has_canvas hoverable.child
+  | Scroll scroll -> subtree_has_canvas scroll.child
+  | Drop_target target -> subtree_has_canvas target.target_child
+  | Drag_source source -> subtree_has_canvas source.source_child
+  | Popover popover -> subtree_has_canvas popover.trigger
+  | Split split -> subtree_has_canvas split.first || subtree_has_canvas split.second
+  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
+  | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
+
 let rec fingerprint node buffer =
   let open Plugin_ui in
   let str s = Buffer.add_string buffer s in
@@ -222,6 +253,18 @@ let rec fingerprint node buffer =
   let opt f = function None -> chr '-' | Some v -> f v in
   let flt v = str (string_of_float v) in
   let color c = num (String.length c); chr ':'; str c in
+  let fingerprint_children children =
+    (* Column, Row, and Grid children reconcile independently through one
+       unified Lui_elements.keyed collection (Node_key for keyed children,
+       Child_index for positional children). Keeping the container's own
+       fingerprint independent of its children means inserting, removing,
+       reordering, or crossing the 0 <-> 1 keyed-children boundary never
+       remounts the container, an enclosing Scroll, or unchanged siblings
+       such as a focused search input. Only the nested canvas presence bit
+       stays part of the container fingerprint so ancestor flex_fill reacts
+       if a canvas mounts or unmounts inside a descendant. *)
+    chr (if Array.exists subtree_has_canvas children then '1' else '0')
+  in
   let inline_fp run =
     match run with
     | Inline_text { text; bold; italic; strikethrough; background } ->
@@ -241,6 +284,9 @@ let rec fingerprint node buffer =
         num (String.length alt); chr ':'; str alt; chr ','; opt num width; chr ','; opt num height
   in
   match node with
+  | Keyed { key; child } ->
+      chr 'k'; num (String.length key); chr ':'; str key; chr ',';
+      fingerprint child buffer
   | Navigation nav ->
       chr (match nav.kind with Shortcut_dock -> 'J' | Tab_list -> 'W');
       chr (if Option.is_some nav.on_close then '+' else '-');
@@ -275,6 +321,10 @@ let rec fingerprint node buffer =
   | Text_input { search; multiline; on_submit; _ } ->
       chr (if search then 'F' else if multiline then 'A' else 'I'); str (match on_submit with Some _ -> "1" | None -> "0")
   | Checkbox { label; _ } -> chr 'C'; num (String.length label); chr ':'; str label
+  | Date_picker { include_time; on_clear; _ } ->
+      chr 'Y';
+      str (if include_time then "1" else "0");
+      str (match on_clear with Some _ -> "1" | None -> "0")
   | Select { label; options; _ } ->
       (* value, placeholder, and disabled flow through signals so selection
          or disable changes update in place without remounting. *)
@@ -354,8 +404,7 @@ let rec fingerprint node buffer =
       opt flt grow; chr ','; opt flt shrink; chr ','; opt num flex_basis; chr ',';
       chr (if Option.is_some on_press then '1' else '0');
       chr (if Option.is_some on_context_menu then '1' else '0'); chr ',';
-      num (Array.length children);
-      Array.iter (fun child -> chr ';'; fingerprint child buffer) children
+      fingerprint_children children
   | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; on_press; on_context_menu; children; _ } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
@@ -368,14 +417,12 @@ let rec fingerprint node buffer =
       str (if flex_wrap then "1" else "0"); chr ',';
       chr (if Option.is_some on_press then '1' else '0');
       chr (if Option.is_some on_context_menu then '1' else '0'); chr ',';
-      num (Array.length children);
-      Array.iter (fun child -> chr ';'; fingerprint child buffer) children
+      fingerprint_children children
   | Grid { columns; gap; padding; cross; min_width; min_height; grow; children } ->
       chr 'G'; num columns; chr ','; num gap; chr ','; num padding; chr ',';
       opt str cross; chr ','; opt num min_width; chr ','; opt num min_height; chr ',';
       opt flt grow; chr ',';
-      num (Array.length children);
-      Array.iter (fun child -> chr ';'; fingerprint child buffer) children
+      fingerprint_children children
   | Scroll { viewport = Some (anchor, _); _ } -> str (if anchor = `End then "Se" else "Ss")
   | Scroll { child; orientation; viewport = None } -> chr 'S'; chr (match orientation with Plugin_ui.Scroll_vertical -> 'v' | Plugin_ui.Scroll_horizontal -> 'h'); fingerprint child buffer
   | Divider -> chr 'D'
@@ -446,58 +493,87 @@ let canvas_child_identity (child : Plugin_ui.canvas_child) =
   | Plugin_ui.Canvas_path { key; _ } -> (key, "p")
   | Plugin_ui.Canvas_layer { key; _ } -> (key, "l")
 
-(* Lens paths are positional inside ordinary containers, but canvas
-   children are addressed by their stable key. A keyed canvas child can
-   move to another index when siblings mount or unmount; keeping an index
-   in the path would make every lensed prop inside that child read the
-   wrong subtree (or fall back to its stale mount-time value) after a
-   re-rooting replacement. *)
+(* Lens paths are positional inside ordinary containers, while canvas
+   children and keyed children inside Column/Row/Grid are addressed by
+   their stable key. A keyed child can move to another index when siblings
+   mount, unmount or reorder; addressing it by key keeps every lensed prop,
+   block embed scope and callback slot bound to the right subtree. *)
 type path_segment =
   | Child_index of int
   | Canvas_key of string
+  | Node_key of string
 
 type path = path_segment list
 
+let compare_path_segment a b =
+  match a, b with
+  | Child_index i, Child_index j -> Int.compare i j
+  | Child_index _, (Canvas_key _ | Node_key _) -> -1
+  | (Canvas_key _ | Node_key _), Child_index _ -> 1
+  | Canvas_key x, Canvas_key y -> String.compare x y
+  | Canvas_key _, Node_key _ -> -1
+  | Node_key _, Canvas_key _ -> 1
+  | Node_key x, Node_key y -> String.compare x y
+
+let find_keyed_child children key =
+  Array.find_opt (fun child -> Plugin_ui.node_key child = Some key) children
+
 let rec at_path root path =
   let open Plugin_ui in
-  match path with
-  | [] -> Some root
-  | segment :: rest -> (
-      match segment, root with
-      | Child_index index, Column column when index >= 0 && index < Array.length column.children ->
-          at_path column.children.(index) rest
-      | Child_index index, Row row when index >= 0 && index < Array.length row.children ->
-          at_path row.children.(index) rest
-      | Child_index index, Grid grid when index >= 0 && index < Array.length grid.children ->
-          at_path grid.children.(index) rest
-      | Child_index index, Overlay overlay when index >= 0 && index < Array.length overlay.children ->
-          at_path overlay.children.(index) rest
-      | Child_index index, Button button when index >= 0 && index < Array.length button.children ->
-          at_path button.children.(index) rest
-      | Child_index 0, Scroll scroll -> at_path scroll.child rest
-      | Child_index 0, Aligned aligned -> at_path aligned.child rest
-      | Child_index 0, Hoverable hoverable -> at_path hoverable.child rest
-      | Child_index 0, Drop_target target -> at_path target.target_child rest
-      | Child_index 0, Drag_source source -> at_path source.source_child rest
-      | Child_index 0, Popover popover -> at_path popover.trigger rest
-      | Child_index 1, Popover popover -> at_path popover.content rest
-      | Child_index 0, Split split -> at_path split.first rest
-      | Child_index 1, Split split -> at_path split.second rest
-      | Canvas_key key, Canvas canvas -> (
-          match
-            Array.find_opt
-              (fun child -> match child with
-                | Canvas_node positioned -> positioned.key = key
-                | Canvas_path _ | Canvas_layer _ -> false)
-              canvas.children
-          with
-          | Some (Canvas_node { child; _ }) -> at_path child rest
-          | _ -> None)
-      | _ -> None)
+  match root with
+  | Keyed { child; _ } -> at_path child path
+  | _ -> (
+      match path with
+      | [] -> Some root
+      | segment :: rest -> (
+          match segment, root with
+          | Child_index index, Column column when index >= 0 && index < Array.length column.children ->
+              at_path column.children.(index) rest
+          | Child_index index, Row row when index >= 0 && index < Array.length row.children ->
+              at_path row.children.(index) rest
+          | Child_index index, Grid grid when index >= 0 && index < Array.length grid.children ->
+              at_path grid.children.(index) rest
+          | Node_key key, Column column -> (
+              match find_keyed_child column.children key with
+              | Some child -> at_path child rest
+              | None -> None)
+          | Node_key key, Row row -> (
+              match find_keyed_child row.children key with
+              | Some child -> at_path child rest
+              | None -> None)
+          | Node_key key, Grid grid -> (
+              match find_keyed_child grid.children key with
+              | Some child -> at_path child rest
+              | None -> None)
+          | Child_index index, Overlay overlay when index >= 0 && index < Array.length overlay.children ->
+              at_path overlay.children.(index) rest
+          | Child_index index, Button button when index >= 0 && index < Array.length button.children ->
+              at_path button.children.(index) rest
+          | Child_index 0, Scroll scroll -> at_path scroll.child rest
+          | Child_index 0, Aligned aligned -> at_path aligned.child rest
+          | Child_index 0, Hoverable hoverable -> at_path hoverable.child rest
+          | Child_index 0, Drop_target target -> at_path target.target_child rest
+          | Child_index 0, Drag_source source -> at_path source.source_child rest
+          | Child_index 0, Popover popover -> at_path popover.trigger rest
+          | Child_index 1, Popover popover -> at_path popover.content rest
+          | Child_index 0, Split split -> at_path split.first rest
+          | Child_index 1, Split split -> at_path split.second rest
+          | Canvas_key key, Canvas canvas -> (
+              match
+                Array.find_opt
+                  (fun child -> match child with
+                    | Canvas_node positioned -> positioned.key = key
+                    | Canvas_path _ | Canvas_layer _ -> false)
+                  canvas.children
+              with
+              | Some (Canvas_node { child; _ }) -> at_path child rest
+              | _ -> None)
+          | _ -> None))
 
 let path_scope_segment = function
   | Child_index index -> "i" ^ string_of_int index
   | Canvas_key key -> "k" ^ string_of_int (String.length key) ^ "-" ^ key
+  | Node_key key -> "n" ^ string_of_int (String.length key) ^ "-" ^ key
 
 (* host outliner embed: the plugin names a block, the host loads the
    subtree once, keeps it fresh through sync broadcasts, and renders it
@@ -591,6 +667,11 @@ let circle_path_commands cx cy radius : Lui_elements.paint_path_command list =
       (cx +. kappa, cy -. radius, cx +. radius, cy -. kappa, cx +. radius, cy)
   ; Close ]
 
+let resolved_color color =
+  Option.value ~default:color (Ui_theme.semantic_color_var color)
+
+let resolved_color_opt = Option.map resolved_color
+
 let circle_commands diameter : Lui_elements.paint_path_command list =
   let radius = float_of_int diameter /. 2. in
   circle_path_commands radius radius radius
@@ -624,12 +705,12 @@ let rect_path_commands x y width height radius : Lui_elements.paint_path_command
 
 let circle_element diameter fill stroke stroke_width =
   let commands = circle_commands diameter in
-  let fill_op = Lui_elements.fill_path ~commands ~color:fill in
+  let fill_op = Lui_elements.fill_path ~commands ~color:(resolved_color fill) in
   let ops =
     match stroke with
     | Some stroke when stroke_width > 0. ->
         [ fill_op
-        ; Lui_elements.stroke_path ~commands ~color:stroke ~width:stroke_width ~cap:`round ~join:`round ]
+        ; Lui_elements.stroke_path ~commands ~color:(resolved_color stroke) ~width:stroke_width ~cap:`round ~join:`round ]
     | _ -> [ fill_op ]
   in
   Ui_components.with_props
@@ -780,12 +861,12 @@ let compile_paint_layer origin_x origin_y shapes zoom =
         let push op = ops := op :: !ops in
         let push_fill_stroke commands ~fill ~stroke ~stroke_width ~join =
           (match fill with
-           | Some color -> push (Lui_elements.fill_path ~commands ~color)
+           | Some color -> push (Lui_elements.fill_path ~commands ~color:(resolved_color color))
            | None -> ());
           match stroke with
           | Some color when stroke_width > 0. ->
               push
-                (Lui_elements.stroke_path ~commands ~color
+                (Lui_elements.stroke_path ~commands ~color:(resolved_color color)
                    ~width:(stroke_width *. zoom) ~cap:`round ~join)
           | _ -> ()
         in
@@ -807,7 +888,7 @@ let compile_paint_layer origin_x origin_y shapes zoom =
                   push
                     (Lui_elements.stroke_path
                        ~commands:[ Move_to (tx x1, ty y1); Line_to (tx x2, ty y2) ]
-                       ~color:stroke ~width:(stroke_width *. zoom)
+                       ~color:(resolved_color stroke) ~width:(stroke_width *. zoom)
                        ~cap:`round ~join:`round)
             | Shape_path { commands; fill; stroke; stroke_width } ->
                 let mapped =
@@ -1007,6 +1088,7 @@ let rec scale_node zoom node =
   else
     let children nodes = Array.map (scale_node zoom) nodes in
     match node with
+    | Keyed keyed -> Keyed { keyed with child = scale_node zoom keyed.child }
     | Text text ->
         Text
           { text with
@@ -1022,7 +1104,7 @@ let rec scale_node zoom node =
     | Button button -> Button { button with children = children button.children }
     | Math math ->
         Math { math with font_size = Some ((Option.value math.font_size ~default:15.) *. zoom) }
-    | Navigation _ | Text_input _ | Checkbox _ | Select _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
+    | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
     | Popover popover ->
         Popover
           { popover with
@@ -1116,32 +1198,6 @@ let rec scale_node zoom node =
     | Spacer _ -> node
     | Canvas _ -> node
 
-(* Canvas surfaces are viewport content, not inline content: every
-   container on the ancestor chain must participate in flexible layout or
-   the canvas' own [grow]/100% frame has no definite space to fill. When
-   a container does not author explicit [grow]/[minWidth]/[minHeight],
-   the host infers the fill fallback structurally for canvas ancestors
-   while letting explicit container props take precedence. *)
-let rec subtree_has_canvas node =
-  let open Plugin_ui in
-  let children nodes = Array.exists subtree_has_canvas nodes in
-  match node with
-  | Canvas _ -> true
-  | Column column -> children column.children
-  | Row row -> children row.children
-  | Grid grid -> children grid.children
-  | Overlay overlay -> children overlay.children
-  | Button button -> children button.children
-  | Aligned aligned -> subtree_has_canvas aligned.child
-  | Hoverable hoverable -> subtree_has_canvas hoverable.child
-  | Scroll scroll -> subtree_has_canvas scroll.child
-  | Drop_target target -> subtree_has_canvas target.target_child
-  | Drag_source source -> subtree_has_canvas source.source_child
-  | Popover popover -> subtree_has_canvas popover.trigger
-  | Split split -> subtree_has_canvas split.first || subtree_has_canvas split.second
-  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
-  | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
-
 let flex_fill filled =
   if filled then (Some 1., Some 0, Some 0) else (None, None, None)
 
@@ -1185,10 +1241,10 @@ let container_interaction_props (style : container_interaction) =
   []
   |> add style.cursor Ui_components.Prop.cursor
   |> add style.pressed_opacity Ui_components.Prop.pressed_opacity
-  |> add style.pressed_background Ui_components.Prop.pressed_background
+  |> add (resolved_color_opt style.pressed_background) Ui_components.Prop.pressed_background
   |> add style.hover_opacity Ui_components.Prop.hover_opacity
-  |> add style.hover_border_color Ui_components.Prop.hover_border
-  |> add style.hover_background Ui_components.Prop.hover_background
+  |> add (resolved_color_opt style.hover_border_color) Ui_components.Prop.hover_border
+  |> add (resolved_color_opt style.hover_background) Ui_components.Prop.hover_background
 
 let with_static_container_props ~shadow ~width_viewport ~height_viewport elem =
   match container_static_props ~shadow ~width_viewport ~height_viewport with
@@ -1216,10 +1272,10 @@ let sync_optional_prop ctx node prop encode value =
 
 let apply_container_interaction ctx node (style : container_interaction) =
   let open Lui_protocol in
-  sync_optional_prop ctx node HoverBackground Ui_components.Prop.hover_background style.hover_background;
-  sync_optional_prop ctx node HoverBorder Ui_components.Prop.hover_border style.hover_border_color;
+  sync_optional_prop ctx node HoverBackground Ui_components.Prop.hover_background (resolved_color_opt style.hover_background);
+  sync_optional_prop ctx node HoverBorder Ui_components.Prop.hover_border (resolved_color_opt style.hover_border_color);
   sync_optional_prop ctx node HoverOpacity Ui_components.Prop.hover_opacity style.hover_opacity;
-  sync_optional_prop ctx node PressedBackground Ui_components.Prop.pressed_background style.pressed_background;
+  sync_optional_prop ctx node PressedBackground Ui_components.Prop.pressed_background (resolved_color_opt style.pressed_background);
   sync_optional_prop ctx node PressedOpacity Ui_components.Prop.pressed_opacity style.pressed_opacity;
   sync_optional_prop ctx node Cursor Ui_components.Prop.cursor style.cursor
 
@@ -1287,7 +1343,7 @@ let render_inline_runs render_child runs =
           ?font_weight:(if bold then Some 700 else None)
           ?font_style:(if italic then Some `italic else None)
           ?text_decoration:(if strikethrough then Some "line-through" else None)
-          ?background
+          ?background:(resolved_color_opt background)
           ?corner_radius:(if background <> None then Some 2 else None)
           []
     | Inline_link { text = label; badge; target } ->
@@ -1431,11 +1487,16 @@ let string_contains haystack needle =
   in
   needle_length = 0 || scan 0
 
-let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
+let render_drag_source ?resolve_slots dispatch render_child (source : Plugin_ui.drag_source) =
   let open Plugin_ui in
   let runtime = drag_runtime source.source_group in
-  let fire slot x y =
-    match slot with
+  let current_source () =
+    match resolve_slots with
+    | Some lookup -> (match lookup () with Some current -> current | None -> source)
+    | None -> source
+  in
+  let fire extract x y =
+    match extract (current_source ()) with
     | None -> ()
     | Some slot ->
         let hit = drag_hit source.source_group x y in
@@ -1446,7 +1507,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
     | Some current when current == gesture && not current.gesture_active ->
         current.gesture_active <- true;
         current.gesture_target <- None;
-        fire source.on_drag_start current.gesture_x current.gesture_y
+        fire (fun current -> current.on_drag_start) current.gesture_x current.gesture_y
     | _ -> ()
   in
   let start (detail : Lui_protocol.pointer_detail) =
@@ -1490,7 +1551,7 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
              changes. Plugins quantize those coordinates into their own
              before/after/reorder semantics and may ignore redundant events. *)
           gesture.gesture_target <- target;
-          fire source.on_drag_over detail.x detail.y
+          fire (fun current -> current.on_drag_over) detail.x detail.y
         end else begin
           let dx = detail.x -. gesture.gesture_start_x in
           let dy = detail.y -. gesture.gesture_start_y in
@@ -1508,11 +1569,11 @@ let render_drag_source dispatch render_child (source : Plugin_ui.drag_source) =
     match runtime.drag_gesture_state with
     | Some gesture when gesture.gesture_key = source.source_key ->
         if gesture.gesture_active then begin
-          if cancelled then fire source.on_drag_cancel detail.x detail.y
+          if cancelled then fire (fun current -> current.on_drag_cancel) detail.x detail.y
           else
             match drag_hit source.source_group detail.x detail.y with
-            | Some _ -> fire source.on_drop detail.x detail.y
-            | None -> fire source.on_drag_cancel detail.x detail.y
+            | Some _ -> fire (fun current -> current.on_drop) detail.x detail.y
+            | None -> fire (fun current -> current.on_drag_cancel) detail.x detail.y
         end;
         finish_drag_gesture runtime gesture
     | _ -> ()
@@ -1536,13 +1597,15 @@ let render_drop_target render_child (target : Plugin_ui.drag_target) =
 (* A sidebar filter can change its result list on every keystroke. Keep
    each container mounted and reconcile its children independently. *)
 let sidebar_fingerprint (node : Plugin_ui.node) =
-  let shape = match node with
+  let inner = Plugin_ui.unwrap_keyed node in
+  let shape = match inner with
     | Column c -> Plugin_ui.Column {c with children = [||]}
     | Row r -> Row {r with children = [||]}
     | Grid g -> Grid {g with children = [||]}
     | Scroll s -> Scroll {s with child = Divider}
     | other -> other in
-  (if subtree_has_canvas node then "1" else "0") ^ fingerprint_string shape
+  (if subtree_has_canvas node then "1" else "0")
+  ^ fingerprint_string shape
 
 let render_input ~multiline ~search ~text_signal ~placeholder ?placeholder_signal ~on_input ?on_submit () =
   if search then
@@ -1571,34 +1634,132 @@ let render_navigation ?(sidebar = false) dispatch nav =
   Ui_navigation.view ~sidebar ~nav ~on_select ?on_close ?on_reorder ~on_action
     ~close_label:(I18n.t "ui/close-tab") ()
 
-let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s path node =
+let date_picker_pick_payload ~include_time (picked : Ui_components.calendar_value) =
+  let day_int = (picked.year * 10000) + (picked.month * 100) + picked.day in
+  let iso =
+    if include_time then
+      Printf.sprintf "%04d-%02d-%02dT%02d:%02d"
+        picked.year picked.month picked.day picked.hours picked.minutes
+    else
+      Printf.sprintf "%04d-%02d-%02d" picked.year picked.month picked.day
+  in
+  let base =
+    [ "date", Json.String iso
+    ; "year", Json.Number (float_of_int picked.year)
+    ; "month", Json.Number (float_of_int picked.month)
+    ; "day", Json.Number (float_of_int picked.day)
+    ; "dayInt", Json.Number (float_of_int day_int) ]
+  in
+  let payload =
+    if include_time then
+      base
+      @ [ "hour", Json.Number (float_of_int picked.hours)
+        ; "minute", Json.Number (float_of_int picked.minutes) ]
+    else base
+  in
+  iso, Json.Object payload
+
+let render_date_picker ~value ~include_time ~on_pick ~on_clear =
+  let initial =
+    Option.bind value (fun s ->
+      Option.map
+        (fun (year, month, day, hours, minutes) ->
+          { Ui_components.year; month; day; hours; minutes })
+        (Plugin_ui.parse_date_picker_value ~include_time s))
+  in
+  Ui_components.civil_calendar
+    ~week_starts_on:(Sdk_config.calendar_week_starts_on ())
+    ~month_label:I18n.calendar_month_label
+    ~day_label:I18n.calendar_day_label
+    ~translate:I18n.t
+    ?initial
+    ~datetime:include_time
+    ~min_year:Plugin_ui.min_date_picker_year
+    ~max_year:Plugin_ui.max_date_picker_year
+    ?on_clear
+    ~on_pick:(fun picked ->
+      let iso, args = date_picker_pick_payload ~include_time picked in
+      if Plugin_ui.valid_date_picker_value ~include_time iso then
+        on_pick iso args)
+    ()
+
+let rec render_node_in scope_path ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
   let open Plugin_ui in
   let recurse ?(zoom = zoom) child_path child =
-    render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s child_path child
+    render_node_in scope_path ~zoom ?navigation_deadline ~sidebar dispatch tree_s child_path child
   in
-  let render_children children =
-    if not sidebar || path <> [] then
-      List.mapi (fun index child -> recurse (path @ [Child_index index]) child)
-        (Array.to_list children)
+  let render_node = render_node_in scope_path in
+  let render_sidebar_children () =
+    let items tree = match Plugin_ui.unwrap_keyed tree with
+      | Column c -> c.children
+      | Row r -> r.children
+      | Grid g -> g.children
+      | Scroll s -> [|s.child|]
+      | _ -> invalid_arg "Expected a sidebar container" in
+    [keyed ~source:(reactive (fun tree -> Array.to_list
+          (Array.mapi (fun i child -> (i, sidebar_fingerprint child), child) (items tree))) tree_s)
+       ~key:fst ~cmp:compare ~mount:(fun entry ->
+         scoped (fun context ->
+           let child = Logseq_el.own context (Signal.map snd entry) in
+           render_node ~zoom ?navigation_deadline ~sidebar:true dispatch child [] (Signal.get child)))]
+  in
+  let render_container_children container_kind initial_children =
+    let items_of current_children =
+      Array.to_list
+        (Array.mapi
+           (fun index child ->
+             let segment =
+               match Plugin_ui.node_key child with
+               | Some key -> Node_key key
+               | None -> Child_index index
+             in
+             (segment, child))
+           current_children)
+    in
+    let last_items = ref (items_of initial_children) in
+    [keyed
+       ~source:(reactive
+         (fun tree ->
+           match at_path tree path, container_kind with
+           | Some (Column column), `Column ->
+               let items = items_of column.children in
+               last_items := items;
+               items
+           | Some (Row row), `Row ->
+               let items = items_of row.children in
+               last_items := items;
+               items
+           | Some (Grid grid), `Grid ->
+               let items = items_of grid.children in
+               last_items := items;
+               items
+           | _ -> !last_items)
+         tree_s)
+       ~key:(fun (segment, child) -> (segment, fingerprint_string child))
+       ~cmp:(fun (seg_a, fp_a) (seg_b, fp_b) ->
+         match compare_path_segment seg_a seg_b with
+         | 0 -> String.compare fp_a fp_b
+         | order -> order)
+       ~mount:(fun entry ->
+         scoped (fun context ->
+           let segment, child = Signal.get entry in
+           let child_s = Logseq_el.own context (Signal.map snd entry) in
+           render_node_in (scope_path @ path @ [segment]) ~zoom ?navigation_deadline
+             ~sidebar dispatch child_s [] (scale_node zoom child)))]
+  in
+  let render_scroll_child child =
+    if sidebar && path = [] then
+      render_sidebar_children ()
     else
-      let items = function
-        | Column c -> c.children
-        | Row r -> r.children
-        | Grid g -> g.children
-        | Scroll s -> [|s.child|]
-        | _ -> invalid_arg "Expected a sidebar container" in
-      [keyed ~source:(reactive (fun tree -> Array.to_list
-            (Array.mapi (fun i child -> (i, sidebar_fingerprint child), child) (items tree))) tree_s)
-         ~key:fst ~cmp:compare ~mount:(fun entry ->
-           scoped (fun context ->
-             let child = Logseq_el.own context (Signal.map snd entry) in
-             render_signaled_at ?navigation_deadline ~sidebar:true ~zoom dispatch child [] (Signal.get child)))]
+      [render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
   in
   let fire extract args =
     match slot_at (Signal.get tree_s) path extract with
     | Some slot -> dispatch ~slot ~args
     | None -> () in
   match node with
+  | Keyed { child; _ } ->
+      render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s path child
   | Text { content; style } ->
       let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
       let line_height = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.line_height in
@@ -1609,7 +1770,7 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
       text
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Text text) -> text.content | _ -> content) tree_s)
-        ?font_size ?font_weight:style.weight ?line_height ?foreground:style.color ?font_family
+        ?font_size ?font_weight:style.weight ?line_height ?foreground:(resolved_color_opt style.color) ?font_family
         ?text_alignment:(text_align_of style.align)
         ?text_decoration ?white_space:(white_space_of style.white_space)
         ?line_clamp:style.max_lines ?text_overflow ?overflow
@@ -1634,7 +1795,12 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
         Option.iter (fun deadline -> deadline := Ui_services.time_now () +. 250.) navigation_deadline;
         fire (function Button button -> button.on_navigate | _ -> None) (json_string "key" key)) on_navigate in
       let render label =
-        content_sized_button children
+        let current_children =
+          match at_path (Signal.get tree_s) path with
+          | Some (Button button) -> Array.map (scale_node zoom) button.children
+          | _ -> children
+        in
+        content_sized_button current_children
           (render_button ~sidebar ?navigate ?autofocus ~label ~variant ~icon
             ~on_press:(fun () ->
               fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
@@ -1692,6 +1858,57 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
           fire (function Checkbox checkbox -> Some checkbox.on_toggle | _ -> None)
             (json_bool "checked" checked))
         []
+  | Date_picker { value; include_time; on_clear; _ } ->
+      let pending_picks = ref [] in
+      let mounted_value = ref value in
+      let last_authoritative = ref value in
+      let mount_version = ref 0 in
+      let rec take n = function
+        | [] -> []
+        | _ when n <= 0 -> []
+        | head :: tail -> head :: take (n - 1) tail
+      in
+      let mount_state tree =
+        let authoritative =
+          match at_path tree path with
+          | Some (Date_picker picker) -> picker.value
+          | _ -> value
+        in
+        if authoritative <> !last_authoritative then begin
+          last_authoritative := authoritative;
+          match authoritative with
+          | Some picked -> (
+              match keep_newer_input_echo picked !pending_picks with
+              | Some newer ->
+                  pending_picks := newer;
+                  mounted_value := authoritative
+              | None ->
+                  pending_picks := [];
+                  mounted_value := authoritative;
+                  incr mount_version)
+          | None ->
+              pending_picks := [];
+              mounted_value := None;
+              incr mount_version
+        end;
+        !mount_version, !mounted_value
+      in
+      let render_calendar (_, current_value) =
+        render_date_picker
+          ~value:current_value
+          ~include_time
+          ~on_pick:(fun iso args ->
+            pending_picks := iso :: take 7 !pending_picks;
+            fire (function Date_picker picker -> Some picker.on_pick | _ -> None) args)
+          ~on_clear:(Option.map
+            (fun _ () ->
+              pending_picks := [];
+              fire (function Date_picker picker -> picker.on_clear | _ -> None) Json.Null)
+            on_clear)
+      in
+      scoped (fun ctx ->
+        let state = Logseq_el.own ctx (Signal.map mount_state tree_s) in
+        reactive ~equal:(fun (a, _) (b, _) -> a = b) render_calendar state)
   | Select { value; placeholder; label; disabled; options; _ } ->
       let path_key = String.concat "-" (List.map path_scope_segment path) in
       scoped (fun ctx ->
@@ -1857,7 +2074,7 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
              let rendered = recurse (path @ [Child_index index]) child in
              if index = 0 then rendered
              else
-               match child with
+               match Plugin_ui.unwrap_keyed child with
                | Aligned aligned -> align (overlay_align_of aligned.alignment) rendered
                | _ -> rendered)
            (Array.to_list children))
@@ -1907,11 +2124,11 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
       in
       with_container_interaction_signal ~extract tree_s
         (with_static_container_props ~shadow ~width_viewport ~height_viewport
-           (column ?data_attrs:(container_data_attrs ?layout ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+           (column ?data_attrs:(container_data_attrs ?layout ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
               ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
-              (render_children children)))
+              (render_container_children `Column children)))
   | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; on_press; on_context_menu; children } ->
       let grow, min_width, min_height =
         resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
@@ -1945,18 +2162,18 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
       in
       with_container_interaction_signal ~extract tree_s
         (with_static_container_props ~shadow ~width_viewport ~height_viewport
-           (row ?data_attrs:(container_data_attrs ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+           (row ?data_attrs:(container_data_attrs ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
               ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
               ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
-              (render_children children)))
+              (render_container_children `Row children)))
   | Grid { columns; gap; padding; cross; min_width; min_height; grow; children } ->
       let grow, min_width, min_height =
         resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
       in
       grid ~columns ~gap ~padding ?cross:(cross_align_of cross) ?grow ?min_width ?min_height
-        (render_children children)
+        (render_container_children `Grid children)
   | Scroll { child; viewport = Some (anchor, token); _ } ->
       (* Keep both viewport and sibling inputs mounted as messages arrive.
          Only a new token resets a reader's scroll position. *)
@@ -1972,12 +2189,12 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
           list ~key:("viewport-" ^ string_of_int token) ~scroll_end_pin:(anchor = `End) ~grow:1. ~min_height:0
             [reactive ~equal:(fun a b -> fingerprint_string a = fingerprint_string b)
                (fun node ->
-                 render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch content [] (scale_node zoom node))
+                 render_node ~zoom ?navigation_deadline ~sidebar dispatch content [] (scale_node zoom node))
                content]) version)
   | Scroll { child; orientation; viewport = None } ->
       let grow, min_width, min_height = flex_fill (sidebar || subtree_has_canvas child) in
       scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) ?grow ?min_width ?min_height
-        (render_children [|child|])
+        (render_scroll_child child)
   | Divider -> divider []
   | Spacer { size } -> (
       match size with
@@ -2227,7 +2444,7 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
                         "plugin-canvas-layer" compile_canvas_layer)) ]
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in
-        match background, wheel_key with
+        match resolved_color_opt background, wheel_key with
         | Some background, Some key ->
             canvas_container ?plugin_cursor ~key ~wheel_key:key ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | Some background, None ->
@@ -2240,20 +2457,26 @@ let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s p
   | Drop_target target ->
       render_drop_target (fun child -> recurse (path @ [Child_index 0]) child) target
   | Drag_source source ->
-      render_drag_source dispatch (fun child -> recurse (path @ [Child_index 0]) child) source
+      let resolve_slots () =
+        match at_path (Signal.get tree_s) path with
+        | Some (Drag_source current) -> Some current
+        | _ -> None
+      in
+      render_drag_source ~resolve_slots dispatch (fun child -> render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
-      block_embed path uuid editable
+      block_embed (scope_path @ path) uuid editable
 
 let render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
-  render_signaled_at ?navigation_deadline ~sidebar ~zoom:1. dispatch tree_s path node
+  render_node_in [] ~zoom:1. ?navigation_deadline ~sidebar dispatch tree_s path node
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =
   let rec static node =
     let open Plugin_ui in
     match node with
+    | Keyed { child; _ } -> static child
     | Text { content; style } ->
         let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
         let line_height = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.line_height in
@@ -2262,7 +2485,7 @@ let render dispatch node =
         let text_overflow = if style.ellipsis then Some `ellipsis else None in
         let overflow = if style.ellipsis then Some `hidden else None in
         text ~value:content ?font_size ?font_weight:style.weight ?line_height
-          ?foreground:style.color ?font_family
+          ?foreground:(resolved_color_opt style.color) ?font_family
           ?text_alignment:(text_align_of style.align)
           ?text_decoration ?white_space:(white_space_of style.white_space)
           ?line_clamp:style.max_lines ?text_overflow ?overflow []
@@ -2287,6 +2510,12 @@ let render dispatch node =
         Ui_components.checkbox ~label ~checked
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
+    | Date_picker { value; include_time; on_pick; on_clear } ->
+        render_date_picker
+          ~value
+          ~include_time
+          ~on_pick:(fun _ args -> dispatch ~slot:on_pick ~args)
+          ~on_clear:(Option.map (fun slot () -> dispatch ~slot ~args:Json.Null) on_clear)
     | Select { value; placeholder; label; disabled; options; on_change } ->
         scoped (fun ctx ->
           let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
@@ -2383,7 +2612,7 @@ let render dispatch node =
                let rendered = static child in
                if index = 0 then rendered
                else
-                 match child with
+                 match Plugin_ui.unwrap_keyed child with
                  | Aligned aligned -> align (overlay_align_of aligned.alignment) rendered
                  | _ -> rendered)
              (Array.to_list children))
@@ -2409,7 +2638,7 @@ let render dispatch node =
         with_container_props ~shadow ~width_viewport ~height_viewport
           ~hover_background ~hover_border_color ~hover_opacity
           ~pressed_background ~pressed_opacity ~cursor
-          (column ?data_attrs:(container_data_attrs ?layout ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+          (column ?data_attrs:(container_data_attrs ?layout ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
              ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
              ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
@@ -2430,7 +2659,7 @@ let render dispatch node =
         with_container_props ~shadow ~width_viewport ~height_viewport
           ~hover_background ~hover_border_color ~hover_opacity
           ~pressed_background ~pressed_opacity ~cursor
-          (row ?data_attrs:(container_data_attrs ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+          (row ?data_attrs:(container_data_attrs ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
              ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
              ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
@@ -2470,7 +2699,7 @@ let render dispatch node =
           |> List.concat
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in
-        (match background with
+        (match resolved_color_opt background with
          | Some background -> canvas_container ?plugin_cursor ~background rendered
          | None -> canvas_container ?plugin_cursor rendered)
     | Rich_text { runs } -> render_inline_runs static runs

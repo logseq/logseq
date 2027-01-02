@@ -25,6 +25,7 @@ val shift_year : t -> int -> t
 val days_in_month : y:int -> m:int -> int
 val parse_local_datetime : string -> t option
 val parse : string -> t option
+val weekday : year:int -> month:int -> day:int -> int
 val weekday_offset : week_starts_on:int -> int -> int
 val calendar_navigate :
   week_starts_on:int ->

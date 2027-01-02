@@ -170,6 +170,8 @@ let rec measure ?max_w node =
       let style = { default_text_style with size = Some 14.; line_height = Some 20. } in
       let text = text_dims label style in
       { w = text.w +. 24.; h = 20. }
+  | Date_picker { include_time; _ } ->
+      { w = 300.; h = if include_time then 380. else 340. }
   | Select { value; placeholder; options; _ } ->
       let display, _ = select_display_label options value placeholder in
       let style = { default_text_style with size = Some 14.; line_height = Some 20. } in
@@ -206,7 +208,7 @@ let rec measure ?max_w node =
           let d = measure ?max_w child in
           { w = Float.max acc.w d.w; h = Float.max acc.h d.h })
         { w = 0.; h = 0. } children
-  | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure ?max_w child
+  | Keyed { child; _ } | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure ?max_w child
   | Column column ->
       snd (measure_column_box ?max_w ~gap:column.gap ~padding:column.padding
              ~width:column.width ~min_width:column.min_width ~max_width:column.max_width
@@ -569,6 +571,16 @@ let rec render_node ctx b ?max_w x y node =
       end;
       let style = { default_text_style with size = Some 14.; line_height = Some 20.; color = Some "foreground" } in
       render_text b (x +. 22.) (y -. 1.) label style
+  | Date_picker { value; include_time; _ } ->
+      let d = measure node in
+      rect_element x y d ~rx:6. (Some "background") (Some "border") 1. 1. b;
+      let label =
+        match value with
+        | Some value -> value
+        | None -> if include_time then "YYYY-MM-DDTHH:mm" else "YYYY-MM-DD"
+      in
+      let style = { default_text_style with size = Some 14.; weight = Some 500; line_height = Some 20.; color = Some "foreground" } in
+      render_text b (x +. 12.) (y +. 12.) label style
   | Select { value; placeholder; disabled; options; _ } ->
       let d = measure node in
       let opacity = if disabled then 0.5 else 1. in
@@ -674,7 +686,7 @@ let rec render_node ctx b ?max_w x y node =
       Buffer.add_string b "/>"
   | Overlay { children; _ } | Grid { children; _ } ->
       Array.iter (render_node ctx b ?max_w x y) children
-  | Aligned { child; _ } | Scroll { child } -> render_node ctx b ?max_w x y child
+  | Keyed { child; _ } | Aligned { child; _ } | Scroll { child } -> render_node ctx b ?max_w x y child
   | Hoverable { child; opacity; _ } ->
       Buffer.add_string b "<g";
       Buffer.add_string b (attr "opacity" (num opacity));
@@ -855,6 +867,7 @@ let rec find_canvas node =
   | Column column -> Array.find_map find_canvas column.children
   | Row row -> Array.find_map find_canvas row.children
   | Grid grid -> Array.find_map find_canvas grid.children
+  | Keyed keyed -> find_canvas keyed.child
   | Aligned aligned -> find_canvas aligned.child
   | Hoverable hoverable -> find_canvas hoverable.child
   | Scroll scroll -> find_canvas scroll.child
@@ -868,7 +881,7 @@ let rec find_canvas node =
       match find_canvas split.first with
       | Some _ as found -> found
       | None -> find_canvas split.second)
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
   | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
 let render_canvas ~width ~height tree =
