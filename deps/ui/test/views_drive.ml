@@ -1195,6 +1195,23 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
     subscription.Subs_state.run [W.Array [kw "attr"; kw "block/created-at"]];
     h.after 30 (fun () ->
     check "Unrelated updates preserve the collapsed count" (List.length !specs = requests);
+    let after_turn f = ignore (Ui_services.timers_timeout f 0) in
+    let publish () =
+      ignore (Lui_app.send mounted.S.app (Action.Journals_spliced [page]));
+      S.flush mounted in
+    let check_notifications next =
+      publish ();
+      h.after 2 (fun () ->
+        subscription.Subs_state.run [W.Array [kw "attr"; kw "block/title"]];
+        after_turn (fun () ->
+          check "Journal publication and its sync notification issue one query"
+            (List.length !specs = requests + 1);
+          publish ();
+          after_turn (fun () ->
+            check "A standalone journal publication still refreshes its query"
+              (List.length !specs = requests + 2);
+            next ()))) in
+    check_notifications (fun () ->
     S.press mounted (Option.get (header mounted)).M.id;
     h.after 30 (fun () ->
     S.flush mounted;
@@ -1298,7 +1315,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
           title_cases [Edn.parse {|[:h3 "Hiccup journal default"]|},["Hiccup journal default"];
                        W.Array [kw "h3"; W.String (U.rare_nfd ^ U.jamo ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.hebrew)],
                        [(U.rare_nfd ^ U.jamo ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.hebrew)];
-                       W.Array [],[]])))))))))))
+                       W.Array [],[]]))))))))))))
 
 let configured_journal_reload (h : (_, _) Shared_scenarios_views.host) ~mounted ~finish =
   let previous_model = Lui_app.model mounted.S.app in

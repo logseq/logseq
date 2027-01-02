@@ -1399,7 +1399,12 @@ let configured_query ~(page : Model.page) query : t =
   ignore (Signal.own ctx.Lui_ui.ui_scope
     (Signal.subscribe ~emit_initial:false (Runtime.model_signal ()) (fun model ->
       if model.Model.context_revision <> !(inst.V.data_context_revision) then
-        refresh_when_idle ())));
+        (* The same splice can notify sync subscribers later in this turn.
+           Their fetch already uses the new model. A standalone publication
+           must still replace a request invalidated by its context change. *)
+        ignore (Ui_effect.timeout ~scope:ctx.ui_scope 0 (fun () ->
+          if (Runtime.model ()).Model.context_revision <> !(inst.V.data_context_revision)
+          then refresh_when_idle ())))));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     clear_collapse_timer ();
     cancel_pending ();
