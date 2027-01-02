@@ -914,6 +914,15 @@
        (:block/page block)
        (not (some? (closed-value-content block)))))
 
+(defn query-property-value-block?
+  "True when `block` is the value of `:logseq.property/query`.
+  Query values are DSL/Clojure/EDN, so `[[...]]` is not a page reference."
+  [block]
+  (let [from (:logseq.property/created-from-property block)]
+    (boolean
+     (or (= :logseq.property/query from)
+         (= :logseq.property/query (:db/ident from))))))
+
 (defn many?
   [property]
   (= (:db/cardinality property) :db.cardinality/many))

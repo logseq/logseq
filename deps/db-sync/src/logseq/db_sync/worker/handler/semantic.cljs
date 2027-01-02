@@ -16,6 +16,7 @@
             [logseq.db.frontend.content :as db-content]
             [logseq.db.frontend.db :as db-db]
             [logseq.db.frontend.entity-util :as entity-util]
+            [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.page :as outliner-page]
@@ -333,17 +334,35 @@
       {:block/uuid (:block/uuid page)
        :block/title (:block/title page)})))
 
-(defn- prepare-block-title! [conn e2ee? title]
+(defn- existing-uuid-title-refs [conn title]
+  (let [refs (->> (db-content/get-matched-ids title)
+                  (keep (fn [id]
+                          (when-let [entity (d/entity @conn [:block/uuid id])]
+                            {:block/uuid id
+                             :block/title (:block/title entity)})))
+                  vec)]
+    (cond-> {:block/title title}
+      (seq refs) (assoc :block/refs (mapv #(vector :block/uuid (:block/uuid %)) refs)))))
+
+(defn- prepare-block-title! [conn e2ee? title existing]
   ;; E2EE titles are opaque ciphertext packages — they contain no resolvable
   ;; [[refs]] (and transit punctuation must never be parsed as refs).
-  (if e2ee?
+  ;; Query property values are DSL/Clojure/EDN, so named [[...]] is not a page
+  ;; ref. Existing [[uuid]] filters are still indexed without creating pages.
+  (cond
+    e2ee?
     {:block/title title}
+
+    (db-property/query-property-value-block? existing)
+    (existing-uuid-title-refs conn title)
+
+    :else
     (let [refs (->> (page-ref-values title)
-                  (keep #(resolve-page-ref! conn %))
-                  (reduce (fn [result ref]
-                            (assoc result (:block/uuid ref) ref)) {})
-                  vals
-                  vec)]
+                    (keep #(resolve-page-ref! conn %))
+                    (reduce (fn [result ref]
+                              (assoc result (:block/uuid ref) ref)) {})
+                    vals
+                    vec)]
       {:block/title (db-content/title-ref->id-ref title refs :replace-tag? false)
        :block/refs (mapv #(vector :block/uuid (:block/uuid %)) refs)})))
 
@@ -373,7 +392,7 @@
   (let [id (if-let [value (:uuid node)] (uuid (string/lower-case value)) (random-uuid))]
     (if (d/entity @conn [:block/uuid id])
       {:block/uuid id}
-      (assoc (prepare-block-title! conn e2ee? (:title node)) :block/uuid id))))
+      (assoc (prepare-block-title! conn e2ee? (:title node) nil) :block/uuid id))))
 
 (defn- insert-tree! [conn target nodes position e2ee?]
   (let [nodes (vec nodes)
@@ -721,7 +740,7 @@
         (http/bad-request "invalid block-id or title")
         (do
           (authored-write! conn creator (fn [actor-conn] (outliner-core/save-block! actor-conn
-                                     (assoc (prepare-block-title! actor-conn e2ee? (:title body))
+                                     (assoc (prepare-block-title! actor-conn e2ee? (:title body) block)
                                             :block/uuid (:block/uuid block))
                                      :encrypted-title? e2ee? :encrypted-name (:name body))))
           (broadcast-change! self)

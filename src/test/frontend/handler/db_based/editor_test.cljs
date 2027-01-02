@@ -226,6 +226,36 @@
         (is (= [cached-ref-uuid]
                (map :block/uuid (:block/refs result))))))))
 
+(deftest wrap-parse-block-skips-page-refs-on-query-property-values-test
+  (let [destructuring "(for [[t]] [:span t])"
+        slash-destructuring "(for [[a b] xs] [:span (/ a b)])]]"
+        page-ref-titles (fn [block]
+                          (into #{} (keep :block/title) (:block/refs block)))]
+    (testing "ordinary prose still extracts page refs from Clojure-like [[destructuring]]"
+      (is (contains? (page-ref-titles
+                      (db-editor-handler/wrap-parse-block {:block/title destructuring}))
+                     "t")))
+
+    (testing "query value blocks keep query/view code and do not extract page refs"
+      (doseq [title [destructuring slash-destructuring]]
+        (let [result (db-editor-handler/wrap-parse-block
+                      {:block/title title
+                       :logseq.property/created-from-property {:db/ident :logseq.property/query}})]
+          (is (= title (:block/title result)))
+          (is (empty? (page-ref-titles result)))
+          (is (not-any? #(when (string? %) (re-find #"/" %))
+                        (page-ref-titles result))))))
+
+    (testing "existing page filters are rewritten to UUID refs"
+      (let [home-uuid #uuid "cccccccc-cccc-cccc-cccc-cccccccccccc"
+            result (db-editor-handler/wrap-parse-block
+                    {:block/title "(and [[Home]] \"follow up\")"
+                     :logseq.property/created-from-property {:db/ident :logseq.property/query}
+                     :block/refs [{:block/uuid home-uuid :block/title "Home"}]})]
+        (is (= (str "(and [[" home-uuid "]] \"follow up\")")
+               (:block/title result)))
+        (is (= #{home-uuid} (into #{} (map :block/uuid) (:block/refs result))))))))
+
 (deftest save-file-transacts-through-worker-test
   (async done
     (let [calls (atom [])

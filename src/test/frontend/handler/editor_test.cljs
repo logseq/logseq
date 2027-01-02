@@ -1,5 +1,6 @@
 (ns frontend.handler.editor-test
-  (:require [clojure.test :refer [async deftest is testing use-fixtures]]
+  (:require [clojure.string :as string]
+            [clojure.test :refer [async deftest is testing use-fixtures]]
             [datascript.core :as d]
             [dommy.core :as dom]
             [frontend.commands :as commands]
@@ -371,6 +372,32 @@
            (fn []
              (set! editor/edit-block! original-edit-block!)
              (done)))))))
+
+(deftest save-block-if-changed-skips-page-refs-on-query-value-blocks-test
+  (testing "editor save keeps query value [[destructuring]] as code"
+    (let [block-uuid #uuid "44444444-4444-4444-4444-444444444444"
+          title "(for [[t]] [:span t])"
+          slash-title "(for [[a b] xs] [:span (/ a b)])]]"
+          block {:db/id 1
+                 :block/uuid block-uuid
+                 :block/title ""
+                 :logseq.property/created-from-property {:db/ident :logseq.property/query}}
+          save-calls (atom [])]
+      (with-redefs [conn/get-db (constantly :test-db)
+                    db-transact/apply-outliner-ops (fn [_db _ops _opts] :tx)
+                    frontend-outliner-op/save-block! (fn [block' opts]
+                                                       (swap! save-calls conj [block' opts]))]
+        (is (= :tx (editor/save-block-if-changed! block title)))
+        (let [saved (ffirst @save-calls)]
+          (is (= title (:block/title saved)))
+          (is (not-any? #(= "t" (:block/title %)) (:block/refs saved))))
+        (reset! save-calls [])
+        (is (= :tx (editor/save-block-if-changed! (assoc block :block/title title) slash-title)))
+        (let [saved (ffirst @save-calls)]
+          (is (= slash-title (:block/title saved)))
+          (is (not-any? #(and (string? (:block/title %))
+                              (string/includes? (:block/title %) "/"))
+                        (:block/refs saved))))))))
 
 (deftest save-block-if-changed-uses-passed-block-content-test
   (let [block-uuid #uuid "11111111-1111-1111-1111-111111111111"

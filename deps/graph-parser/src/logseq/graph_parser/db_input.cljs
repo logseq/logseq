@@ -3,12 +3,44 @@
   (:require [clojure.string :as string]
             [logseq.common.config :as common-config]
             [logseq.common.util :as common-util]
+            [logseq.common.util.page-ref :as page-ref]
             [logseq.db.frontend.content :as db-content]
             [logseq.graph-parser.block :as gp-block]
             [logseq.graph-parser.mldoc :as gp-mldoc]
             [logseq.graph-parser.text :as text]))
 
 (defn- remove-empty-refs [refs] (remove nil? refs))
+
+(defn- query-property-value-block?
+  "True when `block` is the value of `:logseq.property/query`.
+  Query values are DSL/Clojure/EDN, so `[[...]]` is not a page reference.
+  Kept local so nbb-logseq tests can resolve it without the db helper."
+  [block]
+  (let [from (:logseq.property/created-from-property block)]
+    (boolean
+     (or (= :logseq.property/query from)
+         (= :logseq.property/query (:db/ident from))))))
+
+(defn- query-value-kept-refs
+  "Keep existing refs whose UUID or title still appears as `[[...]]`.
+  Do not invent pages from unmatched spans such as Clojure destructuring."
+  [title cached-refs]
+  (let [inners (map second (re-seq page-ref/page-ref-re (or title "")))
+        cached (remove nil? cached-refs)
+        by-uuid (into {} (keep (fn [ref]
+                                 (when-let [id (:block/uuid ref)]
+                                   [(str id) ref]))
+                               cached))
+        by-title (into {} (keep (fn [ref]
+                                  (when (string? (:block/title ref))
+                                    [(:block/title ref) ref]))
+                                cached))]
+    (->> inners
+         (keep (fn [inner]
+                 (or (get by-uuid inner)
+                     (get by-title inner))))
+         (common-util/distinct-by-last-wins :block/uuid)
+         vec)))
 
 (defn- standalone-display-block
   [block]
@@ -86,8 +118,11 @@
           format (or format :markdown)
           parse-config (gp-mldoc/get-default-config (:repo options) format)
           ;; Disable extraction for display-type blocks as there isn't a reason to have
-          ;; it enabled yet and can cause visible bugs when '#' is used
-          blocks (if (:logseq.property.node/display-type block)
+          ;; it enabled yet and can cause visible bugs when '#' is used.
+          ;; Query property values are DSL/Clojure/EDN, not prose: [[...]] is
+          ;; destructuring or query syntax and must not create pages.
+          blocks (if (or (:logseq.property.node/display-type block)
+                         (query-property-value-block? block))
                    [block]
                    (let [ast (gp-mldoc/->edn title parse-config)]
                      ((or (:extract-blocks options) extract-blocks) ast title format options)))
@@ -176,7 +211,15 @@
   | `:parse-block` | Optional block parser wrapper, used by Desktop error reporting. |
   | `:extract-blocks` | Optional extraction wrapper passed through the default block parser. |"
   [{:block/keys [title level] :as block} options]
-  (let [block (if (nil? title)
+  (if (query-property-value-block? block)
+    (let [kept (query-value-kept-refs title (:cached-refs options))
+          title' (if (and (string? title) (seq kept))
+                   (db-content/title-ref->id-ref title kept :replace-tag? false)
+                   title)]
+      (cond-> (dissoc block :block/format)
+        (some? level) (assoc :block/level level)
+        (string? title) (assoc :block/title title' :block/refs kept)))
+    (let [block (if (nil? title)
                 block
                 (let [title (if (= :math (:logseq.property.node/display-type block))
                               (or (math-block-formula title) title)
@@ -217,4 +260,4 @@
         result (-> block
                    (merge (if level {:block/level level} {}))
                    (assoc :block/title title'))]
-    result))
+      result)))

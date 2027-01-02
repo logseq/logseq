@@ -165,6 +165,92 @@
                {:additional-tx [[:db.fn/cas [:block/uuid id] :block/title "second" "after cut/paste"]]})
         (is (= "after cut/paste" (raw-title conn id)))))))
 
+(defn- query-value-fixture
+  []
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Home"}
+                :blocks [{:block/title "Query block"
+                          :build/tags [:logseq.class/Query]
+                          :build/properties
+                          {:logseq.property/query
+                           {:build/property-value :block
+                            :block/title ""}}}]}])
+        query-block (db-test/find-block-by-content @conn "Query block")]
+    {:conn conn
+     :query-value (:logseq.property/query query-block)}))
+
+(deftest query-value-input-does-not-create-pages-from-clojure-destructuring
+  (let [{:keys [conn query-value]} (query-value-fixture)
+        id (:block/uuid query-value)
+        title "(for [[t]] [:span t])"]
+    (with-pipeline
+      (fn []
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title title} {}]]])
+        (is (= title (raw-title conn id)))
+        (is (nil? (ldb/get-page @conn "t"))
+            "Query value destructuring must not create a ghost page")
+        (is (not-any? #(= "t" (:block/title %))
+                      (:block/refs (d/entity @conn [:block/uuid id]))))))))
+
+(deftest query-value-input-allows-slash-inside-clojure-destructuring
+  (let [{:keys [conn query-value]} (query-value-fixture)
+        id (:block/uuid query-value)
+        title "(for [[a b] xs] [:span (/ a b)])]]"]
+    (with-pipeline
+      (fn []
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title title} {}]]])
+        (is (= title (raw-title conn id)))
+        (is (not-any? #(and (string? (:block/title %))
+                            (re-find #"/" (:block/title %)))
+                      (:block/refs (d/entity @conn [:block/uuid id]))))))))
+
+(deftest query-value-input-keeps-simple-query-page-ref-text
+  (let [{:keys [conn query-value]} (query-value-fixture)
+        id (:block/uuid query-value)
+        title "(page [[Home]])"]
+    (with-pipeline
+      (fn []
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title title} {}]]])
+        (is (= title (raw-title conn id))
+            "Simple query [[page]] syntax is stored as text, not rewritten to a UUID ref")))))
+
+(deftest query-value-input-does-not-delete-empty-page-still-used-as-filter
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Inbox"}
+                :blocks []}
+               {:page {:block/title "Home"}
+                :blocks [{:block/title "Query block"
+                          :build/tags [:logseq.class/Query]
+                          :build/properties
+                          {:logseq.property/query
+                           {:build/property-value :block
+                            :block/title ""}}}]}])
+        query-value (:logseq.property/query (db-test/find-block-by-content @conn "Query block"))
+        id (:block/uuid query-value)
+        inbox (ldb/get-page @conn "Inbox")
+        uuid-title (str "[[" (:block/uuid inbox) "]]")]
+    (with-pipeline
+      (fn []
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title uuid-title} {}]]])
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title "(and [[Inbox]] \"follow up\")"} {}]]])
+        (is (some? (ldb/get-page @conn "Inbox"))
+            "Empty page used as a query filter must not be deleted on edit")
+        (is (= (str "(and [[" (:block/uuid inbox) "]] \"follow up\")")
+               (raw-title conn id)))))))
+
+(deftest query-value-input-keeps-uuid-refs-from-query-builder-syntax
+  (let [{:keys [conn query-value]} (query-value-fixture)
+        id (:block/uuid query-value)
+        home (ldb/get-page @conn "Home")
+        title (str "(page [[" (:block/uuid home) "]])")]
+    (with-pipeline
+      (fn []
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title title} {}]]])
+        (is (= title (raw-title conn id)))
+        (is (contains? (set (map :block/uuid (:block/refs (d/entity @conn [:block/uuid id]))))
+                       (:block/uuid home))
+            "Query builder [[uuid]] refs remain on :block/refs via pipeline UUID extraction")))))
+
 (deftest raw-input-history-persists-only-canonical-operations
   (let [{:keys [conn id alpha]} (fixture)
         reports (atom [])

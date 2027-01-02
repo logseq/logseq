@@ -75,6 +75,15 @@
     (is (= true (get-in props [property :schema :hide?])))
     (is (db-property/logseq-property? property))))
 
+(deftest query-property-value-block?-test
+  (is (true? (db-property/query-property-value-block?
+              {:logseq.property/created-from-property {:db/ident :logseq.property/query}})))
+  (is (true? (db-property/query-property-value-block?
+              {:logseq.property/created-from-property :logseq.property/query})))
+  (is (false? (db-property/query-property-value-block?
+               {:logseq.property/created-from-property {:db/ident :logseq.property/description}})))
+  (is (false? (db-property/query-property-value-block? {:block/title "(for [[t]] [:span t])"}))))
+
 (deftest assignee-built-in-property
   (let [property (get db-property/built-in-properties :logseq.property/assignee)]
     (testing "schema"

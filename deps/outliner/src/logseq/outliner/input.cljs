@@ -7,6 +7,7 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
+            [logseq.db.frontend.content :as db-content]
             [logseq.graph-parser.block :as gp-block]
             [logseq.graph-parser.db-input :as db-input]
             [logseq.outliner.op :as outliner-op]
@@ -65,7 +66,8 @@
 (defn- parse-new-input-block!
   [conn block options]
   (let [existing (when-let [id (:block/uuid block)] (d/entity @conn [:block/uuid id]))
-        block (merge (select-keys existing [:logseq.property.node/display-type])
+        block (merge (select-keys existing [:logseq.property.node/display-type
+                                            :logseq.property/created-from-property])
                      (dissoc block :block/refs))
         parsed (if (plain-input? block)
                  (assoc block :block/refs [] :block/tags [])
@@ -74,7 +76,12 @@
                                     :user-config {}
                                     :date-formatter date-time-util/default-journal-title-formatter}
                                    options
-                                   {:cached-refs (mapv ref-summary (:block/refs existing))
+                                   {:cached-refs (into (mapv ref-summary (:block/refs existing))
+                                                       (keep (fn [id]
+                                                               (some-> (d/entity @conn [:block/uuid id])
+                                                                       ref-summary))
+                                                             (when (string? (:block/title block))
+                                                               (db-content/get-matched-ids (:block/title block)))))
                                     :resolve-refs (partial resolve-input-refs! conn)})))
         resolved-tags (keep (fn [tag]
                               (or (some (fn [ref]
@@ -88,7 +95,10 @@
                             (:block/tags parsed))]
     ;; Desktop applies explicit metadata after parsing. Keep it alongside
     ;; canonical inline tags, including stable UUIDs in semantic history.
-    (assoc parsed :block/tags (vec (distinct (concat (:block/tags block) resolved-tags))))))
+    ;; created-from-property is parse-only so query values skip [[page ref]] extraction.
+    (-> parsed
+        (assoc :block/tags (vec (distinct (concat (:block/tags block) resolved-tags))))
+        (dissoc :logseq.property/created-from-property))))
 
 (defn- parse-input-op!
   [conn [op args :as entry] options]
