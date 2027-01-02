@@ -3336,6 +3336,29 @@ let test_all_pages_pinned_window () =
   let first, _, _ = window 0 in
   check "release restores the normal order on the same snapshot" (List.hd first = edited)
 
+let test_class_view_updated_at_scope () =
+  let conn, u = render_resource_fixture () in
+  let watch () =
+    let key = wkey [ kw "view-data"; wu (u "view-a")
+                   ; Wire.Map [ kw "feature-type", kw "class-objects"
+                              ; kw "initial-row-count", Wire.Int 1 ] ] in
+    (call_resource (db_of conn) key).watch_keys in
+  let hit keys name stamp =
+    let id = entity_id (db_of conn) (u name) in
+    Datascript.transact_conn_string conn
+      (Printf.sprintf "[[:db/add %d :block/updated-at %d]]" id stamp)
+    |> Render_affected_keys.affected_keys
+    |> List.exists (wkey_has keys) in
+  let keys = watch () in
+  check "an unrelated page update leaves the class view alone" (not (hit keys "page" 10));
+  check "a member timestamp changes the default sort" (hit keys "view-row" 20);
+  let owner = entity_id (db_of conn) (u "view-owner") in
+  let page = entity_id (db_of conn) (u "page") in
+  tx conn (Printf.sprintf
+    "[{:db/id -1 :block/uuid %s :block/title \"Child\" :block/tags :logseq.class/Tag :logseq.property.class/extends %d}
+      [:db/add %d :block/tags -1]]" (quid (next_uuid ())) owner page);
+  check "a subclass member timestamp changes the sort" (hit (watch ()) "page" 30)
+
 (* class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
 let test_class_objects_view_data_returns_first_window_ids () =
   let conn, u = render_resource_fixture () in
@@ -5191,6 +5214,7 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case "all-pages-table-has-cells-at-every-scroll-position-test" `Quick
       test_all_pages_table_has_cells_at_every_scroll_position
   ; Alcotest.test_case "all-pages-pinned-window" `Quick test_all_pages_pinned_window
+  ; Alcotest.test_case "class-view-updated-at-scope" `Quick test_class_view_updated_at_scope
   ; Alcotest.test_case "class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
       test_class_objects_view_data_returns_first_window_ids
   ; Alcotest.test_case "property-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
