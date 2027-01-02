@@ -2036,21 +2036,45 @@ let discard_library_entry_and_focus (editing : S.editing) neighbor caret =
 
 let merge_source ~markup left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
-  let ends_in_link () =
+  let trailing_link_kind () =
     match List.find_opt
       (fun (r : Edit_runs.run) -> r.kind <> Edit_runs.Delim)
       (List.rev (Edit_runs.runs left)) with
       | Some { Edit_runs.cls; _ } ->
-          List.exists
-            (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-tag"; "ed-url"; "ed-link" ])
-            (String.split_on_char ' ' cls)
-      | _ -> false
+          let classes = String.split_on_char ' ' cls in
+          if List.mem "ed-url" classes then `Bare_url
+          else if List.mem "ed-tag" classes
+                  || List.exists
+                    (fun c -> List.mem c [ "ed-page-ref"; "ed-block-ref"; "ed-link" ])
+                    classes
+          then `Closed_link
+          else `No_link
+      | _ -> `No_link
+  in
+  let link_kind = trailing_link_kind () in
+  let ends_in_link =
+    match link_kind with
+    | `Bare_url | `Closed_link -> true
+    | `No_link -> false
+  in
+  let ends_in_bare_tag =
+    String.contains left '#' && Title_refs.ends_in_bare_tag left
   in
   let separator =
     markup && left <> "" && right <> ""
     && not (whitespace left.[String.length left - 1] || whitespace right.[0])
     (* Some bare tags render as plain text or span multiple runs. *)
-    && (ends_in_link () || (String.contains left '#' && Title_refs.ends_in_bare_tag left))
+    && (ends_in_link || ends_in_bare_tag)
+    (* Closed refs and tags cannot continue through punctuation. Bare URLs
+       can: comma and semicolon are valid URL bytes, so they still need a
+       separator to preserve the original link extent. A tag can only start
+       after a name boundary; use the actual final byte because emphasis
+       delimiters may follow the trailing token. *)
+    && (link_kind = `Bare_url
+        || (right.[0] = '#'
+            && (left.[String.length left - 1] = '#'
+                || not (Title_refs.is_name_end left.[String.length left - 1])))
+        || not (Title_refs.is_name_end right.[0]))
   in
   let prefix = left ^ (if separator then " " else "") in
   prefix ^ right, String.length prefix
