@@ -9,6 +9,17 @@ const { basename, dirname, join } = require('node:path');
 const { mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
 const { fixtureText, request, waitFor, withHost, readClipboard } = require('./native_runtime.cjs');
 
+test('native startup keeps the initial journal clear of automatic backups', () =>
+  withHost(async fixture => {
+    await waitFor('initial journal', 10000, async () =>
+      (await request(fixture, 'state')).journalsStatus === 'loaded');
+    const log = () => readFileSync(join(dirname(fixture.socketPath), 'host.log'), 'utf8');
+    await waitFor('automatic backup', 10000, () => log().includes('invoke thread-api/backup-db-sqlite done'));
+    const trace = log();
+    const ready = trace.indexOf('initial route ready');
+    assert.ok(ready >= 0 && ready < trace.indexOf('invoke thread-api/backup-db-sqlite'));
+  }, { prepare: () => ({ LOGSEQ_BOOT_TRACE: '1' }) }));
+
 async function listen(server) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

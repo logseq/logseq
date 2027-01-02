@@ -132,8 +132,13 @@ let start repo =
         if active () then Toast.error (I18n.t "export.backup/automatic-error");
         Js.Promise.resolve ()) backup)
     end in
+  let rec after_navigation remaining () =
+    if remaining > 0 && Router.navigation_pending () then
+      timer := Some (Host.set_timeout (after_navigation (remaining - 1)) 1000)
+    else tick ()
+  in
   let sync _ =
     if not (Settings_state.automatic_backups ()) then cancel_timer ()
-    else if !timer = None then timer := Some (Host.set_timeout tick 0)
+    else if !timer = None then timer := Some (Host.set_timeout (after_navigation 30) 0)
   in
   preference_subscription := Some (Signal.subscribe (Settings_state.signal ()) sync)
