@@ -132,6 +132,7 @@ type popover_align = Popover_start | Popover_center | Popover_end
 type split_sizing = Split_fraction of float | Split_first_width of int
 
 type node =
+  | Keyed of { key : string; child : node }
   | Text of { content : string; style : text_style }
   | Navigation of navigation
   | Button of {
@@ -891,6 +892,16 @@ let decode_navigation budget kind obj =
       end
   | _ -> Error (Invalid_field "items")
 
+let node_key = function
+  | Keyed { key; _ } -> Some key
+  | Drop_target { target_key; _ } -> Some target_key
+  | Drag_source { source_key; _ } -> Some source_key
+  | _ -> None
+
+let rec unwrap_keyed = function
+  | Keyed { child; _ } -> unwrap_keyed child
+  | node -> node
+
 (* [with_budget] counts nodes against a shared budget reference so deeply
    nested or wide trees fail closed instead of consuming renderer memory *)
 let rec decode_node budget depth json =
@@ -901,30 +912,42 @@ let rec decode_node budget depth json =
     | Json.Object obj -> (
         budget.nodes := !(budget.nodes) - 1;
         match Json.get "type" json with
-        | Some (Json.String kind) -> decode_kind budget depth kind obj
+        | Some (Json.String (("drop-target" | "drag-source") as kind)) ->
+            decode_kind budget depth kind obj
+        | Some (Json.String kind) -> (
+            match List.assoc_opt "key" obj with
+            | None -> decode_kind budget depth kind obj
+            | Some (Json.String key) when valid_canvas_key key -> (
+                let fields = List.filter (fun (field, _) -> field <> "key") obj in
+                match decode_kind budget depth kind fields with
+                | Ok child -> Ok (Keyed { key; child })
+                | Error error -> Error error)
+            | Some _ -> Error (Invalid_field "key"))
         | _ -> Error (Invalid_field "type"))
     | _ -> Error Not_an_object
 
 and decode_children budget depth obj =
   match List.assoc_opt "children" obj with
   | Some (Json.Array items) ->
-      if Array.length items > max_children then Error Resource_limit
+      let count = Array.length items in
+      if count > max_children then Error Resource_limit
       else
-        let out = ref (Ok [||]) in
-        let acc = ref [] in
-        Array.iter
-          (fun child ->
-            match !out with
-            | Error _ -> ()
-            | Ok _ -> (
-                match decode_node budget (depth + 1) child with
-                | Ok node -> acc := node :: !acc
-                | Error error -> out := Error error))
-          items;
-        ignore out;
-        (match !out with
-         | Error error -> Error error
-         | Ok _ -> Ok (Array.of_list (List.rev !acc)))
+        let seen_keys = Hashtbl.create (min 16 count) in
+        let rec loop index acc =
+          if index = count then Ok (Array.of_list (List.rev acc))
+          else
+            match decode_node budget (depth + 1) items.(index) with
+            | Error error -> Error error
+            | Ok node -> (
+                match node_key node with
+                | Some key ->
+                    if Hashtbl.mem seen_keys key then Error (Invalid_field "key")
+                    else (
+                      Hashtbl.add seen_keys key ();
+                      loop (index + 1) (node :: acc))
+                | None -> loop (index + 1) (node :: acc))
+        in
+        loop 0 []
   | _ -> Error (Invalid_field "children")
 
 and decode_children_opt budget depth obj =
@@ -1785,6 +1808,7 @@ let decode json =
 let rec callbacks node =
   let option_callbacks = function Some slot -> [ slot ] | None -> [] in
   match node with
+  | Keyed { child; _ } -> callbacks child
   | Text _ | Divider | Spacer _ | Progress _ | Link _ | Image _ | Media _ | Math _ | Block _ | Circle _ | Rich_text _ -> []
   | Drop_target target -> callbacks target.target_child
   | Drag_source source ->

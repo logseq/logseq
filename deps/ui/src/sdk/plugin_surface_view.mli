@@ -14,8 +14,9 @@ val dispatch_wheel :
   delta_x:float ->
   delta_y:float -> ctrl:bool -> shift:bool -> alt:bool -> meta:bool -> bool
 val fingerprint_string : Plugin_ui.node -> string
-type path_segment = Child_index of int | Canvas_key of string
+type path_segment = Child_index of int | Canvas_key of string | Node_key of string
 type path = path_segment list
+val at_path : Plugin_ui.node -> path -> Plugin_ui.node option
 val lui_command : Plugin_ui.path_command -> Lui_elements.paint_path_command
 val scale_node : float -> Plugin_ui.node -> Plugin_ui.node
 val layout_color : Json.t -> string -> string -> string

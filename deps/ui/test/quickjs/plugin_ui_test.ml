@@ -843,6 +843,122 @@ let () =
        incr pass_count; Printf.printf "PASS date-picker decoded fields and callbacks\n%!"
    | Ok _ -> failwith "date-picker decoded fields mismatch"
    | Error error -> failwith ("date-picker decoded fields: " ^ Plugin_ui.error_name error));
+
+  (* keyed node identity and sibling uniqueness *)
+  check_decode "keyed text valid"
+    (obj ["type", str "text"; "key", str "card-1"; "content", str "hello"]) true;
+  check_decode "keyed column, row, grid, divider, block valid"
+    (obj ["type", str "column"; "key", str "root"; "children", Json.Array [|
+       obj ["type", str "row"; "key", str "r1"; "children", Json.Array [|
+         obj ["type", str "text"; "key", str "t1"; "content", str "a"];
+         obj ["type", str "divider"; "key", str "d1"];
+       |]];
+       obj ["type", str "grid"; "key", str "g1"; "columns", num 2.; "children", Json.Array [|
+         obj ["type", str "block"; "key", str "b1"; "uuid", str "00000000-0000-0000-0000-000000000099"];
+         obj ["type", str "spacer"; "key", str "s1"; "size", num 8.];
+       |]];
+     |]]) true;
+  check_decode "keyed Unicode sibling key within 128 UTF-8 bytes"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str (U.chinese ^ "-" ^ U.woman_technologist_medium); "content", str "u"];
+       obj ["type", str "text"; "key", str U.hebrew; "content", str "h"];
+     |]]) true;
+  check_decode "mixed keyed and unkeyed siblings valid"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "content", str "header"];
+       obj ["type", str "text"; "key", str "card-1"; "content", str "one"];
+       obj ["type", str "text"; "key", str "card-2"; "content", str "two"];
+       obj ["type", str "divider"];
+     |]]) true;
+  check_decode "same key allowed in separate containers and nested child"
+    (obj ["type", str "row"; "children", Json.Array [|
+       obj ["type", str "column"; "key", str "col-1"; "children", Json.Array [|
+         obj ["type", str "text"; "key", str "shared"; "content", str "a"];
+         obj ["type", str "text"; "key", str "col-1"; "content", str "nested-same"];
+       |]];
+       obj ["type", str "column"; "key", str "col-2"; "children", Json.Array [|
+         obj ["type", str "text"; "key", str "shared"; "content", str "b"];
+       |]];
+     |]]) true;
+  let check_invalid_key name json =
+    match Plugin_ui.decode json with
+    | Error (Plugin_ui.Invalid_field "key") ->
+        incr pass_count; Printf.printf "PASS %s (ui:invalid-key)\n%!" name
+    | Error error ->
+        failwith (name ^ ": expected ui:invalid-key, got " ^ Plugin_ui.error_name error)
+    | Ok _ ->
+        failwith (name ^ ": decode should have failed with ui:invalid-key")
+  in
+  check_invalid_key "empty node key rejected"
+    (obj ["type", str "text"; "key", str ""; "content", str "x"]);
+  check_invalid_key "control char node key rejected"
+    (obj ["type", str "text"; "key", str "card\n1"; "content", str "x"]);
+  check_invalid_key "DEL char node key rejected"
+    (obj ["type", str "text"; "key", str "card\x7f1"; "content", str "x"]);
+  check_invalid_key "overlong ASCII node key rejected"
+    (obj ["type", str "text"; "key", str (String.make 129 'k'); "content", str "x"]);
+  check_invalid_key "overlong UTF-8 node key rejected"
+    (obj ["type", str "text"; "key", str (String.concat "" (List.init 43 (fun _ -> "中"))); "content", str "x"]);
+  check_invalid_key "non-string node key rejected"
+    (obj ["type", str "text"; "key", num 1.; "content", str "x"]);
+  check_invalid_key "column rejects duplicate sibling keys"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "dup"; "content", str "a"];
+       obj ["type", str "text"; "key", str "dup"; "content", str "b"];
+     |]]);
+  check_invalid_key "row rejects duplicate sibling keys"
+    (obj ["type", str "row"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "dup"; "content", str "a"];
+       obj ["type", str "button"; "key", str "dup"; "label", str "b"; "onPress", cb 1.];
+     |]]);
+  check_invalid_key "grid rejects duplicate sibling keys"
+    (obj ["type", str "grid"; "columns", num 2.; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "cell"; "content", str "1"];
+       obj ["type", str "text"; "key", str "cell"; "content", str "2"];
+     |]]);
+  check_invalid_key "overlay rejects duplicate sibling keys"
+    (obj ["type", str "overlay"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "ov"; "content", str "base"];
+       obj ["type", str "text"; "key", str "ov"; "content", str "top"];
+     |]]);
+  check_invalid_key "button children reject duplicate sibling keys"
+    (obj ["type", str "button"; "label", str "go"; "onPress", cb 1.; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "part"; "content", str "a"];
+       obj ["type", str "text"; "key", str "part"; "content", str "b"];
+     |]]);
+  check_invalid_key "column rejects duplicate key between keyed node and drop-target"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "text"; "key", str "card-1"; "content", str "a"];
+       obj ["type", str "drop-target"; "key", str "card-1"; "group", str "cards";
+         "child", obj ["type", str "text"; "content", str "b"]];
+     |]]);
+  check_invalid_key "column rejects duplicate drag-source sibling keys"
+    (obj ["type", str "column"; "children", Json.Array [|
+       obj ["type", str "drag-source"; "key", str "card-1"; "group", str "cards";
+         "child", obj ["type", str "text"; "content", str "a"]];
+       obj ["type", str "drag-source"; "key", str "card-1"; "group", str "cards";
+         "child", obj ["type", str "text"; "content", str "b"]];
+     |]]);
+  (match Plugin_ui.decode
+     (obj ["type", str "column"; "children", Json.Array [|
+        obj ["type", str "button"; "key", str "save"; "label", str "Save"; "onPress", cb 14.];
+        obj ["type", str "drop-target"; "key", str "slot-1"; "group", str "board";
+          "child", obj ["type", str "text"; "content", str "x"]];
+        obj ["type", str "drag-source"; "key", str "card-1"; "group", str "board";
+          "child", obj ["type", str "text"; "content", str "y"]];
+      |]]) with
+   | Ok (Plugin_ui.Column column) ->
+       let keys = Array.map Plugin_ui.node_key column.children in
+       if keys <> [| Some "save"; Some "slot-1"; Some "card-1" |] then
+         failwith "node_key mismatch on keyed / drop-target / drag-source children";
+       (match Plugin_ui.unwrap_keyed column.children.(0) with
+        | Plugin_ui.Button { label = "Save"; _ } -> ()
+        | _ -> failwith "unwrap_keyed did not unwrap Keyed button");
+       if Plugin_ui.callbacks (Plugin_ui.Column column) <> [14] then
+         failwith "callbacks did not traverse Keyed node";
+       incr pass_count; Printf.printf "PASS keyed node_key, unwrap_keyed, and callbacks\n%!"
+   | Ok _ -> failwith "expected Column"
+   | Error error -> failwith ("keyed metadata decode: " ^ Plugin_ui.error_name error));
   (* select *)
   let opt ?icon ?disabled value label =
     obj (["value", str value; "label", str label]

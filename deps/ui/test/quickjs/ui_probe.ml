@@ -23,6 +23,7 @@ let source path =
 let rec find_text node =
   let open Plugin_ui in
   match node with
+  | Keyed { child; _ } -> find_text child
   | Text text -> Some text.content
   | Column column ->
       List.filter_map find_text (Array.to_list column.children) |> (fun l -> match l with [] -> None | x :: _ -> Some x)
@@ -1562,6 +1563,589 @@ let canvas_reconcile_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let probe_column ?(layout = None) ?(padding = 0) children =
+  Plugin_ui.Column
+    { layout
+    ; gap = 4
+    ; padding
+    ; padding_horizontal = None
+    ; padding_vertical = None
+    ; main = None
+    ; cross = None
+    ; background = None
+    ; border_color = None
+    ; border_width = 0
+    ; corner_radius = 0
+    ; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
+    ; width = None
+    ; min_width = None
+    ; max_width = None
+    ; height = None
+    ; min_height = None
+    ; max_height = None
+    ; width_viewport = None
+    ; height_viewport = None
+    ; grow = None
+    ; shrink = None
+    ; flex_basis = None
+    ; children = Array.of_list children }
+
+let probe_row children =
+  Plugin_ui.Row
+    { gap = 4
+    ; padding = 0
+    ; padding_horizontal = None
+    ; padding_vertical = None
+    ; main = None
+    ; cross = None
+    ; background = None
+    ; border_color = None
+    ; border_width = 0
+    ; corner_radius = 0
+    ; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
+    ; width = None
+    ; min_width = None
+    ; max_width = None
+    ; height = None
+    ; min_height = None
+    ; max_height = None
+    ; width_viewport = None
+    ; height_viewport = None
+    ; grow = None
+    ; shrink = None
+    ; flex_basis = None
+    ; flex_wrap = false
+    ; children = Array.of_list children }
+
+let probe_grid columns children =
+  Plugin_ui.Grid
+    { columns; gap = 4; padding = 0; cross = None; min_width = None; min_height = None; grow = None
+    ; children = Array.of_list children }
+
+let keyed_node key child = Plugin_ui.Keyed { key; child }
+
+let keyed_container_reconcile_probe application scheduler =
+  let open Plugin_surface_view in
+  let make_card key title ~input_val ~checked ~progress ~slider_val ~opacity
+      ~on_change ~on_submit ~on_toggle ~on_press ~on_slider ~on_hover ?(padding = 0) ?extra () =
+    let base =
+      [ probe_text title
+      ; Plugin_ui.Text_input
+          { search = false
+          ; multiline = false
+          ; value = input_val
+          ; placeholder = "ph-" ^ key
+          ; on_change
+          ; on_submit = Some on_submit }
+      ; Plugin_ui.Checkbox { checked; label = "chk-" ^ key; on_toggle }
+      ; Plugin_ui.Button
+          { label = "btn-" ^ title
+          ; on_press
+          ; on_navigate = None
+          ; navigation_target = false
+          ; variant = Plugin_ui.Default
+          ; icon = None
+          ; children = [||] }
+      ; Plugin_ui.Progress { value = progress }
+      ; Plugin_ui.Slider { value = slider_val; label = "sld-" ^ key; on_change = on_slider }
+      ; Plugin_ui.Hoverable { child = probe_text ("hov-" ^ key); opacity; on_hover } ]
+    in
+    let children = match extra with Some node -> base @ [node] | None -> base in
+    keyed_node key (probe_column ~padding children)
+  in
+  let wrap_scroll child =
+    Plugin_ui.Scroll { child; viewport = None; orientation = Plugin_ui.Scroll_vertical }
+  in
+  let card_a1 =
+    make_card "alpha" "Alpha v1" ~input_val:"draft-a1" ~checked:false ~progress:0.25
+      ~slider_val:0.2 ~opacity:0.4 ~on_change:101 ~on_submit:102 ~on_toggle:103
+      ~on_press:104 ~on_slider:105 ~on_hover:106 ()
+  in
+  let card_b1 =
+    make_card "beta" "Beta v1" ~input_val:"draft-b1" ~checked:true ~progress:0.75
+      ~slider_val:0.8 ~opacity:0.9 ~on_change:201 ~on_submit:202 ~on_toggle:203
+      ~on_press:204 ~on_slider:205 ~on_hover:206 ()
+  in
+  let card_z =
+    make_card "zero" "Zero" ~input_val:"draft-z" ~checked:false ~progress:0.1
+      ~slider_val:0.1 ~opacity:0.5 ~on_change:401 ~on_submit:402 ~on_toggle:403
+      ~on_press:404 ~on_slider:405 ~on_hover:406 ()
+  in
+  let card_a2 =
+    make_card "alpha" "Alpha v2" ~input_val:"draft-a2" ~checked:true ~progress:0.9
+      ~slider_val:0.7 ~opacity:1.0 ~on_change:301 ~on_submit:302 ~on_toggle:303
+      ~on_press:304 ~on_slider:305 ~on_hover:306 ()
+  in
+  let card_b_expanded =
+    make_card "beta" "Beta v1" ~input_val:"draft-b1" ~checked:true ~progress:0.75
+      ~slider_val:0.8 ~opacity:0.9 ~on_change:201 ~on_submit:202 ~on_toggle:203
+      ~on_press:204 ~on_slider:205 ~on_hover:206 ~extra:(probe_text "Expanded details") ()
+  in
+  let card_b_restyled =
+    make_card "beta" "Beta v1" ~input_val:"draft-b1" ~checked:true ~progress:0.75
+      ~slider_val:0.8 ~opacity:0.9 ~on_change:201 ~on_submit:202 ~on_toggle:203
+      ~on_press:204 ~on_slider:205 ~on_hover:206 ~padding:8 ~extra:(probe_text "Expanded details") ()
+  in
+  let tree_1 = wrap_scroll (probe_column [card_a1; card_b1]) in
+  let tree_2 = wrap_scroll (probe_column [card_z; card_b1; card_a2]) in
+  let tree_3 = wrap_scroll (probe_column [card_z; card_b_expanded; card_a2]) in
+  let tree_3b = wrap_scroll (probe_column [card_z; card_b_restyled; card_a2]) in
+  let tree_4 = wrap_scroll (probe_column [card_b_restyled; card_a2]) in
+  let tree_unkeyed = wrap_scroll (probe_column [probe_text "Alpha v2"; probe_text "Beta v1"]) in
+
+  (* 1. Fingerprint invariants *)
+  check "keyed scroll+column fingerprint unchanged on prepend and reorder"
+    (fingerprint_string tree_1 = fingerprint_string tree_2);
+  check "keyed scroll+column fingerprint unchanged when one child changes structure"
+    (fingerprint_string tree_1 = fingerprint_string tree_3);
+  check "keyed scroll+column fingerprint unchanged on child removal"
+    (fingerprint_string tree_1 = fingerprint_string tree_4);
+  check "scroll+column fingerprint unchanged across 0 <-> 1 keyed children and keyed/unkeyed transitions"
+    (fingerprint_string tree_1 = fingerprint_string tree_unkeyed
+     && fingerprint_string tree_1 = fingerprint_string (wrap_scroll (probe_column [])));
+  check "column container prop change still changes container fingerprint"
+    (fingerprint_string (probe_column [probe_text "a"])
+     <> fingerprint_string (probe_column ~layout:(Some "tiles") [probe_text "a"]));
+  check "row fingerprint unchanged on reorder, insertion, and empty boundary"
+    (fingerprint_string (probe_row [keyed_node "c1" (probe_text "1"); keyed_node "c2" (probe_text "2")])
+     = fingerprint_string (probe_row [keyed_node "c2" (probe_text "2"); keyed_node "c3" (probe_text "3"); keyed_node "c1" (probe_text "1")])
+     && fingerprint_string (probe_row [keyed_node "c1" (probe_text "1")])
+     = fingerprint_string (probe_row [probe_text "1"]));
+  check "grid fingerprint unchanged on reorder, insertion, and empty boundary"
+    (fingerprint_string (probe_grid 7 [keyed_node "d1" (probe_text "1"); keyed_node "d2" (probe_text "2")])
+     = fingerprint_string (probe_grid 7 [keyed_node "d2" (probe_text "2"); keyed_node "d3" (probe_text "3"); keyed_node "d1" (probe_text "1")])
+     && fingerprint_string (probe_grid 7 [keyed_node "d1" (probe_text "1")])
+     = fingerprint_string (probe_grid 7 [probe_text "1"]));
+  check "grid columns prop change still changes grid fingerprint"
+    (fingerprint_string (probe_grid 7 [keyed_node "d1" (probe_text "1")])
+     <> fingerprint_string (probe_grid 5 [keyed_node "d1" (probe_text "1")]));
+  check "adding a canvas inside a keyed child changes parent container fingerprint for flex_fill"
+    (fingerprint_string (probe_column [keyed_node "a" (probe_text "x")])
+     <> fingerprint_string (probe_column [keyed_node "a" (probe_canvas [])]));
+
+  (* 2. at_path resolution across Node_key after reorder/insertion/removal *)
+  let text_at tree path =
+    match at_path tree path with
+    | Some (Plugin_ui.Text t) -> Some t.content
+    | _ -> None
+  in
+  let alpha_text_path = [Child_index 0; Node_key "alpha"; Child_index 0] in
+  let beta_text_path = [Child_index 0; Node_key "beta"; Child_index 0] in
+  let zero_text_path = [Child_index 0; Node_key "zero"; Child_index 0] in
+  check "at_path resolves Node_key before reorder"
+    (text_at tree_1 alpha_text_path = Some "Alpha v1"
+     && text_at tree_1 beta_text_path = Some "Beta v1"
+     && text_at tree_1 zero_text_path = None);
+  check "at_path follows Node_key after prepend and reorder"
+    (text_at tree_2 alpha_text_path = Some "Alpha v2"
+     && text_at tree_2 beta_text_path = Some "Beta v1"
+     && text_at tree_2 zero_text_path = Some "Zero");
+  check "at_path returns None once a keyed child is removed"
+    (text_at tree_4 zero_text_path = None
+     && text_at tree_4 alpha_text_path = Some "Alpha v2");
+  let mixed = probe_column [probe_text "Header"; keyed_node "k1" (probe_text "Card"); probe_text "Footer"] in
+  check "at_path handles mixed keyed and unkeyed siblings"
+    (text_at mixed [Child_index 0] = Some "Header"
+     && text_at mixed [Node_key "k1"] = Some "Card"
+     && text_at mixed [Child_index 2] = Some "Footer");
+
+  (* 3. Live mounted LUI tree wrapped in root keyed ~key:fingerprint_string
+     (mirroring Plugin_popup_view) — proves Scroll, Column, surviving cards,
+     and nested Text_input keep identical mounted LUI node IDs, update
+     lensed props in place, and dispatch updated callback slots. *)
+  let scope = Signal.scope "keyed-container-reconcile-probe" in
+  let context = Lui_ui.context application scope in
+  let tree_state = Signal.state scheduler tree_1 in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root_elem =
+    Lui_elements.box
+      [ Lui_elements.keyed
+          ~source:(Signal.map (fun tree -> [fingerprint_string tree, tree]) (Signal.value tree_state))
+          ~key:fst
+          ~cmp:String.compare
+          ~mount:(fun entry ->
+            Lui_elements.scoped (fun ctx ->
+              let _, tree = Signal.get entry in
+              let tree_s = Logseq_el.own ctx (Signal.map snd entry) in
+              render_signaled dispatch tree_s [] tree)) ]
+  in
+  let root = Lui_elements.mount context root_elem in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+
+  let prop_of node prop =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some props -> Lui_protocol.Property_map.find_opt prop props
+    | None -> None
+  in
+  let rec find_kind target_kind node =
+    if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target_kind
+    then Some node
+    else List.find_map (find_kind target_kind) (Lui_runtime.children application node)
+  in
+  let rec find_with_prop prop node =
+    if Option.is_some (prop_of node prop) then Some node
+    else List.find_map (find_with_prop prop) (Lui_runtime.children application node)
+  in
+  let mounted_scroll () = List.hd (Lui_runtime.children application root) in
+  let mounted_column () = List.hd (Lui_runtime.children application (mounted_scroll ())) in
+  let mounted_cards () = Lui_runtime.children application (mounted_column ()) in
+  let update tree =
+    Signal.set tree_state tree;
+    ignore (Lui_runtime.flush application)
+  in
+
+  let scroll_id_1 = mounted_scroll () in
+  let column_id_1 = mounted_column () in
+  let alpha_id_1, beta_id_1 =
+    match mounted_cards () with
+    | [a; b] -> a, b
+    | cards -> failwith ("expected 2 mounted cards, got " ^ string_of_int (List.length cards))
+  in
+  let alpha_input_id_1 = Option.get (find_kind Lui_protocol.Input alpha_id_1) in
+  let beta_input_id_1 = Option.get (find_kind Lui_protocol.Input beta_id_1) in
+  let alpha_checkbox_id = Option.get (find_kind Lui_protocol.Checkbox alpha_id_1) in
+  let alpha_progress_id = Option.get (find_kind Lui_protocol.Progress alpha_id_1) in
+  let alpha_slider_id = Option.get (find_kind Lui_protocol.Slider alpha_id_1) in
+  let alpha_hover_id = Option.get (find_with_prop Lui_protocol.Opacity alpha_id_1) in
+  let alpha_button_id () = Option.get (find_kind Lui_protocol.Button alpha_id_1) in
+
+  (* Update 1: prepend "zero", swap "beta" before "alpha", update alpha's
+     lensed values and rotate alpha's callback slots *)
+  update tree_2;
+  check "Scroll LUI node ID preserved across keyed prepend and reorder"
+    (mounted_scroll () = scroll_id_1);
+  check "Column LUI node ID preserved across keyed prepend and reorder"
+    (mounted_column () = column_id_1);
+  let zero_id_2, beta_id_2, alpha_id_2 =
+    match mounted_cards () with
+    | [z; b; a] -> z, b, a
+    | cards -> failwith ("expected 3 mounted cards after prepend, got " ^ string_of_int (List.length cards))
+  in
+  check "surviving keyed cards keep exact LUI node IDs in reordered positions"
+    (beta_id_2 = beta_id_1 && alpha_id_2 = alpha_id_1 && zero_id_2 <> alpha_id_1 && zero_id_2 <> beta_id_1);
+  check "nested Text_input LUI node IDs preserved (focus/editing state intact)"
+    (find_kind Lui_protocol.Input alpha_id_2 = Some alpha_input_id_1
+     && find_kind Lui_protocol.Input beta_id_2 = Some beta_input_id_1);
+  check "lensed Text inside reordered keyed card updated in place"
+    (List.mem "Alpha v2" (runtime_texts application alpha_id_2)
+     && not (List.mem "Alpha v1" (runtime_texts application alpha_id_2)));
+  check "lensed Text_input value updated in place on surviving input"
+    (prop_of alpha_input_id_1 Lui_protocol.TextValue = Some (Lui_protocol.StringValue "draft-a2"));
+  check "lensed Checkbox checked state updated in place"
+    (prop_of alpha_checkbox_id Lui_protocol.Checked = Some (Lui_protocol.BoolValue true));
+  check "lensed Progress value updated in place"
+    (prop_of alpha_progress_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.9));
+  check "lensed Slider value updated in place"
+    (prop_of alpha_slider_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.7));
+  check "lensed Hoverable opacity updated in place"
+    (prop_of alpha_hover_id Lui_protocol.Opacity = Some (Lui_protocol.FloatValue 1.0));
+
+  (* Dispatch events on the surviving mounted controls inside reordered "alpha"
+     and verify every callback routes to the NEW rotated slot (301..306). *)
+  dispatched := [];
+  let send_ev ev =
+    ignore (Lui_runtime.dispatch application ev);
+    ignore (Lui_runtime.flush application)
+  in
+  send_ev (Lui_protocol.TextChanged (alpha_input_id_1, "typed"));
+  send_ev (Lui_protocol.Submit alpha_input_id_1);
+  send_ev (Lui_protocol.ToggleChanged (alpha_checkbox_id, false));
+  send_ev (Lui_protocol.Press (alpha_button_id ()));
+  send_ev (Lui_protocol.ValueChanged (alpha_slider_id, 0.5));
+  send_ev (Lui_protocol.PointerEnter alpha_hover_id);
+  let slots = List.rev_map fst !dispatched in
+  check "reordered surviving card dispatches updated callback slots through Node_key"
+    (slots = [301; 302; 303; 304; 305; 306]);
+
+  (* Update 2a: append a child inside "beta"'s Column — even "beta" and its input stay mounted *)
+  update tree_3;
+  let zero_id_3a, beta_id_3a, alpha_id_3a =
+    match mounted_cards () with
+    | [z; b; a] -> z, b, a
+    | _ -> failwith "expected 3 mounted cards after appending child inside beta"
+  in
+  check "appending a child inside one keyed Column preserves that Column, its input, and siblings"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && zero_id_3a = zero_id_2
+     && alpha_id_3a = alpha_id_1
+     && beta_id_3a = beta_id_1
+     && find_kind Lui_protocol.Input alpha_id_3a = Some alpha_input_id_1
+     && find_kind Lui_protocol.Input beta_id_3a = Some beta_input_id_1
+     && List.mem "Expanded details" (runtime_texts application beta_id_3a));
+
+  (* Update 2b: static prop change on "beta" remounts only "beta" while Scroll, Column, zero, and alpha stay mounted *)
+  update tree_3b;
+  let zero_id_3, beta_id_3, alpha_id_3 =
+    match mounted_cards () with
+    | [z; b; a] -> z, b, a
+    | _ -> failwith "expected 3 mounted cards after structural edit on beta"
+  in
+  check "structural change in one keyed sibling remounts only that sibling"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && zero_id_3 = zero_id_2
+     && alpha_id_3 = alpha_id_1
+     && find_kind Lui_protocol.Input alpha_id_3 = Some alpha_input_id_1
+     && beta_id_3 <> beta_id_1
+     && List.mem "Expanded details" (runtime_texts application beta_id_3));
+
+  (* Update 3: remove "zero" — zero's LUI node drops while Scroll, Column, beta, alpha stay mounted *)
+  update tree_4;
+  check "removed keyed sibling drops its LUI node while survivors stay mounted"
+    (not (Lui_runtime.node_live application zero_id_2)
+     && mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && mounted_cards () = [beta_id_3; alpha_id_1]);
+
+  (* Update 4: empty container (1 -> 0 keyed children) and switch keyed -> unkeyed
+     keep enclosing Scroll and Column mounted while reconciling children cleanly *)
+  update (wrap_scroll (probe_column []));
+  check "removing the last keyed child keeps Scroll and Column mounted"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && mounted_cards () = []
+     && not (Lui_runtime.node_live application beta_id_3)
+     && not (Lui_runtime.node_live application alpha_id_1));
+  update tree_unkeyed;
+  let unkeyed_cards_1 = mounted_cards () in
+  check "switching from empty/keyed to unkeyed children keeps Scroll and Column mounted"
+    (mounted_scroll () = scroll_id_1
+     && mounted_column () = column_id_1
+     && List.length unkeyed_cards_1 = 2
+     && runtime_texts application root = ["Alpha v2"; "Beta v1"]);
+  update (wrap_scroll (probe_column [probe_text "Alpha v3"; probe_text "Beta v1"]));
+  check "positional children update lensed text in place after keyed -> unkeyed transition"
+    (mounted_cards () = unkeyed_cards_1
+     && runtime_texts application root = ["Alpha v3"; "Beta v1"]);
+
+  (* Update 5: regression for 0 <-> 1 keyed-children boundary with an unkeyed
+     sibling search input inside a Scroll -> Column (filter returning 0 matches
+     and then matching again must preserve both Scroll and Input node IDs). *)
+  let filter_tree query ~on_change results =
+    wrap_scroll
+      (probe_column
+         (Plugin_ui.Text_input
+            { search = false
+            ; multiline = false
+            ; value = query
+            ; placeholder = "Filter"
+            ; on_change
+            ; on_submit = None }
+          :: results))
+  in
+  let result_row key label on_press =
+    keyed_node key
+      (Plugin_ui.Button
+         { label
+         ; on_press
+         ; on_navigate = None
+         ; navigation_target = false
+         ; variant = Plugin_ui.Default
+         ; icon = None
+         ; children = [||] })
+  in
+  update
+    (filter_tree "a" ~on_change:701
+       [result_row "r1" "Apple" 711; result_row "r2" "Apricot" 712]);
+  let filter_scroll_id = mounted_scroll () in
+  let filter_col_id = mounted_column () in
+  let filter_input_id, r1_id, r2_id =
+    match mounted_cards () with
+    | [inp; a; b] -> inp, a, b
+    | cards -> failwith ("expected input + 2 results, got " ^ string_of_int (List.length cards))
+  in
+  check "filter input mounted at index 0"
+    (find_kind Lui_protocol.Input filter_input_id = Some filter_input_id);
+  (* Drop down to 1 keyed result *)
+  update (filter_tree "ap" ~on_change:702 [result_row "r2" "Apricot" 722]);
+  check "filtering from 2 to 1 keyed results preserves Scroll, Column, unkeyed input, and surviving result"
+    (mounted_scroll () = filter_scroll_id
+     && mounted_column () = filter_col_id
+     && mounted_cards () = [filter_input_id; r2_id]
+     && not (Lui_runtime.node_live application r1_id));
+  (* Remove the last keyed result (1 -> 0 boundary) *)
+  update (filter_tree "apz" ~on_change:703 []);
+  check "removing the last keyed result preserves Scroll, Column, and unkeyed input node IDs"
+    (mounted_scroll () = filter_scroll_id
+     && mounted_column () = filter_col_id
+     && mounted_cards () = [filter_input_id]
+     && not (Lui_runtime.node_live application r2_id)
+     && prop_of filter_input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "apz"));
+  dispatched := [];
+  send_ev (Lui_protocol.TextChanged (filter_input_id, "ap"));
+  check "unkeyed input remains interactive at zero keyed results"
+    (List.rev_map fst !dispatched = [703]);
+  (* Restore a keyed result (0 -> 1 boundary) *)
+  update (filter_tree "ap" ~on_change:704 [result_row "r2" "Apricot" 724]);
+  let restored_r2_id =
+    match mounted_cards () with
+    | [inp; restored] when inp = filter_input_id -> restored
+    | _ -> failwith "expected preserved unkeyed input + restored keyed result"
+  in
+  check "restoring the first keyed result preserves Scroll, Column, and unkeyed input node IDs"
+    (mounted_scroll () = filter_scroll_id
+     && mounted_column () = filter_col_id
+     && restored_r2_id <> r2_id
+     && prop_of filter_input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "ap"));
+  dispatched := [];
+  send_ev (Lui_protocol.TextChanged (filter_input_id, "a"));
+  send_ev (Lui_protocol.Press (Option.get (find_kind Lui_protocol.Button restored_r2_id)));
+  check "both unkeyed input and restored keyed result dispatch updated slots after 0 -> 1 transition"
+    (List.rev_map fst !dispatched = [704; 724]);
+
+  (* 4. 2D Kanban board (Row of keyed Columns of keyed cards) and Calendar Grid *)
+  let board_1 =
+    probe_row
+      [ keyed_node "todo" (probe_column [keyed_node "c1" (probe_text "C1"); keyed_node "c2" (probe_text "C2")])
+      ; keyed_node "done" (probe_column [keyed_node "c3" (probe_text "C3")]) ]
+  in
+  let board_2 =
+    probe_row
+      [ keyed_node "done" (probe_column [keyed_node "c3" (probe_text "C3 updated"); keyed_node "c2" (probe_text "C2 moved")])
+      ; keyed_node "todo" (probe_column [keyed_node "c1" (probe_text "C1")]) ]
+  in
+  update board_1;
+  let row_id = List.hd (Lui_runtime.children application root) in
+  let todo_col_id, done_col_id =
+    match Lui_runtime.children application row_id with
+    | [t; d] -> t, d
+    | _ -> failwith "expected 2 board columns"
+  in
+  let c1_id = List.hd (Lui_runtime.children application todo_col_id) in
+  let c3_id = List.hd (Lui_runtime.children application done_col_id) in
+  update board_2;
+  check "reordering 2D keyed Row+Column board preserves Row, Columns, and unmoved cards"
+    (List.hd (Lui_runtime.children application root) = row_id
+     && Lui_runtime.children application row_id = [done_col_id; todo_col_id]
+     && List.hd (Lui_runtime.children application todo_col_id) = c1_id
+     && List.hd (Lui_runtime.children application done_col_id) = c3_id
+     && List.mem "C3 updated" (runtime_texts application done_col_id));
+
+  let grid_1 = probe_grid 7 [keyed_node "d1" (probe_text "Day 1"); keyed_node "d2" (probe_text "Day 2")] in
+  let grid_2 = probe_grid 7 [keyed_node "d2" (probe_text "Day 2+"); keyed_node "d3" (probe_text "Day 3"); keyed_node "d1" (probe_text "Day 1")] in
+  update grid_1;
+  let grid_id = List.hd (Lui_runtime.children application root) in
+  let d1_id, d2_id =
+    match Lui_runtime.children application grid_id with
+    | [a; b] -> a, b
+    | _ -> failwith "expected 2 grid cells"
+  in
+  update grid_2;
+  let grid_children_2 = Lui_runtime.children application grid_id in
+  check "keyed Grid preserves Grid and surviving cell LUI node IDs across reorder and insert"
+    (List.hd (Lui_runtime.children application root) = grid_id
+     && List.length grid_children_2 = 3
+     && List.nth grid_children_2 0 = d2_id
+     && List.nth grid_children_2 2 = d1_id
+     && List.mem "Day 2+" (runtime_texts application d2_id));
+
+  (* 5. Drag_source children reconcile by source_key inside a Column *)
+  let drag_card key title on_drop =
+    Plugin_ui.Drag_source
+      { source_key = key
+      ; source_group = "cards"
+      ; activation_delay_ms = 0
+      ; activation_tolerance_px = 4
+      ; source_child = probe_text title
+      ; on_drag_start = None
+      ; on_drag_over = None
+      ; on_drop = Some on_drop
+      ; on_drag_cancel = None }
+  in
+  let drag_1 = probe_column [drag_card "card-1" "One" 501; drag_card "card-2" "Two" 502] in
+  let drag_2 = probe_column [drag_card "card-2" "Two!" 602; drag_card "card-1" "One!" 601] in
+  update drag_1;
+  let drag_col_id = List.hd (Lui_runtime.children application root) in
+  let drag_1_id, drag_2_id =
+    match Lui_runtime.children application drag_col_id with
+    | [a; b] -> a, b
+    | _ -> failwith "expected 2 drag cards"
+  in
+  update drag_2;
+  check "Drag_source siblings reconcile by source_key and preserve mounted LUI node IDs"
+    (List.hd (Lui_runtime.children application root) = drag_col_id
+     && Lui_runtime.children application drag_col_id = [drag_2_id; drag_1_id]
+     && runtime_texts application drag_1_id = ["One!"]
+     && runtime_texts application drag_2_id = ["Two!"]);
+
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state);
+
+  (* 6. Sidebar mode with nested keyed Column preserves search field and keyed items *)
+  let sb_scope = Signal.scope "keyed-sidebar-probe" in
+  let sb_context = Lui_ui.context application sb_scope in
+  let sb_tree items =
+    wrap_scroll
+      (probe_column
+         [ Plugin_ui.Text_input
+             { search = true; multiline = false; value = "q"; placeholder = "Search"
+             ; on_change = 1; on_submit = None }
+         ; probe_column items ])
+  in
+  let sb_1 = sb_tree [keyed_node "r1" (probe_text "R1"); keyed_node "r2" (probe_text "R2")] in
+  let sb_2 = sb_tree [keyed_node "r2" (probe_text "R2"); keyed_node "r1" (probe_text "R1 updated")] in
+  let sb_empty = sb_tree [] in
+  let sb_restored = sb_tree [keyed_node "r2" (probe_text "R2 restored")] in
+  let sb_state = Signal.state scheduler sb_1 in
+  let sb_root =
+    Lui_elements.mount sb_context
+      (Lui_elements.box
+         [ Lui_elements.keyed
+             ~source:(Signal.map (fun tree -> [sidebar_fingerprint tree, tree]) (Signal.value sb_state))
+             ~key:fst
+             ~cmp:String.compare
+             ~mount:(fun entry ->
+               Lui_elements.scoped (fun ctx ->
+                 let _, tree = Signal.get entry in
+                 let tree_s = Logseq_el.own ctx (Signal.map snd entry) in
+                 render_signaled ~sidebar:true dispatch tree_s [] tree)) ])
+  in
+  Signal.mount sb_scope;
+  ignore (Lui_runtime.flush application);
+  let sb_search_id = Option.get (find_kind Lui_protocol.SearchField sb_root) in
+  let sb_scroll_id = List.hd (Lui_runtime.children application sb_root) in
+  let sb_outer_col = List.hd (Lui_runtime.children application sb_scroll_id) in
+  let sb_list_col = List.nth (Lui_runtime.children application sb_outer_col) 1 in
+  let sb_r1_id, sb_r2_id =
+    match Lui_runtime.children application sb_list_col with
+    | [a; b] -> a, b
+    | _ -> failwith "expected 2 sidebar keyed rows"
+  in
+  Signal.set sb_state sb_2;
+  ignore (Lui_runtime.flush application);
+  check "sidebar with nested keyed Column preserves search field and reordered keyed items"
+    (find_kind Lui_protocol.SearchField sb_root = Some sb_search_id
+     && List.hd (Lui_runtime.children application sb_root) = sb_scroll_id
+     && Lui_runtime.children application sb_list_col = [sb_r2_id; sb_r1_id]
+     && runtime_texts application sb_r1_id = ["R1 updated"]);
+  Signal.set sb_state sb_empty;
+  ignore (Lui_runtime.flush application);
+  check "sidebar preserves scroll, search field, and list container at zero keyed results"
+    (find_kind Lui_protocol.SearchField sb_root = Some sb_search_id
+     && List.hd (Lui_runtime.children application sb_root) = sb_scroll_id
+     && List.nth (Lui_runtime.children application sb_outer_col) 1 = sb_list_col
+     && Lui_runtime.children application sb_list_col = []);
+  Signal.set sb_state sb_restored;
+  ignore (Lui_runtime.flush application);
+  check "sidebar preserves scroll, search field, and list container when restoring keyed results"
+    (find_kind Lui_protocol.SearchField sb_root = Some sb_search_id
+     && List.hd (Lui_runtime.children application sb_root) = sb_scroll_id
+     && List.nth (Lui_runtime.children application sb_outer_col) 1 = sb_list_col
+     && runtime_texts application sb_list_col = ["R2 restored"]);
+  Signal.dispose_scope sb_scope;
+  Lui_runtime.drop_subtree application sb_root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value sb_state)
+
 let canvas_paint_layer_probe application scheduler =
   let scope = Signal.scope "canvas-paint-layer-probe" in
   let context = Lui_ui.context application scope in
@@ -2448,6 +3032,7 @@ let date_picker_probe application scheduler =
 let run path =
   let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
+  keyed_container_reconcile_probe application scheduler;
   canvas_paint_layer_probe application scheduler;
   plugin_viewport_probe application scheduler;
   select_probe application scheduler;
@@ -2854,6 +3439,7 @@ let run path =
       let rec contains_canvas node =
         let open Plugin_ui in
         match node with
+        | Keyed node -> contains_canvas node.child
         | Canvas _ -> true
         | Button node -> Array.exists contains_canvas node.children
         | Overlay node -> Array.exists contains_canvas node.children

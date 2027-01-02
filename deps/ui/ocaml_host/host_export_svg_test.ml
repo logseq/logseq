@@ -59,7 +59,7 @@ let test_canvas prefix =
                                 width = None; min_width = Some 500; max_width = None; height = None; min_height = Some 300; max_height = None;
                                 width_viewport = None; height_viewport = None; grow = None; shrink = None; flex_basis = None;
                                 children =
-                                  [| text_style (prefix ^ "A&B<node>") "#112233"
+                                  [| Keyed { key = "title"; child = text_style (prefix ^ "A&B<node>") "#112233" }
                                    ; text_style ~strikethrough:true "struck" "#112233"
                                    ; Rich_text
                                        { runs =
