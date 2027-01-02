@@ -31,7 +31,7 @@ let test_canvas prefix =
                { key = "node"; x = 10.; y = 20.; measure = false;
                  child =
                    Button
-                     { label = "node"; on_press = 1; variant = Ghost; icon = None;
+                     { label = "node"; on_press = 1; on_navigate = None; navigation_target = false; variant = Ghost; icon = None;
                        children =
                          [| Column
                               { layout; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;

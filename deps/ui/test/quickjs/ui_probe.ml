@@ -104,7 +104,7 @@ let plugin_viewport_probe application scheduler =
   let scope = Signal.scope "plugin-viewport-probe" in
   let context = Lui_ui.context application scope in
   let button icon children = Plugin_ui.Button {
-    label = "Send"; on_press = 1; variant = Primary; icon; children } in
+    label = "Send"; on_press = 1; on_navigate = None; navigation_target = false; variant = Primary; icon; children } in
   let view token child = Plugin_ui.Scroll {
     child; viewport = Some (`End, token); orientation = Scroll_vertical } in
   let tree = view 0 (button None [||]) in
@@ -317,6 +317,8 @@ let math_render_probe application scheduler =
               Plugin_ui.Button
                 { label = "math node"
                 ; on_press = 0
+                ; on_navigate = None
+                ; navigation_target = false
                 ; variant = Plugin_ui.Ghost
                 ; icon = None
                 ; children =
