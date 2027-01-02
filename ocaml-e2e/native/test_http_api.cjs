@@ -1122,6 +1122,10 @@ test('a linked reference opens while the worker waits for token refresh', () =>
     const source = await api('Editor.createPage', 'Source');
     const target = await api('Editor.createPage', '页面', {}, { redirect: false });
     const journal = await api('Editor.getTodayPage');
+    const title = { identifier: 'page-menu-title-' + source.uuid };
+    await waitFor('source page mounted before its first backlink', 5000, async () =>
+      (await state()).page?.uuid === source.uuid &&
+      (await request(fixture, 'tree', { visible: true, target: title })).nodes.length);
     await api('Editor.appendBlockInPage', journal.uuid, 'See [[Source]] and [[页面]]');
     const link = { kind: 'link', text: target.title };
     await waitFor('inline link inside Linked References', 5000, async () =>

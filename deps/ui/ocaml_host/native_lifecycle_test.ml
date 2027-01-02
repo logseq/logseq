@@ -2,10 +2,34 @@ module U = Unicode_samples
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let call () = Js.Promise.resolve (Js.Json.JString "ready") in
+  let timed_out = Native_api_runtime.call_on_main ~timeout_seconds:0.01 call in
+  check "API requests time out even when the host mailbox is stalled"
+    (timed_out = Error "desktop API invocation timed out");
+  Host.drain ();
+  let reply = Atomic.make None in
+  let thread = Thread.create (fun () ->
+    Atomic.set reply (Some (Native_api_runtime.call_on_main ~timeout_seconds:2. call))) () in
+  while Atomic.get reply = None do
+    Host.drain ();
+    Thread.delay 0.001
+  done;
+  Thread.join thread;
+  check "Late API completions leave the next request intact"
+    (Atomic.get reply = Some (Ok (Js.Json.JString "ready")))
+
 let math_layout tex =
   match Native_katex.layout ~tex ~display:true with
   | Ok layout -> layout
   | Error message -> failwith message
+
+let () =
+  let first = math_layout "x_{1001}" in
+  let second = math_layout "x_{1002}" in
+  for i = 1003 to 1257 do ignore (math_layout (Printf.sprintf "x_{%d}" i)) done;
+  check "One layout beyond capacity evicts only the oldest formula"
+    (second == math_layout "x_{1002}" && first != math_layout "x_{1001}")
 
 let () =
   let single = math_layout "\\text{👩}" in
@@ -1131,9 +1155,14 @@ let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embe
   let column = Views_table.builtin_column (if file then "file" else "block/title") "Value" "string" () in
   let full = Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]} in
   let saved_ops = !V.ops_ref in
+  let change_rows = ref false in
   if windowed then begin
     Views_view.install_ops ();
-    V.install_ops { (V.ops ()) with o_full_action_rows = (fun _ done_ -> done_ (Ok full)) }
+    V.install_ops { (V.ops ()) with o_full_action_rows = (fun ?current inst done_ ->
+      ignore (V.new_fetch inst);
+      if !change_rows then incr V.view_data_revision;
+      if (Option.get current) () then done_ (Ok full)
+      else done_ (Error "View context changed")) }
   end;
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
@@ -1180,6 +1209,12 @@ let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embe
     ignore (Lui_app.flush app);
     check "Cancelling restores the previous header and cell widths"
       (header_width () = Some 180 && width () = Some 180);
+    if windowed then begin
+      change_rows := true;
+      click 180.; click 180.;
+      check "A database change cancels an in-flight column fit" (width () = Some 180);
+      change_rows := false
+    end;
     click 180.;
     check "A single separator click leaves the query column alone" (width () = Some 180);
     click 181.;

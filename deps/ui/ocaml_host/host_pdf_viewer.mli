@@ -180,6 +180,7 @@ val button_rects : Lui_paint.ctx -> toolbar_plan -> Lui_scene.rect -> (string * 
 val toolbar_trailing : float
 val parse_xref_stream : string -> (int, int) Hashtbl.t * pdf_dict_entry list
 val metadata_structure_rows : string -> (string * Yojson.Safe.t) list
+val invert_rgb : bytes -> unit
 val image_cache : (string * int * int * bool, cached_page) Hashtbl.t
 val image_cache_bytes : int ref
 val image_cache_clock : int ref

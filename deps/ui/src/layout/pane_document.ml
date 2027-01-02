@@ -34,54 +34,31 @@ let fetch_blocks (page : Model.page) =
   Js.Promise.resolve
     { page with Model.page_blocks = Model.merge_blocks page.page_blocks blocks }
 
-let load_page repo target =
-  let* info =
-    Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo) (Wire.page_ref target) in
+let page_of_info info =
   match Decode.page_of_summary info with
   | None -> Js.Promise.resolve None
   | Some page ->
       let* page = fetch_blocks page in
       Js.Promise.resolve (Some (of_page page))
 
+let load_page repo target =
+  let* info =
+    Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo) (Wire.page_ref target) in
+  page_of_info info
+
 let load_block repo uuid =
   let current () = Runtime.repo () = repo in
   let* page = Router.fetch_block_zoom ~current ~source_repo:repo ~publish_collapsed:merge_folds uuid in
   Js.Promise.resolve (Option.map (fun page -> { (of_page page) with kind = Block }) page)
 
-(* pull of the entity; a "page" is tagged logseq.class/* — blocks have a
-   :block/page ref back to their page. *)
-let pull_entity repo uuid : Wire.t Js.Promise.t =
-  Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-    (Wire.String
-       "[:block/uuid :block/title :block/name :db/id :block/page {:block/tags [:db/ident]}]")
-    (Wire.Array [ Wire.Keyword "block/uuid"; Wire.Uuid uuid ])
-
-let is_page_entity w =
-  let class_tagged =
-    match Wire.get w "block/tags" with
-    | Some tags ->
-        List.exists
-          (fun tg ->
-            match Wire.map_get_string tg "db/ident" with
-            | Some id ->
-                String.length id > 13
-                && String.sub id 0 13 = "logseq.class/"
-            | None -> false)
-          (Wire.elems tags)
-    | None -> false
-  in
-  class_tagged
-  || (Wire.get w "block/page" = None
-      && Wire.map_get_string w "block/name" <> None)
-
-(* A page and a block share one address. *)
 let load repo target =
   if not (Wire.is_canonical_uuid_string target) then load_page repo target
   else
-    let* entity = pull_entity repo target in
-    match entity with
-    | Wire.Map _ when not (is_page_entity entity) -> load_block repo target
-    | _ -> load_page repo target
+    let* info =
+      Runtime.invoke2 "thread-api/get-page-route-info" (Wire.String repo) (Wire.Uuid target) in
+    match Wire.map_get_uuid info "block-page-uuid" with
+    | Some parent when parent <> target -> load_block repo target
+    | _ -> page_of_info info
 
 let refresh repo document =
   let* fresh = match document.kind, document.uuid with

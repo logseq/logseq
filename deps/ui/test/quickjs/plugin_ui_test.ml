@@ -451,6 +451,74 @@ let () =
     check_error (kind ^ " rejects unknown pressedBorderColor key")
       (stack_with kind ["pressedBorderColor", str "#112233"]) "ui:unknown-keys")
     ["column"; "row"];
+  check_decode "column flex sizing and cross stretch valid"
+    (obj ["type", str "column"; "cross", str "stretch";
+       "minWidth", num 0.; "minHeight", num 40.; "maxHeight", num 4096.;
+       "grow", num 1.5; "flexBasis", num 0.; "children", Json.Array [||]]) true;
+  check_decode "row flex sizing and cross stretch valid"
+    (obj ["type", str "row"; "cross", str "stretch";
+       "minWidth", num 4096.; "minHeight", num 0.; "maxHeight", num 0.;
+       "grow", num 16.; "flexBasis", num 240.; "children", Json.Array [||]]) true;
+  check_decode "column rejects invalid cross alignment"
+    (obj ["type", str "column"; "cross", str "baseline"; "children", Json.Array [||]]) false;
+  check_decode "row rejects non-string cross alignment"
+    (obj ["type", str "row"; "cross", num 1.; "children", Json.Array [||]]) false;
+  check_decode "column rejects negative minWidth"
+    (obj ["type", str "column"; "minWidth", num (-1.); "children", Json.Array [||]]) false;
+  check_decode "column rejects fractional minHeight"
+    (obj ["type", str "column"; "minHeight", num 1.5; "children", Json.Array [||]]) false;
+  check_decode "column rejects oversized maxHeight"
+    (obj ["type", str "column"; "maxHeight", num 4097.; "children", Json.Array [||]]) false;
+  check_decode "row rejects oversized flexBasis"
+    (obj ["type", str "row"; "flexBasis", num 4097.; "children", Json.Array [||]]) false;
+  check_decode "row rejects negative grow"
+    (obj ["type", str "row"; "grow", num (-0.1); "children", Json.Array [||]]) false;
+  check_decode "column rejects excessive grow"
+    (obj ["type", str "column"; "grow", num 16.5; "children", Json.Array [||]]) false;
+  check_decode "grid layout props valid"
+    (obj ["type", str "grid"; "columns", num 3.; "cross", str "stretch";
+       "minWidth", num 0.; "minHeight", num 120.; "grow", num 1.;
+       "children", Json.Array [||]]) true;
+  check_decode "grid rejects invalid cross alignment"
+    (obj ["type", str "grid"; "columns", num 2.; "cross", str "baseline"; "children", Json.Array [||]]) false;
+  check_decode "grid rejects negative minWidth"
+    (obj ["type", str "grid"; "columns", num 2.; "minWidth", num (-1.); "children", Json.Array [||]]) false;
+  check_decode "grid rejects oversized minHeight"
+    (obj ["type", str "grid"; "columns", num 2.; "minHeight", num 4097.; "children", Json.Array [||]]) false;
+  check_decode "grid rejects excessive grow"
+    (obj ["type", str "grid"; "columns", num 2.; "grow", num 17.; "children", Json.Array [||]]) false;
+  check_decode "grid rejects unknown stack flexBasis"
+    (obj ["type", str "grid"; "columns", num 2.; "flexBasis", num 100.; "children", Json.Array [||]]) false;
+  check_decode "text rich typography props valid"
+    (obj ["type", str "text"; "content", str "done";
+       "strikethrough", Json.Bool true; "maxLines", num 2.;
+       "whiteSpace", str "pre-wrap"; "ellipsis", Json.Bool true]) true;
+  check_decode "text whiteSpace normal and nowrap valid"
+    (obj ["type", str "row"; "children", Json.Array [|
+       obj ["type", str "text"; "content", str "a"; "whiteSpace", str "normal"; "maxLines", num 1.];
+       obj ["type", str "text"; "content", str "b"; "whiteSpace", str "nowrap"; "maxLines", num 64.];
+     |]]) true;
+  check_decode "text rejects non-boolean strikethrough"
+    (obj ["type", str "text"; "content", str "x"; "strikethrough", str "yes"]) false;
+  check_decode "text rejects non-boolean ellipsis"
+    (obj ["type", str "text"; "content", str "x"; "ellipsis", num 1.]) false;
+  check_decode "text rejects zero maxLines"
+    (obj ["type", str "text"; "content", str "x"; "maxLines", num 0.]) false;
+  check_decode "text rejects excessive maxLines"
+    (obj ["type", str "text"; "content", str "x"; "maxLines", num 65.]) false;
+  check_decode "text rejects fractional maxLines"
+    (obj ["type", str "text"; "content", str "x"; "maxLines", num 1.5]) false;
+  check_decode "text rejects invalid whiteSpace"
+    (obj ["type", str "text"; "content", str "x"; "whiteSpace", str "pre-line"]) false;
+  check_decode "rich text strikethrough run valid"
+    (obj ["type", str "rich-text"; "runs", Json.Array [|
+       obj ["kind", str "text"; "text", str "done"; "bold", Json.Bool true;
+            "italic", Json.Bool true; "strikethrough", Json.Bool true];
+     |]]) true;
+  check_decode "rich text rejects non-boolean strikethrough"
+    (obj ["type", str "rich-text"; "runs", Json.Array [|
+       obj ["kind", str "text"; "text", str "done"; "strikethrough", str "yes"];
+     |]]) false;
   check_decode "horizontal scroll valid"
     (obj ["type", str "scroll"; "orientation", str "horizontal";
        "child", obj ["type", str "text"; "content", str "x"]]) true;

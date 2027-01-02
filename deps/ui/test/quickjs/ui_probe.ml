@@ -32,7 +32,8 @@ let rec find_text node =
   | _ -> None
 
 let probe_style =
-  { Plugin_ui.size = None; weight = None; line_height = None; color = None; mono = false; align = None }
+  { Plugin_ui.size = None; weight = None; line_height = None; color = None; mono = false; align = None;
+    strikethrough = false; max_lines = None; white_space = None; ellipsis = false }
 
 let probe_text content = Plugin_ui.Text { content; style = probe_style }
 
@@ -342,11 +343,16 @@ let math_render_probe application scheduler =
                          ; pressed_opacity = None
                          ; cursor = None
                          ; width = None
+                         ; min_width = None
                          ; max_width = None
                          ; height = None
+                         ; min_height = None
+                         ; max_height = None
                          ; width_viewport = None
                          ; height_viewport = None
+                         ; grow = None
                          ; shrink = None
+                         ; flex_basis = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
                               ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
@@ -392,11 +398,16 @@ let hover_styles_probe application scheduler =
       ; pressed_opacity
       ; cursor
       ; width = None
+      ; min_width = None
       ; max_width = None
       ; height = None
+      ; min_height = None
+      ; max_height = None
       ; width_viewport = None
       ; height_viewport = None
+      ; grow = None
       ; shrink = None
+      ; flex_basis = None
       ; children }
   in
   let base_row ?hover_background ?hover_border_color ?hover_opacity
@@ -420,11 +431,16 @@ let hover_styles_probe application scheduler =
       ; pressed_opacity
       ; cursor
       ; width = None
+      ; min_width = None
       ; max_width = None
       ; height = None
+      ; min_height = None
+      ; max_height = None
       ; width_viewport = None
       ; height_viewport = None
+      ; grow = None
       ; shrink = None
+      ; flex_basis = None
       ; flex_wrap = false
       ; children }
   in
@@ -757,6 +773,217 @@ let hover_styles_probe application scheduler =
         | _ -> failwith "scaled child is not a Row")
    | _ -> failwith "scaled root is not a Column")
 
+let layout_and_typography_probe application scheduler =
+  let base_column ?(cross = None) ?(width = None) ?(min_width = None) ?(max_width = None)
+      ?(height = None) ?(min_height = None) ?(max_height = None)
+      ?(grow = None) ?(shrink = None) ?(flex_basis = None) children =
+    Plugin_ui.Column
+      { layout = None; gap = 4; padding = 8; padding_horizontal = None; padding_vertical = None
+      ; main = None; cross; background = None; border_color = None; border_width = 0
+      ; corner_radius = 0; shadow = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
+      ; width; min_width; max_width; height; min_height
+      ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
+      ; children }
+  in
+  let base_row ?(cross = None) ?(width = None) ?(min_width = None) ?(max_width = None)
+      ?(height = None) ?(min_height = None) ?(max_height = None)
+      ?(grow = None) ?(shrink = None) ?(flex_basis = None) children =
+    Plugin_ui.Row
+      { gap = 4; padding = 6; padding_horizontal = None; padding_vertical = None
+      ; main = None; cross; background = None; border_color = None; border_width = 0
+      ; corner_radius = 0; shadow = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
+      ; width; min_width; max_width; height; min_height
+      ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
+      ; flex_wrap = false; children }
+  in
+  let base_grid ?(cross = None) ?(min_width = None) ?(min_height = None) ?(grow = None) children =
+    Plugin_ui.Grid { columns = 2; gap = 4; padding = 4; cross; min_width; min_height; grow; children }
+  in
+  let styled_text ?(strikethrough = false) ?(max_lines = None) ?(white_space = None) ?(ellipsis = false) content =
+    Plugin_ui.Text
+      { content
+      ; style = { probe_style with strikethrough; max_lines; white_space; ellipsis } }
+  in
+  (* fingerprint covers every new layout and typography prop *)
+  let fp = Plugin_surface_view.fingerprint_string in
+  let plain_col = base_column [||] in
+  check "column fingerprint changes with cross stretch" (fp plain_col <> fp (base_column ~cross:(Some "stretch") [||]));
+  check "column fingerprint changes with min_width" (fp plain_col <> fp (base_column ~min_width:(Some 0) [||]));
+  check "column fingerprint changes with min_height" (fp plain_col <> fp (base_column ~min_height:(Some 40) [||]));
+  check "column fingerprint changes with max_height" (fp plain_col <> fp (base_column ~max_height:(Some 200) [||]));
+  check "column fingerprint changes with grow" (fp plain_col <> fp (base_column ~grow:(Some 1.) [||]));
+  check "column fingerprint changes with flex_basis" (fp plain_col <> fp (base_column ~flex_basis:(Some 0) [||]));
+  let plain_row = base_row [||] in
+  check "row fingerprint changes with cross stretch" (fp plain_row <> fp (base_row ~cross:(Some "stretch") [||]));
+  check "row fingerprint changes with min_width" (fp plain_row <> fp (base_row ~min_width:(Some 10) [||]));
+  check "row fingerprint changes with min_height" (fp plain_row <> fp (base_row ~min_height:(Some 10) [||]));
+  check "row fingerprint changes with max_height" (fp plain_row <> fp (base_row ~max_height:(Some 90) [||]));
+  check "row fingerprint changes with grow" (fp plain_row <> fp (base_row ~grow:(Some 2.) [||]));
+  check "row fingerprint changes with flex_basis" (fp plain_row <> fp (base_row ~flex_basis:(Some 80) [||]));
+  let plain_grid = base_grid [||] in
+  check "grid fingerprint changes with cross" (fp plain_grid <> fp (base_grid ~cross:(Some "stretch") [||]));
+  check "grid fingerprint changes with min_width" (fp plain_grid <> fp (base_grid ~min_width:(Some 100) [||]));
+  check "grid fingerprint changes with min_height" (fp plain_grid <> fp (base_grid ~min_height:(Some 50) [||]));
+  check "grid fingerprint changes with grow" (fp plain_grid <> fp (base_grid ~grow:(Some 1.) [||]));
+  let plain_text = styled_text "hello" in
+  check "text fingerprint changes with strikethrough" (fp plain_text <> fp (styled_text ~strikethrough:true "hello"));
+  check "text fingerprint changes with max_lines" (fp plain_text <> fp (styled_text ~max_lines:(Some 2) "hello"));
+  check "text fingerprint changes with white_space" (fp plain_text <> fp (styled_text ~white_space:(Some "nowrap") "hello"));
+  check "text fingerprint changes with ellipsis" (fp plain_text <> fp (styled_text ~ellipsis:true "hello"));
+  let rich strike =
+    Plugin_ui.Rich_text
+      { runs = [| Plugin_ui.Inline_text { text = "task"; bold = false; italic = false; strikethrough = strike; background = None } |] }
+  in
+  check "rich-text fingerprint changes with inline strikethrough" (fp (rich false) <> fp (rich true));
+  (* scale_node scales px layout metrics while keeping dimensionless flex ratios unchanged *)
+  let scaled_col =
+    Plugin_surface_view.scale_node 2.
+      (base_column ~width:(Some 100) ~min_width:(Some 0) ~max_width:(Some 200)
+         ~height:(Some 50) ~min_height:(Some 25) ~max_height:(Some 150)
+         ~grow:(Some 1.5) ~shrink:(Some 0.5) ~flex_basis:(Some 60)
+         [| base_row ~min_width:(Some 30) ~min_height:(Some 15) ~max_height:(Some 80)
+              ~grow:(Some 2.) ~flex_basis:(Some 40) [||]
+          ; base_grid ~min_width:(Some 45) ~min_height:(Some 20) ~grow:(Some 3.) [||] |])
+  in
+  (match scaled_col with
+   | Plugin_ui.Column c ->
+       check "scale_node scales column px metrics and preserves grow/shrink"
+         (c.width = Some 200 && c.min_width = Some 0 && c.max_width = Some 400
+          && c.height = Some 100 && c.min_height = Some 50 && c.max_height = Some 300
+          && c.flex_basis = Some 120 && c.grow = Some 1.5 && c.shrink = Some 0.5);
+       (match c.children.(0) with
+        | Plugin_ui.Row r ->
+            check "scale_node scales row px metrics and preserves grow"
+              (r.min_width = Some 60 && r.min_height = Some 30 && r.max_height = Some 160
+               && r.flex_basis = Some 80 && r.grow = Some 2.)
+        | _ -> failwith "expected scaled row");
+       (match c.children.(1) with
+        | Plugin_ui.Grid g ->
+            check "scale_node scales grid min dimensions and preserves grow"
+              (g.min_width = Some 90 && g.min_height = Some 40 && g.grow = Some 3.)
+        | _ -> failwith "expected scaled grid")
+   | _ -> failwith "expected scaled column");
+  (* verify rendered LUI properties in BOTH render_signaled and static render *)
+  let prop_of node prop =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> Lui_protocol.Property_map.find_opt prop properties
+    | None -> None
+  in
+  let with_mounted label tree verify =
+    let dispatch ~slot:_ ~args:_ = () in
+    List.iter
+      (fun (mode, build) ->
+        let scope = Signal.scope ("layout-typo-" ^ label ^ "-" ^ mode) in
+        let context = Lui_ui.context application scope in
+        let root = Lui_elements.mount context (build context) in
+        Signal.mount scope;
+        ignore (Lui_runtime.flush application);
+        verify mode root;
+        Signal.dispose_scope scope;
+        Lui_runtime.drop_subtree application root;
+        ignore (Lui_runtime.flush application))
+      [ ( "signaled"
+        , fun context ->
+            let state = Signal.state scheduler tree in
+            Signal.on_dispose context.Lui_ui.ui_scope (fun () -> Signal.dispose_signal (Signal.value state));
+            Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree )
+      ; ("static", fun _ -> (!Plugin_renderer_hooks.render_tree_hook) dispatch tree) ]
+  in
+  let layout_tree =
+    base_column ~cross:(Some "stretch") ~min_width:(Some 120) ~min_height:(Some 40)
+      ~max_height:(Some 300) ~grow:(Some 2.) ~flex_basis:(Some 80)
+      [| base_row ~cross:(Some "stretch") ~min_width:(Some 0) ~min_height:(Some 0)
+           ~max_height:(Some 180) ~grow:(Some 1.) ~flex_basis:(Some 0)
+           [| styled_text ~strikethrough:true ~max_lines:(Some 2) ~white_space:(Some "nowrap") ~ellipsis:true "clamped"
+            ; styled_text "plain"
+            ; rich true |]
+       ; base_grid ~cross:(Some "stretch") ~min_width:(Some 160) ~min_height:(Some 60) ~grow:(Some 1.5)
+           [| styled_text ~white_space:(Some "pre-wrap") "a\nb" |] |]
+  in
+  with_mounted "props" layout_tree (fun mode root ->
+    check (mode ^ ": column forwards stretch, min/max, grow, flex_basis")
+      (prop_of root Lui_protocol.CrossAlignment = Some (Lui_protocol.StringValue "stretch")
+       && prop_of root Lui_protocol.MinWidth = Some (Lui_protocol.IntValue 120)
+       && prop_of root Lui_protocol.MinHeight = Some (Lui_protocol.IntValue 40)
+       && prop_of root Lui_protocol.MaxHeight = Some (Lui_protocol.IntValue 300)
+       && prop_of root Lui_protocol.GrowValue = Some (Lui_protocol.FloatValue 2.)
+       && prop_of root Lui_protocol.FlexBasis = Some (Lui_protocol.IntValue 80));
+    match Lui_runtime.children application root with
+    | [ row_node; grid_node ] ->
+        check (mode ^ ": row forwards stretch, zero min/basis, max_height, grow")
+          (prop_of row_node Lui_protocol.CrossAlignment = Some (Lui_protocol.StringValue "stretch")
+           && prop_of row_node Lui_protocol.MinWidth = Some (Lui_protocol.IntValue 0)
+           && prop_of row_node Lui_protocol.MinHeight = Some (Lui_protocol.IntValue 0)
+           && prop_of row_node Lui_protocol.MaxHeight = Some (Lui_protocol.IntValue 180)
+           && prop_of row_node Lui_protocol.GrowValue = Some (Lui_protocol.FloatValue 1.)
+           && prop_of row_node Lui_protocol.FlexBasis = Some (Lui_protocol.IntValue 0));
+        check (mode ^ ": grid forwards cross, min_width, min_height, grow")
+          (prop_of grid_node Lui_protocol.CrossAlignment = Some (Lui_protocol.StringValue "stretch")
+           && prop_of grid_node Lui_protocol.MinWidth = Some (Lui_protocol.IntValue 160)
+           && prop_of grid_node Lui_protocol.MinHeight = Some (Lui_protocol.IntValue 60)
+           && prop_of grid_node Lui_protocol.GrowValue = Some (Lui_protocol.FloatValue 1.5));
+        (match Lui_runtime.children application row_node with
+         | [ clamped_node; plain_node; rich_row_node ] ->
+             check (mode ^ ": text forwards strikethrough, line_clamp, white_space, ellipsis and overflow hidden")
+               (prop_of clamped_node Lui_protocol.TextDecoration = Some (Lui_protocol.StringValue "line-through")
+                && prop_of clamped_node Lui_protocol.LineClamp = Some (Lui_protocol.IntValue 2)
+                && prop_of clamped_node Lui_protocol.WhiteSpace = Some (Lui_protocol.StringValue "nowrap")
+                && prop_of clamped_node Lui_protocol.TextOverflow = Some (Lui_protocol.StringValue "ellipsis")
+                && prop_of clamped_node Lui_protocol.Overflow = Some (Lui_protocol.StringValue "hidden"));
+             check (mode ^ ": plain text omits optional typography props")
+               (prop_of plain_node Lui_protocol.TextDecoration = None
+                && prop_of plain_node Lui_protocol.LineClamp = None
+                && prop_of plain_node Lui_protocol.WhiteSpace = None
+                && prop_of plain_node Lui_protocol.TextOverflow = None
+                && prop_of plain_node Lui_protocol.Overflow = None);
+             (match Lui_runtime.children application rich_row_node with
+              | [ run_node ] ->
+                  check (mode ^ ": rich-text inline run forwards strikethrough")
+                    (prop_of run_node Lui_protocol.TextDecoration = Some (Lui_protocol.StringValue "line-through"))
+              | _ -> failwith (mode ^ ": expected single rich-text run"))
+         | _ -> failwith (mode ^ ": expected three row children"));
+        (match Lui_runtime.children application grid_node with
+         | [ pre_node ] ->
+             check (mode ^ ": text forwards pre-wrap white_space")
+               (prop_of pre_node Lui_protocol.WhiteSpace = Some (Lui_protocol.StringValue "pre-wrap"))
+         | _ -> failwith (mode ^ ": expected single grid child"))
+    | _ -> failwith (mode ^ ": expected row and grid children"));
+  (* canvas ancestor flex_fill fallback vs explicit prop override *)
+  let canvas_fallback_tree = base_column [| probe_canvas [] |] in
+  with_mounted "canvas-fallback" canvas_fallback_tree (fun mode root ->
+    check (mode ^ ": canvas ancestor gets flex_fill fallback when props omitted")
+      (prop_of root Lui_protocol.GrowValue = Some (Lui_protocol.FloatValue 1.)
+       && prop_of root Lui_protocol.MinWidth = Some (Lui_protocol.IntValue 0)
+       && prop_of root Lui_protocol.MinHeight = Some (Lui_protocol.IntValue 0)));
+  let canvas_override_tree =
+    base_column ~grow:(Some 0.) ~min_width:(Some 320) ~min_height:(Some 180)
+      [| base_row ~grow:(Some 2.) ~min_width:(Some 200)
+           [| base_grid ~grow:(Some 0.5) ~min_height:(Some 90) [| probe_canvas [] |] |] |]
+  in
+  with_mounted "canvas-override" canvas_override_tree (fun mode root ->
+    check (mode ^ ": explicit column props override canvas flex_fill fallback")
+      (prop_of root Lui_protocol.GrowValue = Some (Lui_protocol.FloatValue 0.)
+       && prop_of root Lui_protocol.MinWidth = Some (Lui_protocol.IntValue 320)
+       && prop_of root Lui_protocol.MinHeight = Some (Lui_protocol.IntValue 180));
+    match Lui_runtime.children application root with
+    | [ row_node ] ->
+        check (mode ^ ": explicit row grow/min_width override while omitted min_height falls back to 0")
+          (prop_of row_node Lui_protocol.GrowValue = Some (Lui_protocol.FloatValue 2.)
+           && prop_of row_node Lui_protocol.MinWidth = Some (Lui_protocol.IntValue 200)
+           && prop_of row_node Lui_protocol.MinHeight = Some (Lui_protocol.IntValue 0));
+        (match Lui_runtime.children application row_node with
+         | [ grid_node ] ->
+             check (mode ^ ": explicit grid grow/min_height override while omitted min_width falls back to 0")
+               (prop_of grid_node Lui_protocol.GrowValue = Some (Lui_protocol.FloatValue 0.5)
+                && prop_of grid_node Lui_protocol.MinWidth = Some (Lui_protocol.IntValue 0)
+                && prop_of grid_node Lui_protocol.MinHeight = Some (Lui_protocol.IntValue 90))
+         | _ -> failwith (mode ^ ": expected grid child in canvas override"))
+    | _ -> failwith (mode ^ ": expected row child in canvas override"))
+
 let canvas_reconcile_probe application scheduler =
   let scope = Signal.scope "canvas-reconcile-probe" in
   let context = Lui_ui.context application scope in
@@ -1054,6 +1281,7 @@ let run path =
   wheel_zoom_probe application scheduler;
   math_render_probe application scheduler;
   hover_styles_probe application scheduler;
+  layout_and_typography_probe application scheduler;
   (match Plugin_protocol.surface_descriptor
       (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";
         "kind", Json.String "popup"; "chrome", Json.String "frameless"]) with
@@ -1078,7 +1306,15 @@ let run path =
      can materialize the target page — the broker gates it as a write. *)
   let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query; Plugin_protocol.Network { network_domains = ["*"]; network_private = true }] in
   Plugin_broker.chrome_wired := true;
+  let macro_updates = ref 0 and surface_updates = ref 0 in
+  let macro = !Plugin_broker.macro_change_hook and surface = !Plugin_broker.surface_change_hook in
+  Plugin_broker.macro_change_hook := (fun () -> incr macro_updates; macro ());
+  Plugin_broker.surface_change_hook := (fun () -> incr surface_updates; surface ());
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
+  Plugin_broker.macro_change_hook := macro;
+  Plugin_broker.surface_change_hook := surface;
+  check "A renderer publishes once when the command plugin is installed" (!macro_updates = 1);
+  check "Unpublished surfaces do not refresh the mounted workspace" (!surface_updates = 0);
   check "installed layout overrides the cached canvas and tab geometry"
     (canvas () = `Panes && (tabs ()).first = 3 && (tabs ()).limit = 133 &&
      split () = [0,400; 405,400]);
@@ -1238,9 +1474,18 @@ let run path =
                  positioned.key = "measured" && positioned.measure
              | Plugin_ui.Canvas_path _ -> false)
      | _ -> false);
-  check "grid child renders seven columns"
+  check "grid child renders seven columns with layout and typography props"
     (match children.(4) with
-     | Plugin_ui.Grid grid -> grid.columns = 7 && Array.length grid.children = 7
+     | Plugin_ui.Grid grid ->
+         grid.columns = 7 && Array.length grid.children = 7
+         && grid.cross = Some "stretch" && grid.min_width = Some 0
+         && grid.min_height = Some 0 && grid.grow = Some 1.
+         && (match grid.children.(0), grid.children.(1), grid.children.(2) with
+             | Plugin_ui.Text t0, Plugin_ui.Text t1, Plugin_ui.Text t2 ->
+                 t0.style.white_space = Some "nowrap" && t0.style.ellipsis
+                 && t1.style.strikethrough && t1.style.max_lines = Some 1
+                 && t2.style.white_space = Some "pre-wrap"
+             | _ -> false)
      | _ -> false);
   let press_slot, input_slot, toggle_slot, nav_slot =
     match children.(1), children.(2), children.(3), children.(5) with
