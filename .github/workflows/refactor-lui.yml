@@ -416,13 +416,13 @@ jobs:
         working-directory: deps/db-worker
         run: |
           opam exec -- dune build test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
-          # Run history-interleavings separately, retaining every history-* group.
+          # Pair the shorter interleavings run with editor and reference tests.
           sync_tests() {
             _build/default/test/native/test_db_sync_sim_native.exe test -o "$(mktemp -d)" "$1"
           }
-          sync_tests 'history-i' &
+          sync_tests 'history-i|^editor-|^merge-node-reference$' &
           interleavings=$!
-          sync_tests 'history-([^i]|$)|^editor-|^merge-node-reference$' &
+          sync_tests 'history-([^i]|$)' &
           sync_sim=$!
           _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
           wait "$interleavings"
