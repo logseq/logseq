@@ -255,14 +255,15 @@ let replace_attr_retract_with_retract_entity ?memo (db_after : db)
   in
   loop [] tx_data
 
-(* sort-datoms — properties first (stable) *)
+(* sort-datoms — schema properties and identity assertions first (stable) *)
 let sort_datoms (datoms : Wire.t list) : Wire.t list =
   let rank item =
     match nth_wire item 1 with
     | Wire.Keyword "db/ident" -> 0
     | Wire.Keyword "db/valueType" -> 1
     | Wire.Keyword "db/cardinality" -> 2
-    | _ -> 3
+    | Wire.Keyword "block/uuid" when nth_wire item 4 = Wire.Bool true -> 3
+    | _ -> 4
   in
   List.stable_sort (fun a b -> compare (rank a) (rank b)) datoms
 
@@ -506,7 +507,13 @@ let reorder_retract_entity (tx_data : Wire.t list) : Wire.t list =
 let resolve_eid ?memo (db_before : db) (db_after : db) ~(retract : bool)
     (e : Wire.t) : Wire.t option =
   let compute () =
-    if retract then eid_lookup db_before e
+    if retract then
+      (* Derived pipeline retractions can target an entity created by the
+         original transaction. That entity is absent from db_before, so
+         resolve it from db_after instead of dropping the retraction. *)
+      match eid_lookup db_before e with
+      | Some _ as r -> r
+      | None -> eid_lookup db_after e
     else
       match eid_lookup db_before e with
       | Some _ as r -> r

@@ -123,6 +123,57 @@
             lookup-retract]
            (vec (db-normalize/reorder-retract-entity tx-data))))))
 
+(deftest normalize-tx-data-preserves-retraction-on-new-entity-test
+  (let [conn (new-conn)
+        db-before @conn
+        block-uuid (random-uuid)
+        creation-report (d/with db-before
+                                [{:block/uuid block-uuid
+                                  :block/title "temporary"}])
+        created-id (:db/id (d/entity (:db-after creation-report)
+                                     [:block/uuid block-uuid]))
+        retraction-report (d/with (:db-after creation-report)
+                                  [[:db/retract created-id :block/title "temporary"]])
+        normalized (db-normalize/normalize-tx-data (:db-after retraction-report)
+                                                   db-before
+                                                   (concat (:tx-data creation-report)
+                                                           (:tx-data retraction-report)))
+        tx-data (mapv op-e-a-v normalized)]
+    (testing "keeps a retraction for an entity created by the same uploaded transaction"
+      (is (some #(= [:db/retract [:block/uuid block-uuid] :block/title "temporary"] %)
+                tx-data)))))
+
+(deftest normalize-tx-data-replays-canceled-new-reference-test
+  (let [conn (new-conn)
+        page-uuid (create-page! conn "Page")
+        block-uuid (random-uuid)
+        _ (d/transact! conn [{:block/uuid block-uuid
+                              :block/title "block"
+                              :block/page [:block/uuid page-uuid]
+                              :block/parent [:block/uuid page-uuid]
+                              :block/order "a0"}])
+        db-before @conn
+        new-parent-uuid (random-uuid)
+        tx-report (d/with db-before
+                          [[:db/add [:block/uuid block-uuid] :block/parent -1]
+                           {:db/id -1
+                            :block/uuid new-parent-uuid
+                            :block/title "new parent"
+                            :block/created-at 1
+                            :block/updated-at 1
+                            :block/page [:block/uuid page-uuid]
+                            :block/parent [:block/uuid page-uuid]
+                            :block/order "a999"}
+                           [:db/add [:block/uuid block-uuid] :block/parent [:block/uuid page-uuid]]])
+        normalized (db-normalize/normalize-tx-data (:db-after tx-report)
+                                                   (:db-before tx-report)
+                                                   (:tx-data tx-report))
+        replay-report (d/with db-before normalized {})
+        replayed-block (d/entity (:db-after replay-report) [:block/uuid block-uuid])
+        new-parent (d/entity (:db-after replay-report) [:block/uuid new-parent-uuid])]
+    (is (= page-uuid (get-in replayed-block [:block/parent :block/uuid])))
+    (is (= new-parent-uuid (:block/uuid new-parent)))))
+
 (deftest normalize-tx-data-keeps-title-retract-without-replacement-test
   (let [conn (new-conn)
         page-uuid (create-page! conn "Page")

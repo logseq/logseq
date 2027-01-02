@@ -13783,6 +13783,121 @@ let test_encrypted_upload_retracts_text_attributes_by_attr () =
       | _ ->
           failwith "unexpected encrypted tx shape")
 
+let test_encrypted_upload_retracts_canceled_title () =
+  preserve_state (fun () ->
+      let key = Wire.Binary (String.make 32 'k') in
+      let uuid = fresh_uuid () in
+      let lookup = block_uuid_lookup (Wire.Uuid uuid) in
+      let entry =
+        wire_map
+          [ "tx-data", Wire.Array
+              [ db_add (Wire.String uuid) "block/title" (Wire.String "canceled title")
+              ; db_retract lookup "block/title" (Wire.String "canceled title") ] ]
+      in
+      let prepared =
+        await_wire (Sync_apply.encrypt_tx_entry test_repo "graph-id" key entry)
+      in
+      match Wire.get "tx-data" prepared with
+      | Some (Wire.Array
+          [ Wire.Array (Wire.Keyword "db/add" :: _ :: Wire.Keyword "block/title" :: _)
+          ; Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ]
+          ; Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; _; object_attr ] ]) ->
+          check "same entity ref" (e = lookup);
+          check "same attribute" (a = Wire.Keyword "block/title");
+          check "offload object attribute retracted"
+            (object_attr = Wire.Keyword Sync_large_title.large_title_object_attr)
+      | _ ->
+          failwith "unexpected encrypted tx shape")
+
+let test_encrypted_upload_roundtrip_replacement_and_removal () =
+  with_remote_upload (fun _display confirmed server client _sent parent child1 child2 child3 ->
+      let key = Wire.Binary (String.make 32 'k') in
+      let new_uuid = fresh_uuid () in
+      let new_subject = Wire.String new_uuid in
+      let new_lookup = block_uuid_lookup (Wire.Uuid new_uuid) in
+      let page =
+        match Ldb.ref_ent parent "block/page" with
+        | Some p -> p
+        | None -> failwith "parent page missing"
+      in
+      let page_ref = block_uuid_lookup (Wire.Uuid (ent_block_uuid page)) in
+      let lookup e = block_uuid_lookup (Wire.Uuid (ent_block_uuid e)) in
+      let filler =
+        List.concat_map
+          (fun (e, n) ->
+            let r = lookup e in
+            [ db_add r "block/tx-id" (Wire.Int (9000 + n))
+            ; db_add r "block/updated-at" (Wire.Int64 (Int64.of_int (1760000000000 + n)))
+            ; db_add r "block/created-at" (Wire.Int64 (Int64.of_int (1760000000000 + n))) ])
+          [ parent, 1; child1, 2; child2, 3; child3, 4 ]
+        @ [ db_add (lookup child2) "block/title" (Wire.String "filler child 2")
+          ; db_add (lookup parent) "block/title" (Wire.String "filler parent") ]
+      in
+      let tx_data =
+        filler
+        @ [ db_add new_subject "block/uuid" (Wire.Uuid new_uuid)
+          ; db_add new_subject "block/title" (Wire.String "replacement final")
+          ; db_add new_subject "block/created-at" (Wire.Int64 1760000000000L)
+          ; db_add new_subject "block/updated-at" (Wire.Int64 1760000000000L)
+          ; db_add new_subject "block/page" page_ref
+          ; db_add new_subject "block/parent" page_ref
+          ; db_add new_subject "block/order" (Wire.String "a998")
+          ; db_add new_subject "block/tx-id" (Wire.Int 9005)
+          ; db_retract new_lookup "block/title" (Wire.String "temporary")
+          ; db_retract (lookup child3) "block/title"
+              (Wire.String (Option.get (Ldb.string_value child3 "block/title")))
+          ; db_retract_entity (lookup child3) ]
+      in
+      check "batch has more than 16 distinct datoms"
+        (List.length
+           (List.sort_uniq compare
+              (List.map Transit_codec.to_string tx_data))
+         > 16);
+      let prepared =
+        await_wire
+          (Sync_apply.encrypt_tx_entry test_repo "graph-id" key
+             (wire_map [ "tx-data", Wire.Array tx_data ]))
+      in
+      let encrypted_items = Option.get (Wire.get "tx-data" prepared) in
+      check "genuine encrypted removal uses attribute retraction"
+        (List.exists
+           (fun item ->
+              match item with
+              | Wire.Array [ Wire.Keyword "db.fn/retractAttribute"; e; a ] ->
+                  e = lookup child3 && a = Wire.Keyword "block/title"
+              | _ -> false)
+           (Wire.as_seq encrypted_items));
+      let upload_entry =
+        wire_map
+          [ "tx", Wire.String (Transit_codec.to_string encrypted_items)
+          ; "tx-id", Wire.Uuid (fresh_uuid ()) ]
+      in
+      let row = journal_uploaded_entry server 1 upload_entry in
+      let server_new =
+        match ent_by_block_uuid (Datascript.db server) new_uuid with
+        | Some e -> e
+        | None -> failwith "server replacement target missing"
+      in
+      check "server keeps replacement ciphertext"
+        (Ldb.value server_new "block/title" <> None);
+      check "server applies genuine encrypted removal"
+        (ent_by_block_uuid (Datascript.db server) (ent_block_uuid child3) = None);
+      Sync_deps.graph_e2ee := Some (fun _ -> true);
+      Sync_deps.ensure_graph_aes_key := Some (fun _ _ -> Db_worker_effect.pure key);
+      Sync_deps.decrypt_tx_data := Some (fun raw_key items ->
+          Db_worker_effect.map Wire.as_seq
+            (Sync_crypt.decrypt_tx_data (Wire.Binary raw_key) (Wire.Array items)));
+      pull_journal client 1 [ row ];
+      let confirmed_new =
+        match ent_by_block_uuid (Datascript.db confirmed) new_uuid with
+        | Some e -> e
+        | None -> failwith "confirmed replacement target missing"
+      in
+      check "replica keeps replacement title"
+        (Ldb.string_value confirmed_new "block/title" = Some "replacement final");
+      check "replica applies genuine encrypted removal"
+        (ent_by_block_uuid (Datascript.db confirmed) (ent_block_uuid child3) = None))
+
 (* cljs apply-remote-tx-collapsed-encrypted-title-update-test *)
 let test_apply_remote_tx_collapsed_encrypted_title () =
   preserve_state (fun () ->
@@ -18081,6 +18196,114 @@ let test_normalized_local_tx_preserves_schema_references () =
   check "the portable transaction preserves checksum inputs"
     (Db_sync_checksum.recompute_checksum (Conn.db source)
      = Db_sync_checksum.recompute_checksum (Conn.db replica))
+
+let test_normalized_tx_preserves_retraction_on_new_entity () =
+  let conn = Db_test_util.create_conn () in
+  let db_before = Conn.db conn in
+  let uuid = fresh_uuid () in
+  let creation =
+    Db_tx.with_report ~tx_meta:[] db_before
+      [ Add (Temp_id "new-block", "block/uuid", Uuid uuid)
+      ; Add (Temp_id "new-block", "block/title", String "temporary") ]
+  in
+  let created =
+    match entity creation.db_after (Lookup_ref ("block/uuid", Uuid uuid)) with
+    | Some e -> e
+    | None -> failwith "created entity missing"
+  in
+  let retraction =
+    Db_tx.with_report ~tx_meta:[] creation.db_after
+      [ Retract (Entity_id created.id, "block/title", None) ]
+  in
+  let normalized =
+    Db_normalize.normalize_tx_data retraction.db_after db_before
+      (Db_normalize.wire_of_datoms (creation.tx_data @ retraction.tx_data))
+  in
+  check "retraction on an entity created in the same transaction survives normalization"
+    (List.exists
+       (fun item ->
+          match item with
+          | Wire.Array (op :: target :: attr :: _)
+            when op = kw "db/retract" && attr = kw "block/title" -> (
+              match target with
+              | Wire.Array [ lookup_attr; Wire.Uuid u ] ->
+                  lookup_attr = kw "block/uuid" && u = uuid
+              | _ -> false)
+          | _ -> false)
+       normalized)
+
+let test_normalized_tx_replays_canceled_new_reference () =
+  let conn, _ops, parent, child1, _c2, _c3 = setup_parent_child () in
+  let db_before = Datascript.db conn in
+  let new_parent_uuid = fresh_uuid () in
+  let page =
+    match Ldb.ref_ent parent "block/page" with
+    | Some p -> p
+    | None -> failwith "parent page missing"
+  in
+  let seed =
+    Db_tx.with_report ~tx_meta:[] db_before
+      [ Add (Temp_id "new-parent", "block/uuid", Uuid new_parent_uuid)
+      ; Add (Temp_id "new-parent", "block/title", String "new parent")
+      ; Add (Temp_id "new-parent", "block/created-at", Int64 1L)
+      ; Add (Temp_id "new-parent", "block/updated-at", Int64 1L)
+      ; Add (Temp_id "new-parent", "block/page", Ref page.id)
+      ; Add (Temp_id "new-parent", "block/parent", Ref page.id)
+      ; Add (Temp_id "new-parent", "block/order", String "a999") ]
+  in
+  let new_parent =
+    match entity seed.db_after (Lookup_ref ("block/uuid", Uuid new_parent_uuid)) with
+    | Some e -> e
+    | None -> failwith "new parent missing"
+  in
+  let tx = 536870920 in
+  let raw_datoms =
+    [ Datascript.datom ~e:child1.id ~a:"block/parent" ~v:(Ref new_parent.id)
+        ~tx ~added:true ()
+    ; Datascript.datom ~e:new_parent.id ~a:"block/uuid"
+        ~v:(Uuid new_parent_uuid) ~tx ~added:true ()
+    ; Datascript.datom ~e:new_parent.id ~a:"block/title"
+        ~v:(String "new parent") ~tx ~added:true ()
+    ; Datascript.datom ~e:new_parent.id ~a:"block/created-at"
+        ~v:(Int64 1L) ~tx ~added:true ()
+    ; Datascript.datom ~e:new_parent.id ~a:"block/updated-at"
+        ~v:(Int64 1L) ~tx ~added:true ()
+    ; Datascript.datom ~e:new_parent.id ~a:"block/page" ~v:(Ref page.id)
+        ~tx ~added:true ()
+    ; Datascript.datom ~e:new_parent.id ~a:"block/parent" ~v:(Ref page.id)
+        ~tx ~added:true ()
+    ; Datascript.datom ~e:new_parent.id ~a:"block/order" ~v:(String "a999")
+        ~tx ~added:true ()
+    ; Datascript.datom ~e:child1.id ~a:"block/parent" ~v:(Ref new_parent.id)
+        ~tx ~added:false ()
+    ; Datascript.datom ~e:child1.id ~a:"block/parent" ~v:(Ref parent.id)
+        ~tx ~added:true () ]
+  in
+  let normalized =
+    Db_normalize.normalize_tx_data seed.db_after db_before
+      (Db_normalize.wire_of_datoms raw_datoms)
+  in
+  let replica = Datascript.conn_from_db db_before in
+  let replay_accepted =
+    try
+      ignore (Db_transact.transact replica normalized [ "rtc-tx?", Bool true ]);
+      true
+    with _ -> false
+  in
+  check "canceled new reference replay is accepted" replay_accepted;
+  let child_uuid = ent_block_uuid child1 in
+  let parent_uuid = ent_block_uuid parent in
+  let replayed_child =
+    match ent_by_block_uuid (Datascript.db replica) child_uuid with
+    | Some e -> e
+    | None -> failwith "replayed child missing"
+  in
+  check "original parent remains attached"
+    (match Ldb.ref_ent replayed_child "block/parent" with
+     | Some p -> Ldb.uuid_value p "block/uuid" = Some parent_uuid
+     | None -> false);
+  check "new reference target survives replay"
+    (ent_by_block_uuid (Datascript.db replica) new_parent_uuid <> None)
 
 let test_unicode_checksum_matches_cljs_replay () =
   let schema = Datascript.schema_of_edn_string "{:block/uuid {:db/unique :db.unique/identity}}" in
@@ -22572,6 +22795,11 @@ let () =
             test_checksum_and_covered_commit_write_atomically
         ; Alcotest.test_case "checksum-follows-page-tag-eligibility" `Quick
             test_checksum_follows_tag_eligibility_after_ident_change ] )
+    ; ( "transaction-normalization"
+      , [ Alcotest.test_case "normalized-tx-preserves-retraction-on-new-entity" `Quick
+            test_normalized_tx_preserves_retraction_on_new_entity
+        ; Alcotest.test_case "normalized-tx-replays-canceled-new-reference" `Quick
+            test_normalized_tx_replays_canceled_new_reference ] )
     ; ( "checksum-verification"
       , [ Alcotest.test_case "snapshot verifies a mismatch at its own cursor" `Quick test_snapshot_checksum_report
         ; Alcotest.test_case "server correction avoids snapshot replacement" `Quick
@@ -22834,8 +23062,12 @@ let () =
             (test_encrypted_offload_removal ~split:false)
         ; Alcotest.test_case "encrypted-offload-removal-split" `Quick
             (test_encrypted_offload_removal ~split:true)
+        ; Alcotest.test_case "encrypted-upload-roundtrip-replacement-and-removal" `Quick
+            test_encrypted_upload_roundtrip_replacement_and_removal
         ; Alcotest.test_case "encrypted-upload-retracts-text-attributes-by-attr" `Quick
             test_encrypted_upload_retracts_text_attributes_by_attr
+        ; Alcotest.test_case "encrypted-upload-retracts-canceled-title" `Quick
+            test_encrypted_upload_retracts_canceled_title
         ; Alcotest.test_case "encrypted-changed-text-add-first" `Quick
             (test_encrypted_journal_text_replacement ~attr:"block/title" ~same_text:false ~add_first:true)
         ; Alcotest.test_case "encrypted-identical-name-add-first" `Quick
