@@ -982,7 +982,7 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
              let effective_visible_rows =
                match visible_rows, inst.V.kind, data with
                | Some limit, _, _ -> Some limit
-               | None, (V.KQuery _ | V.KTagPage _ | V.KPropertyPage _), Wr.VFlat _
+               | None, (V.KQuery _ | V.KTagPage _ | V.KPropertyPage _), _
                  when state.V.display_type = "table" && state.V.query_view = None
                       && List.length uuids > 24 ->
                    Some 24
@@ -994,6 +994,14 @@ let rec load_view_data ?visible_rows ?(fetch_limit = 0) ?(row_offset = 0) ?(buil
                  when state.V.display_type = "table" && state.V.query_view = None ->
                    remaining_rows := List.drop limit uuids;
                    List.take limit uuids
+               | Some limit, (Wr.VGrouped _ | Wr.VGroupedList _)
+                 when limit > 0 && not (ref_kind inst) && state.V.display_type = "table"
+                      && state.V.query_view = None && List.length row_uuids > limit ->
+                   let first = Wr.row_window data ~start:0 ~stop:limit in
+                   let initial = first.rows @ first.headers in
+                   let loaded = V.Sset.of_list initial in
+                   remaining_rows := List.filter (fun id -> not (V.Sset.mem id loaded)) uuids;
+                   initial
                | _ -> uuids in
              fetch_blocks ~merge:(row_offset > 0) ~metadata ~fresh ~on_error ~finally
                state ~list_row_uuids:row_uuids ~breadcrumb_uuids uuids blocks_loaded;
@@ -1359,7 +1367,10 @@ let configured_query ~(page : Model.page) query : t =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
       Views_query.run ~page_title:page.page_title ~built_in:true ~resume inst
-        (load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst)
+        (fun configure ->
+          if Runtime.signal_get collapsed then
+            V.update inst (fun s -> { (configure s) with V.loading = false; data = Wr.VEmpty })
+          else load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst configure)
     end in
   let refresh_now () =
     cancel_pending ();
@@ -1383,7 +1394,8 @@ let configured_query ~(page : Model.page) query : t =
           cancel_pending ();
           refresh ~resume:(fun task -> if Ui_effect.alive ctx.Lui_ui.ui_scope then task ()) ()
       | _ -> ())));
-  let sub = Runtime.on_sync (fun _ -> refresh_when_idle ()) in
+  let sub = Runtime.on_sync (fun affected ->
+    if not (Runtime.signal_get collapsed) || V.data_watch_hit inst affected then refresh_when_idle ()) in
   ignore (Signal.own ctx.Lui_ui.ui_scope
     (Signal.subscribe ~emit_initial:false (Runtime.model_signal ()) (fun model ->
       if model.Model.context_revision <> !(inst.V.data_context_revision) then

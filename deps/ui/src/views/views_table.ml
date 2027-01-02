@@ -3464,7 +3464,23 @@ let gallery_remote_url value =
     if Str_util.starts_with url "https://" || Str_util.starts_with url "http://"
     then Some url else None) values
 
-let gallery_asset_cover inst ~width ~height ~captioned value : t =
+let gallery_cover_loader scope =
+  let pending = Hashtbl.create 8 in
+  fun uuid show ->
+    let schedule = Hashtbl.length pending = 0 in
+    Hashtbl.add pending uuid show;
+    if schedule then
+      ignore (Ui_effect.timeout ~scope 0 (fun () ->
+        let batch = Hashtbl.copy pending in
+        Hashtbl.clear pending;
+        let uuids = List.sort_uniq String.compare (List.of_seq (Hashtbl.to_seq_keys batch)) in
+        Views_db.get_blocks uuids ~metadata:true (fun entities ->
+          List.iter (fun entity ->
+            Option.iter (fun uuid ->
+              List.iter (fun publish -> publish entity) (Hashtbl.find_all batch uuid))
+              (Wr.ref_uuid entity)) entities)))
+
+let gallery_asset_cover inst ~load_cover ~width ~height ~captioned value : t =
  Lui_elements.custom (fun context parent ->
   let preview entity =
     let width, height =
@@ -3489,18 +3505,16 @@ let gallery_asset_cover inst ~width ~height ~captioned value : t =
       let repo = Runtime.repo () and view = (V.get inst).V.view_uuid in
       let live = ref true in
       Signal.on_dispose context.Lui_ui.ui_scope (fun () -> live := false);
-      Views_db.get_blocks [uuid] ~metadata:true (fun entities ->
+      load_cover uuid (fun entity ->
         if !live && Runtime.repo () = repo && V.fetch_fresh inst generation &&
            (Runtime.model ()).Model.context_revision = revision &&
            (V.get inst).V.view_uuid = view then
-          match List.find_opt (fun entity -> Wr.ref_uuid entity = Some uuid) entities with
-          | Some entity -> Runtime.signal_set resolved entity
-          | None -> ());
+          Runtime.signal_set resolved entity);
       Lui_elements.mount context ?parent
         (column ~width ~height ~main:`end_ ~cross:`center
            [reactive preview (Signal.value resolved)]))
 
-let gallery_card ?rows inst ~width:card_width ~height ~config:(s, (cover, display)) (row_uuid, blk) : t =
+let gallery_card ?rows inst ~load_cover ~width:card_width ~height ~config:(s, (cover, display)) (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
   let clip = Ui_components.with_props [Ui_components.Prop.overflow `hidden] in
   let first_line value = String.trim value |> String.split_on_char '\n' |> List.hd in
@@ -3567,7 +3581,7 @@ let gallery_card ?rows inst ~width:card_width ~height ~config:(s, (cover, displa
                  | None -> W.Nil in
              let captioned = ident = "block/uuid" && title <> "" && show_title in
              if value = W.Nil then [] else
-             [gallery_asset_cover inst ~width ~height:media_height ~captioned value])
+             [gallery_asset_cover inst ~load_cover ~width ~height:media_height ~captioned value])
     | None -> [] in
   let select =
     Ui_components.with_props
@@ -3639,6 +3653,7 @@ let gallery_dimensions (s : V.vstate) config =
 (* Virtualize complete rows sized to the pane that owns this view. *)
 let render_gallery inst (s : V.vstate) : t =
  Lui_elements.scoped (fun ctx ->
+  let load_cover = gallery_cover_loader ctx.Lui_ui.ui_scope in
   let config = gallery_configuration inst s in
   let card_width, card_height = gallery_dimensions s config in
   let custom = custom_gallery_size s in
@@ -3678,7 +3693,7 @@ let render_gallery inst (s : V.vstate) : t =
             let render () =
               row ~main:`start ~gap:Wr.gallery_column_gap ~min_width:0
                 ~margin_bottom:row_gap
-                (List.map (gallery_card ?rows inst ~width ~height:card_height ~config) cards) in
+                (List.map (gallery_card ?rows inst ~load_cover ~width ~height:card_height ~config) cards) in
             chunks (i + 1) ((key ^ "-" ^ string_of_int i,
               float_of_int (card_height + row_gap), render) :: acc)
               (List.drop columns remaining) in
@@ -3704,14 +3719,20 @@ let render_gallery inst (s : V.vstate) : t =
 let render_table inst s : t =
   let more = more_ref_rows inst s in
   let s = windowed inst s in
+  let group_tables groups height render =
+    let children =
+      if virtualize_rows inst ~more:false (List.length groups) then
+        [virtual_rows ~initial:2 ~on_end:ignore
+          (List.mapi (fun i g ->
+            "g" ^ string_of_int i, float (44 + height g), (fun () -> render i g)) groups)]
+      else List.mapi render groups in
+    column
+      ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
+      children in
   match s.V.data with
   | Wr.VGrouped gs ->
-      (* cljs places one virtualized list inside its border-t/pt-2 wrapper;
-         its gap-2 is not between the group items. *)
       let last = List.length gs - 1 in
-      column
-        ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
-        (List.mapi
+      group_tables gs (fun g -> table_height g.Wr.grows)
            (fun i g ->
              let key = "g" ^ string_of_int i in
              foldable inst ~key
@@ -3721,12 +3742,10 @@ let render_table inst s : t =
                ~body:
                  (grouped_table ~paginate:(more && i = last)
                     ~group_key:key inst ~rows:g.Wr.grows))
-           gs)
   | Wr.VGroupedList gs ->
       let last_i = List.length gs - 1 in
-      column
-        ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
-        (List.mapi
+      group_tables gs (fun g ->
+        List.fold_left (fun total (_, rows) -> total + 24 + table_height rows) 0 g.Wr.glparts)
            (fun i g ->
              let last_j = List.length g.Wr.glparts - 1 in
              foldable inst ~key:("g" ^ string_of_int i)
@@ -3745,7 +3764,6 @@ let render_table inst s : t =
                                 ~paginate:(more && i = last_i && j = last_j)
                                 ~group_key:key inst ~rows))
                        g.Wr.glparts)))
-           gs)
   | _ ->
       (* cljs view-table wraps the table in a random-uuid div *)
       box ~grow:1. ~accessibility_identifier:(Ui_services.env_random_uuid ())
