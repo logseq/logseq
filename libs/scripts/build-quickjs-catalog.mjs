@@ -73,6 +73,7 @@ group('DB', 'watchQuery', query, 'subscription', 'Observe ordered row changes', 
 group('Workspace', 'snapshot', ui, 'invocation', 'Read live tabs and panes', { conditional: 'Titles require editor-read and graph-read.' })
 group('Workspace', 'onChanged', ui, 'subscription', 'Read and follow live tabs and panes', { conditional: 'Titles require editor-read and graph-read.' })
 group('Workspace', 'activateTab closeTab newTab moveTab focusPane closePane split', ui, 'invocation', 'Request a workspace change with a live ID')
+group('Workspace', 'openPane', ui, 'invocation', 'Open or focus a pane registered by this plugin')
 group('Workspace', 'addSidebarWidget', ui, 'activation', 'Add a widget alongside other plugins')
 group('Workspace', 'registerSidebar', ui, 'activation', 'Replace sidebar content', { example: 'sidebar' })
 group('Workspace', 'registerLayout', ui, 'activation', 'Replace layout policy', { limit: '5 ms per synchronous callback', example: 'layout' })

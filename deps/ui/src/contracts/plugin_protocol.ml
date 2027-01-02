@@ -1783,6 +1783,7 @@ let decode_request ~operation value =
            (op = "moveTab" || before = "") &&
            (match op with
             | "snapshot" -> id = ""
+            | "openPane" -> valid_surface_key id
             | "activateTab" | "closeTab" | "moveTab" | "focusPane" | "closePane"
             | "split" | "newTab" -> id <> ""
             | _ -> false) -> Ok (Workspace_request (op, id, before))

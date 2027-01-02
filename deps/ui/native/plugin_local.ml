@@ -136,7 +136,7 @@ let cancel_plugin owner =
   |> List.iter (fun request -> if request.owner = owner then request.cancel ());
   Plugin_channel.cancel_plugin owner
 
-let terminal_provider = ref (fun (_ : string array) -> Error Unsupported)
+let terminal_provider = ref (fun _ (_ : string array) -> Error Unsupported)
 
 let terminal_open owner grant name args =
   let approved = Option.bind (approved_policy owner grant) (fun policy ->
@@ -147,7 +147,7 @@ let terminal_open owner grant name args =
       (try
          Unix.access path [Unix.X_OK];
          if (Unix.stat path).st_kind <> Unix.S_REG then Error Runtime_failure
-         else !terminal_provider (Array.of_list (path :: args))
+         else !terminal_provider owner (Array.of_list (path :: args))
        with Unix.Unix_error _ -> Error Runtime_failure)
   | _ -> Error Permission_denied
 

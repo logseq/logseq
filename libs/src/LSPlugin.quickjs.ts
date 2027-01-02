@@ -1502,13 +1502,15 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
+    onNavigate?: (event: { key: string }) => unknown
     /** Unique within this surface. Combine the action name with its target ID. */
     actionKey?: string
     variant?: ButtonVariant | StateRef<ButtonVariant>
     icon?: unknown
     children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'actionKey', 'variant', 'icon', 'children'])
+    checkedKeys(props as UiProps, ['label', 'onPress', 'onNavigate', 'actionKey', 'variant', 'icon', 'children'])
+    if (props.onNavigate !== undefined && typeof props.onNavigate !== 'function') failure('Invalid_request')
     if (props.actionKey !== undefined &&
         (typeof props.actionKey !== 'string' || !props.actionKey || bytes(props.actionKey) > 256))
       failure('Invalid_request')
@@ -2459,6 +2461,7 @@ export const logseq = surface({
     newTab: (activeTabId: string) => workspaceCommand('newTab', activeTabId),
     focusPane: (id: string) => workspaceCommand('focusPane', id),
     closePane: (id: string) => workspaceCommand('closePane', id),
+    openPane: (key: string) => workspaceCommand('openPane', surfaceKey(key)),
     split: (focusedPaneId: string) => workspaceCommand('split', focusedPaneId),
     addSidebarWidget(key: string, view: UiView): Promise<void> {
       return track(registerSurface({ key, title: key }, view, 'sidebar-widget'))

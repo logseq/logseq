@@ -1346,6 +1346,9 @@ let service t invocation request =
       !Cmdk_state.nav_fwd_hook ();
       Ui_task.resolve (Ok Navigation_accepted)
   | Workspace_request (op, id, before) ->
+      let id = if op = "openPane" then
+        Plugin_protocol.plugin_id_value invocation.session.plugin ^ "/" ^ id
+        else id in
       let caps = invocation.session.capabilities in
       let titles = List.mem Graph_read caps && List.mem Editor_read caps in
       Ui_task.resolve (match !workspace_hook with
