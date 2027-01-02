@@ -214,13 +214,13 @@ let rec generate_n_keys_between ?(digits : string = base62_digits)
   | _ when n = 0 -> []
   | _ when n = 1 -> [ generate_key_between ~digits a b ]
   | _ when b = None ->
-      let rec go col =
-        if List.length col >= n then col
+      let rec append remaining lower keys =
+        if remaining <= 0 then List.rev keys
         else
-          let last = match List.rev col with l :: _ -> Some l | [] -> a in
-          go (col @ [ generate_key_between ~digits last b ])
+          let key = generate_key_between ~digits lower None in
+          append (remaining - 1) (Some key) (key :: keys)
       in
-      go []
+      append n a []
   | _ when a = None ->
       let rec prepend remaining upper keys =
         if remaining <= 0 then keys
