@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Split shared editor cases across independent Chromium profiles.
+# Split shared editor cases across independent Chromium profiles and X displays.
 page_tests='^shared-(saved-page-|pasted-image-|exports-|imports-|search-|tagged-block-)'
 reference_tests='^shared-(page-reference-|history-restores-|block-reference-|query-|block-description-|link-form-)'
 tests=_build/default/test/test_node/test
+native_tests=ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
 browser() {
   cd ocaml-e2e
@@ -37,7 +38,11 @@ shared_editor() {
 }
 
 native() {
-  xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
+  xvfb-run -a -s '-screen 0 1440x1000x24' node --test --test-skip-pattern="$page_tests|$reference_tests" "$native_tests"
+}
+
+native_pages() {
+  xvfb-run -a -n 180 -s '-screen 0 1440x1000x24' node --test --test-name-pattern="$page_tests|$reference_tests" "$native_tests"
 }
 
 native_ui() {
@@ -121,7 +126,7 @@ report() {
 # Report all suites even if one fails.
 case "${1:?Expected web, native or package}" in
   web) lanes=(browser browser_contracts pages references shared_editor web_rtc) ;;
-  native) lanes=(native native_ui native_panes native_rtc) ;;
+  native) lanes=(native native_pages native_ui native_panes native_rtc) ;;
   package) lanes=(package_api package_editor package_graph) ;;
   *) exit 2 ;;
 esac

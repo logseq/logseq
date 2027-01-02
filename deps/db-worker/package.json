@@ -15,6 +15,7 @@
   "scripts": {
     "test:browser-vector": "node --test scripts/browser-vector-regression.mjs",
     "check:schema-version": "node scripts/check-schema-version.cjs",
-    "build": "node scripts/check-schema-version.cjs && dune build js_api && sh scripts/build-native.sh && vite build --mode node && vite build --mode browser"
+    "build": "pnpm run build:js && sh scripts/build-native.sh",
+    "build:js": "node scripts/check-schema-version.cjs && dune build js_api && vite build --mode node && vite build --mode browser"
   }
 }

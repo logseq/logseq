@@ -491,7 +491,7 @@ jobs:
           (cd deps/ui && opam exec -- dune build js_app) &
           ui_pid=$!
           pnpm gulp:build
-          pnpm db-worker:build
+          opam exec -- pnpm --dir deps/db-worker run build:js
           node --test scripts/test/logseq/db-worker-node-startup.test.mjs &
           startup_pid=$!
           wait "$ui_pid"
@@ -636,6 +636,7 @@ jobs:
             ${{ runner.temp }}/web_rtc.log
             ${{ runner.temp }}/rtc-build.log
             ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/native_pages.log
             ${{ runner.temp }}/native_ui.log
             ${{ runner.temp }}/native_panes.log
             ${{ runner.temp }}/native_rtc.log
