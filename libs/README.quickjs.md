@@ -236,9 +236,11 @@ Store view state locally and let the app persist the workspace.
 Use the opaque IDs from the current snapshot. `activateTab`, `closeTab`
 and `moveTab(id, before?)` operate on tabs. Omitting `before` appends.
 `newTab(activeTabId)` opens Home. `focusPane` and `closePane` work in the
-active tab. `split(focusedPaneId)` opens the app's split picker. Refresh
-after a stale ID or focus change. The last tab and last pane cannot be
-closed with these commands. The layout must be enabled and ready.
+active tab. `split(focusedPaneId)` opens the app's split picker.
+`openPane(key)` opens or focuses a pane registered by this plugin via
+`UI.pane` or `UI.paneFactory` when `workspace?.operations.includes('Workspace.openPane')`
+is true. Refresh after a stale ID or focus change. The last tab and last
+pane cannot be closed with these commands. The layout must be enabled and ready.
 
 Use `Workspace.addSidebarWidget`, `App.registerToolbarItem` and
 `Flashcards.addReviewWidget` during activation for additive contributions.
@@ -265,14 +267,19 @@ the host into QuickJS. Use selective queries even with a small limit.
 
 ## Workspace panes
 
-Register a pane during activation to make it searchable in the split picker.
-Use a stable key so saved workspaces can find it after a restart.
+Use `logseq.UI.pane` or `logseq.UI.paneFactory` paired with
+`logseq.Workspace.openPane` for full-canvas and full-page workspace views
+(such as mindmaps, boards, and graphs). Register a pane during activation
+to make it searchable in the split picker, and open or focus it from a
+toolbar item or command when
+`logseq.baseInfo.workspace?.operations.includes('Workspace.openPane')` is
+true. Use a stable key so saved workspaces can find it after a restart.
 
 ```ts
 import { logseq, ui } from '@logseq/libs/quickjs'
 export { activate as run } from '@logseq/libs/quickjs'
 
-void logseq.ready(async () => {
+void logseq.ready(async (info) => {
   const count = logseq.state(0)
   await logseq.UI.pane({ key: 'counter', title: 'Counter' }, () =>
     ui.column([
@@ -280,13 +287,23 @@ void logseq.ready(async () => {
       ui.button({ label: 'Add', onPress: () => { count.value += 1 } }),
     ])
   )
+  if (info.workspace?.operations.includes('Workspace.openPane')) {
+    await logseq.App.registerToolbarItem(
+      { key: 'open-counter', label: 'Counter', icon: 'layout-board' },
+      () => logseq.Workspace.openPane('counter')
+    )
+  }
 })
 ```
 
 The host owns the pane title, size, drag handle and navigation controls.
 Each plugin ID and surface key identifies one reactive tree shared by all
-openings when using `UI.pane`. A pane and popup cannot share a key.
-Popup visibility and anchor operations reject pane keys.
+openings when using `UI.pane`. Reserve `logseq.UI.popup` for transient
+anchored popovers or modal overlays rather than full-canvas views;
+viewport-fraction popups (`width`/`height` in `(0, 1]`) are clamped and
+centered within the host window's usable viewport below the titlebar safe
+area so native window controls are never covered. A pane and popup cannot
+share a key. Popup visibility and anchor operations reject pane keys.
 
 ### Lay out the children of a column
 

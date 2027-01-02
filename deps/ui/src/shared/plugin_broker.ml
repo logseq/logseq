@@ -1161,8 +1161,14 @@ let service t invocation request =
   | Release_window id ->
       Hashtbl.remove invocation.session.query_windows id;
       Ui_task.resolve (Ok (Query_result Json.Null))
-  | Get_plugin_info -> Ui_task.resolve (Ok (Plugin_info
-        (invocation.session.plugin, invocation.session.capabilities)))
+  | Get_plugin_info ->
+      Ui_task.resolve
+        (Ok
+           (Plugin_info
+              { info_plugin = invocation.session.plugin
+              ; info_capabilities = invocation.session.capabilities
+              ; workspace_open_pane = Option.is_some !workspace_hook
+              }))
   | Mutate mutation ->
       if invocation.session.registering then Ui_task.resolve (Error Unsupported)
       else (match invocation.writes with

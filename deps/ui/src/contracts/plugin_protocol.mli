@@ -170,7 +170,11 @@ type request =
   | Show_toast of string * string
 type reply =
   | Editing_context of editing_context
-  | Plugin_info of plugin_id * capability list
+  | Plugin_info of {
+      info_plugin : plugin_id;
+      info_capabilities : capability list;
+      workspace_open_pane : bool;
+    }
   | Editing_state of editing_context option
   | Block of entity option
   | Page of entity option

@@ -373,14 +373,20 @@ export interface PaneInstance {
 export interface UiSurfaceDescriptor {
   readonly key: string
   readonly title: string
-  /* optional popup size as a fraction of the host viewport, in (0, 1].
-     Popups without it stay small and anchored below the toolbar button;
-     canvas-scale surfaces (mindmaps) request a near-fullscreen overlay. */
+  /** Optional popup size as a fraction of the host viewport, in (0, 1].
+   * Reserve `logseq.UI.popup` for transient anchored popovers or modal
+   * overlays; use `logseq.UI.pane` or `logseq.UI.paneFactory` with
+   * `logseq.Workspace.openPane` for full-canvas or full-page workspace views
+   * (mindmaps, boards, graphs). Popups without a viewport fraction stay
+   * compact and anchored below the toolbar button; viewport-fraction popups
+   * center within the usable viewport and respect the host window titlebar
+   * safe area so native window controls stay unobstructed. */
   readonly width?: number
   readonly height?: number
-  /* framed surfaces carry the host popover title/header, border and padding;
-     frameless is for full-window overlay experiences whose content owns all
-     visual chrome. The surface title remains accessibility metadata. */
+  /** `'framed'` carries the host popover header, border and padding;
+   * `'frameless'` omits host popover chrome for transient overlays (such as
+   * hover preview cards or custom-framed overlays) whose content provides its
+   * own framing. The surface title remains accessibility metadata. */
   readonly chrome?: 'framed' | 'frameless'
 }
 
@@ -3159,6 +3165,9 @@ export const logseq = surface({
     newTab: (activeTabId: string) => workspaceCommand('newTab', activeTabId),
     focusPane: (id: string) => workspaceCommand('focusPane', id),
     closePane: (id: string) => workspaceCommand('closePane', id),
+    /** Open or focus a workspace pane registered by this plugin via `UI.pane`
+     * or `UI.paneFactory`. Check `workspace?.operations.includes('Workspace.openPane')`
+     * for host support. */
     openPane: (key: string) => workspaceCommand('openPane', surfaceKey(key)),
     split: (focusedPaneId: string) => workspaceCommand('split', focusedPaneId),
     addSidebarWidget(key: string, view: UiView): Promise<void> {
@@ -3720,9 +3729,12 @@ export const logseq = surface({
       const binding = panelBindings.get(surface)
       await publishTree(surface, () => tree, false, !!binding?.pane)
     },
-    /* a popup surface floats anchored below the toolbar — visibility toggles when any toolbar item
-       of the owning plugin is pressed, mirroring the original
-       journals-calendar interaction */
+    /** Register a transient anchored popover or modal overlay. Use `UI.pane`
+     * or `UI.paneFactory` paired with `Workspace.openPane` for full-canvas or
+     * full-page workspace views (mindmaps, boards, graphs). Viewport-fraction
+     * popups (`width`/`height` in `(0, 1]`) center within the host window's
+     * usable viewport below the titlebar safe area. When a plugin registers a
+     * single popup, pressing its primary toolbar item auto-toggles it. */
     popup(
       descriptor: UiSurfaceDescriptor,
       view: () => unknown
