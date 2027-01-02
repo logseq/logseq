@@ -234,14 +234,18 @@ let theme_font_files id compiled =
 
 let clear_theme_generation () =
   sync_font_registration [];
-  Ui_theme.clear_active_theme ()
+  let was_active = Ui_theme.active_theme_id () <> None in
+  Ui_theme.clear_active_theme ();
+  if was_active then Plugin_host.bump ()
 
 let install_active_theme id compiled =
   (* Registration precedes installation so the first paint of the new
      generation already resolves the theme families. *)
   sync_font_registration (theme_font_files id compiled);
+  let changed = Ui_theme.active_theme_id () <> Some id in
   Ui_theme.install_theme ~theme_id:id ?forced_mode:compiled.Theme_compile.forced_mode
-    ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ()
+    ~light_snapshot:compiled.light_snapshot ~dark_snapshot:compiled.dark_snapshot ();
+  if changed then Plugin_host.bump ()
 
 let find id = Hashtbl.find_opt packages id
 

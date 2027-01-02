@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { writeFileSync } = require('node:fs');
-const { join } = require('node:path');
+const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');
+const { dirname, join } = require('node:path');
 const { request, waitFor, withHost } = require('./native_runtime.cjs');
 
 function catalog(dir) {
@@ -21,18 +21,23 @@ esac
   return { PATH: dir + ':' + process.env.PATH };
 }
 
+async function openPlugins(fixture) {
+  const send = (op, fields = {}) => request(fixture, op, fields);
+  const nodes = async () => (await send('tree', { visible: true })).nodes;
+  const find = (label, pred) => waitFor(label, 5000, async () => (await nodes()).find(pred));
+  const click = node => send('click', { target: { id: node.id } });
+  await waitFor('journal', 10000, async () => (await send('state')).journals[0]);
+  await send('key', { key: 'k', modifiers: ['Meta'] });
+  await find('command input', n => n.focused);
+  await send('type', { text: 'Plugins' });
+  await find('plugins command', n => n.text === 'Plugins');
+  await send('key', { key: 'Return' });
+  return { send, nodes, find, click };
+}
+
 test('plugin search keeps focus and filters cards from concurrent catalog requests', () =>
   withHost(async fixture => {
-    const send = (op, fields = {}) => request(fixture, op, fields);
-    const nodes = async () => (await send('tree', { visible: true })).nodes;
-    const find = (label, pred) => waitFor(label, 5000, async () => (await nodes()).find(pred));
-    const click = node => send('click', { target: { id: node.id } });
-    await waitFor('journal', 10000, async () => (await send('state')).journals[0]);
-    await send('key', { key: 'k', modifiers: ['Meta'] });
-    await find('command input', n => n.focused);
-    await send('type', { text: 'Plugins' });
-    await find('plugins command', n => n.text === 'Plugins');
-    await send('key', { key: 'Return' });
+    const { send, nodes, find, click } = await openPlugins(fixture);
     const installed = await find('installed search', n => n.kind === 'search-field');
     await click(installed);
     await send('type', { text: 'browser' });
@@ -48,3 +53,29 @@ test('plugin search keeps focus and filters cards from concurrent catalog reques
     await waitFor('filtered cards', 5000, async () => !(await nodes()).some(n => n.text === 'Beta'));
     assert.equal((await find('retained alpha card', n => n.text === 'Alpha')).id, alpha.id);
   }, { prepare: catalog }));
+
+test('installed themes allow switching back without reopening the panel', () =>
+  withHost(async fixture => {
+    const { send, find, click } = await openPlugins(fixture);
+    const prefs = join(dirname(fixture.socketPath), '.logseq', 'preferences.json');
+    const active = () => JSON.parse(readFileSync(prefs, 'utf8')).activeTheme;
+    await click(await find('installed themes', n => n.text === 'Themes (2)'));
+    await click(await find('activate second theme', n => n.text === 'Activate'));
+    await waitFor('second theme active', 5000, () => active() === 'second-theme');
+    await click(await find('installed search', n => n.kind === 'search-field'));
+    await send('type', { text: 'First' });
+    await find('first theme card', n => n.text === 'First');
+    await click(await find('reactivate first theme', n => n.text === 'Activate'));
+    await waitFor('first theme active', 5000, () => active() === 'first-theme');
+  }, { prepare: dir => {
+    for (const name of ['First', 'Second']) {
+      const id = name.toLowerCase() + '-theme';
+      const path = join(dir, '.logseq', 'plugins', id);
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, 'manifest.json'), JSON.stringify({ id, name, version: '1.0.0', kind: 'theme' }));
+      writeFileSync(join(path, 'theme.json'), JSON.stringify({
+        specVersion: 1, appearance: 'adaptive', shared: { colors: { text: { primary: '#403f53' } } }
+      }));
+    }
+    writeFileSync(join(dir, '.logseq', 'preferences.json'), JSON.stringify({ activeTheme: 'first-theme' }));
+  } }));
