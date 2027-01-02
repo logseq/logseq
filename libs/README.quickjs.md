@@ -493,6 +493,21 @@ and `minHeight` take precedence over the host's canvas-ancestor flex fill.
 clips overflow to enable single-line or clamped ellipsis). Inline text runs
 in `ui.richText` also accept `strikethrough`.
 
+### Preserve state across list updates with `key`
+
+Pass an optional `key` string on children of `ui.column`, `ui.row`, or
+`ui.grid` (for example board columns, cards, or calendar cells) so the host
+reconciles those children by identity instead of remounting the enclosing
+container or pane. When keyed items are inserted, removed, or reordered,
+surviving siblings and any enclosing `ui.scroll` stay mounted—preserving
+scroll offsets, focused `ui.input` controls, editable `ui.block` embeds,
+and stable event handler slots.
+
+Keys must be nonempty UTF-8 strings of at most 128 bytes without ASCII
+control characters, and must be unique among siblings in the same
+container. `ui.dropTarget` and `ui.dragSource` reuse their required `key`
+prop for sibling reconciliation automatically.
+
 ### Declarative hover and pressed styling
 
 `ui.column` and `ui.row` accept optional host-managed interaction-state props:

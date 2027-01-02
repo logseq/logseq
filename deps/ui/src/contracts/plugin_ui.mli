@@ -76,7 +76,8 @@ type popover_align = Popover_start | Popover_center | Popover_end
 type split_sizing = Split_fraction of float | Split_first_width of int
 
 type node =
-    Text of { content : string; style : text_style; }
+    Keyed of { key : string; child : node; }
+  | Text of { content : string; style : text_style; }
   | Navigation of navigation
   | Button of { label : string; on_press : callback_ref;
       on_navigate : callback_ref option;
@@ -228,4 +229,6 @@ type error =
   | Resource_limit
 val error_name : error -> string
 val decode : Json.t -> (node, error) result
+val node_key : node -> string option
+val unwrap_keyed : node -> node
 val callbacks : node -> callback_ref list

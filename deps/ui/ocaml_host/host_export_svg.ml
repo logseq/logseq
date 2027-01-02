@@ -206,7 +206,7 @@ let rec measure ?max_w node =
           let d = measure ?max_w child in
           { w = Float.max acc.w d.w; h = Float.max acc.h d.h })
         { w = 0.; h = 0. } children
-  | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure ?max_w child
+  | Keyed { child; _ } | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure ?max_w child
   | Column column ->
       snd (measure_column_box ?max_w ~gap:column.gap ~padding:column.padding
              ~width:column.width ~min_width:column.min_width ~max_width:column.max_width
@@ -674,7 +674,7 @@ let rec render_node ctx b ?max_w x y node =
       Buffer.add_string b "/>"
   | Overlay { children; _ } | Grid { children; _ } ->
       Array.iter (render_node ctx b ?max_w x y) children
-  | Aligned { child; _ } | Scroll { child } -> render_node ctx b ?max_w x y child
+  | Keyed { child; _ } | Aligned { child; _ } | Scroll { child } -> render_node ctx b ?max_w x y child
   | Hoverable { child; opacity; _ } ->
       Buffer.add_string b "<g";
       Buffer.add_string b (attr "opacity" (num opacity));
@@ -855,6 +855,7 @@ let rec find_canvas node =
   | Column column -> Array.find_map find_canvas column.children
   | Row row -> Array.find_map find_canvas row.children
   | Grid grid -> Array.find_map find_canvas grid.children
+  | Keyed keyed -> find_canvas keyed.child
   | Aligned aligned -> find_canvas aligned.child
   | Hoverable hoverable -> find_canvas hoverable.child
   | Scroll scroll -> find_canvas scroll.child
