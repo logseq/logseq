@@ -810,39 +810,49 @@ let drop_row ~owner_uuid ~title =
 
 let area_owner = primed_key_uuid
 
-let area_displays_value data uuid =
+let area_displays_value data values =
+  let touched = Option.exists (fun u -> String_set.mem u values) in
   let rec references = function
     | W.Array values | W.List values | W.Set values ->
         List.exists references values
-    | value -> D.ref_uuid value = Some uuid
+    | value -> touched (D.ref_uuid value)
         || Option.exists references (D.getf (D.untag value) "block/children")
   in
   let row_hit row = references (D.row_effective_value row) in
   List.exists (List.exists row_hit)
     [ data.left; data.right; data.below; data.rows; data.hidden ]
   || List.exists (fun row ->
-       D.entity_uuid_of (D.row_prop row) = Some uuid
+       touched (D.entity_uuid_of (D.row_prop row))
        || references (D.row_description row)) data.class_rows
 
-(* A backing text value can change without the property owner changing.
-   Match entity updates against the displayed references as well. *)
-let area_hit affected key data =
-  let uuid =
-    area_owner key
+(* Classify the batch once. An edit to a backing value can affect several
+   owners, while a change to an owner's display settings only affects it. *)
+type area_changes =
+  | All_areas
+  | Changed of { owners : String_set.t; values : String_set.t }
+
+let area_changes affected =
+  let rec collect owners values = function
+    | [] -> Changed { owners; values }
+    | k :: rest ->
+        match W.elems k with
+        | W.Keyword "children" :: W.Uuid u :: _ ->
+            collect owners (String_set.add u values) rest
+        | W.Keyword ("page-lookup" | "entity") :: W.Uuid u :: _ ->
+            collect (String_set.add u owners) (String_set.add u values) rest
+        | W.Keyword ("display-properties" | "bidirectional") :: W.Uuid u :: _ ->
+            collect (String_set.add u owners) values rest
+        | W.Keyword ("property-config" | "class-tree" | "page-lookup") :: _ -> All_areas
+        | _ -> collect owners values rest
   in
-  List.exists
-    (fun k ->
-      match W.elems k with
-      | W.Keyword "children" :: W.Uuid u :: _ -> area_displays_value data u
-      | W.Keyword ("page-lookup" | "entity") :: W.Uuid u :: _ ->
-          u = uuid || area_displays_value data u
-      | W.Keyword ("property-config" | "class-tree" | "page-lookup")
-        :: _ ->
-          true
-      | W.Keyword "display-properties" :: W.Uuid u :: _ -> u = uuid
-      | W.Keyword "bidirectional" :: W.Uuid u :: _ -> u = uuid
-      | _ -> false)
-    affected
+  if affected = [] then All_areas else collect String_set.empty String_set.empty affected
+
+let area_hit changes key data =
+  match changes with
+  | All_areas -> true
+  | Changed { owners; values } ->
+      String_set.mem (area_owner key) owners
+      || (not (String_set.is_empty values) && area_displays_value data values)
 
 (* Local editor commands need their own chips immediately. Keep unrelated
    property panels on the coalesced broadcast refresh. *)
@@ -858,24 +868,29 @@ let refresh_entity uuid =
 let pending_affected = ref None
 
 let refresh_affected affected =
-  incr primed_revision;
-  ensure_primed_repo ();
-  Hashtbl.iter (fun key snapshot ->
-      if affected = [] || area_hit affected key snapshot.data then snapshot.stale <- true)
-    primed;
-  match !pending_affected with
-  | Some pending ->
-      pending_affected :=
-        Some (if pending = [] || affected = [] then []
-              else List.rev_append affected pending)
-  | None ->
-      pending_affected := Some affected;
-      ignore (Ui_services.timers_timeout (fun () ->
-        let changed = Option.get !pending_affected in
-        pending_affected := None;
-        Hashtbl.iter (fun key a ->
-          if changed = [] || area_hit changed key (Runtime.signal_get a.a_state) then
-            ignore (guarded a.a_fetch)) areas) 150)
+  match area_changes affected with
+  | Changed { owners; values } when String_set.is_empty owners && String_set.is_empty values -> ()
+  | changes ->
+      incr primed_revision;
+      ensure_primed_repo ();
+      Hashtbl.iter (fun key snapshot ->
+          if area_hit changes key snapshot.data then snapshot.stale <- true)
+        primed;
+      match !pending_affected with
+      | Some pending ->
+          pending_affected := Some (match pending, changes with
+            | All_areas, _ | _, All_areas -> All_areas
+            | Changed a, Changed b ->
+                Changed { owners = String_set.union a.owners b.owners;
+                          values = String_set.union a.values b.values })
+      | None ->
+          pending_affected := Some changes;
+          ignore (Ui_services.timers_timeout (fun () ->
+            let changed = Option.get !pending_affected in
+            pending_affected := None;
+            Hashtbl.iter (fun key a ->
+                if area_hit changed key (Runtime.signal_get a.a_state) then
+                  ignore (guarded a.a_fetch)) areas) 150)
 
 let refresh_all () = refresh_affected []
 
@@ -900,10 +915,11 @@ let refresh_affected_now affected =
   else begin
     incr primed_revision;
     ensure_primed_repo ();
-    retain_primed (fun key snapshot -> not (area_hit affected key snapshot.data));
+    let changes = area_changes affected in
+    retain_primed (fun key snapshot -> not (area_hit changes key snapshot.data));
     let targets =
       Hashtbl.fold (fun key a acc ->
-          if area_hit affected key (Runtime.signal_get a.a_state) then a :: acc
+          if area_hit changes key (Runtime.signal_get a.a_state) then a :: acc
           else acc)
         areas []
     in
