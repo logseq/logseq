@@ -60,7 +60,7 @@ val close_popup : unit -> unit
 val bullet_threading_value :
   Signal.scheduler -> Plugin_protocol.bullet_threading_config Signal.signal
 val marketplace_pkgs :
-  ?refresh:bool -> Signal.scheduler -> Js.Json.t Js.Promise.t
+  ?refresh:bool -> unit -> Js.Json.t Js.Promise.t
 val fetch_stats : ?refresh:bool -> unit -> Js.Json.t Js.Promise.t
 val call_button_action : 'a -> 'b -> 'c -> unit
 val check_or_update : 'a -> 'b -> 'c -> unit
@@ -78,8 +78,6 @@ val replace_plugin_settings : 'a -> 'b -> unit
 val json_pretty : Js.Json.t -> string
 val pkg_asset : string -> string -> string
 val gh_repo_url : string -> string
-type pkg_stat = { stars : int; downloads : int; }
-val package_stat : Js.Json.t -> string -> pkg_stat option
 val install_marketplace : 'a -> unit
 val unregister_plugin : 'a -> unit
 val set_plugin_disabled : 'a -> 'b -> unit

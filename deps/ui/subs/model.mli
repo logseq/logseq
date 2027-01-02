@@ -2,6 +2,7 @@ include module type of struct include Document_types end
 
 val journal_entity : block -> bool
 val editable_for_block : bool -> block -> bool
+val private_tag_ident : string -> bool
 val navigation_title : page -> string
 val page_node_icon : page -> Node_icon.t option
 val page_outliner_blocks : page -> block list -> block list

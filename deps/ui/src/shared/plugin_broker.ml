@@ -217,8 +217,9 @@ let activate_commands t session =
     (surface_kind d <> Popup_surface) &&
     surface_instance_slot d = None && Option.is_none tree) session.surfaces then Error Invalid_request
   else begin
+    (* The native host publishes renderer ownership after installing the
+       runner. Firing here would dispatch into an empty command slot. *)
     session.registering <- false;
-    if session.renderers <> [] then !macro_change_hook ();
     Ok ()
   end
 
@@ -945,7 +946,8 @@ let rec collect_media_sources acc node =
   | Drop_target target -> collect_media_sources acc target.target_child
   | Drag_source source -> collect_media_sources acc source.source_child
   | Popover record ->
-      collect_media_sources (collect_media_sources acc record.trigger) record.content
+      let acc = collect_media_sources acc record.trigger in
+      if record.open_ then collect_media_sources acc record.content else acc
   | Split record ->
       collect_media_sources (collect_media_sources acc record.first) record.second
   | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Math _ | Circle _ | Slider _
@@ -1249,7 +1251,7 @@ let service t invocation request =
           session.surfaces <-
             List.map (fun (d, current) ->
               if surface_key d = key then (d, Some node) else (d, current)) session.surfaces;
-          !surface_change_hook ();
+          if not session.registering then !surface_change_hook ();
           Ok Ui_tree_updated
         end
         else if session.renderers = [] then Error Invalid_request

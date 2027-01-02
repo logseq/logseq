@@ -678,6 +678,7 @@ let media_redirect_probe () =
     { get_editing_context = (fun () -> Ui_task.resolve (Ok context)); current = (fun () -> true) }
   in
   let network_grant domains = Network { network_domains = domains; network_private = false } in
+  let probes = ref 0 in
   let scripted = Hashtbl.create 8 in
   let script url status headers = Hashtbl.replace scripted url (status, headers) in
   script "https://cdn.example.com/video.mp4" 302 [ "location", "https://cdn2.example.com/final.mp4" ];
@@ -697,6 +698,7 @@ let media_redirect_probe () =
       Some
         { Plugin_broker.network_fetch =
             (fun ~allow_private:_ request ->
+              incr probes;
               match Hashtbl.find_opt scripted request.network_url with
               | Some (network_status, network_response_headers) ->
                   Ui_task.resolve
@@ -729,6 +731,18 @@ let media_redirect_probe () =
       let set_tree url =
         settle (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("main", media_tree url)))
       in
+      let set_popover open_ =
+        let tree = Json.Object
+          [ "type", Json.String "popover"; "open", Json.Bool open_
+          ; "trigger", Json.Object ["type", Json.String "text"; "content", Json.String "Show"]
+          ; "content", media_tree "https://cdn.example.com/offgrant.mp4"
+          ; "onDismiss", Json.Object ["slot", Json.Number 1.] ] in
+        settle (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("main", tree)))
+      in
+      if set_popover false <> Ok Ui_tree_updated || !probes <> 0 then
+        failwith "closed popover must not probe hidden media";
+      if set_popover true <> Error Invalid_request || !probes <> 1 then
+        failwith "open popover must validate the media redirect";
       (match set_tree "https://cdn.example.com/video.mp4" with
        | Ok Ui_tree_updated -> ()
        | Error error -> failwith ("granted redirect chain rejected: " ^ error_name error)
