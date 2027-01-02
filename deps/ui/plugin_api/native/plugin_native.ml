@@ -32,13 +32,3 @@ module Agent = struct
       if valid () then reply (Native_json.js_of_yojson result);
       Js.Promise.resolve ()) (Agent_host.invoke ~valid s name args))
 end
-
-module Entry = struct
-  type installer = attach:(string -> string array -> unit) -> unit
-  let entry : installer option ref = ref None
-  let register install = entry := Some install
-  let install ~attach =
-    match !entry with
-    | None -> invalid_arg "Native plugin did not register an entry point"
-    | Some run -> run ~attach
-end

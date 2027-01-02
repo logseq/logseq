@@ -196,6 +196,7 @@ type request =
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
   | Channel_open of channel_target
+  | Terminal_open of string * string list
   | Channel_exec of string * string list
   | Channel_write of int * bool * string
   | Channel_close of int
@@ -345,6 +346,7 @@ let host_methods = [
   host_method "channelWrite" 70 3;
   host_method "channelClose" 71 1;
   host_method "processExec" 72 2;
+  host_method "terminalOpen" 74 2;
   host_method "channelTimer" 73 1;
   host_method "networkFetch" 56 1;
   host_method "networkFetchStream" 57 1;
@@ -1723,11 +1725,14 @@ let decode_request ~operation value =
   | 55, Json.Array [|Json.String key; Json.String filename|]
     when valid_surface_key key && valid_export_filename filename ->
       Ok (Export_surface_svg (key, filename))
-  | (68 | 72), Json.Array [|Json.String command; Json.Array args|]
+  | (68 | 72 | 74), Json.Array [|Json.String command; Json.Array args|]
     when valid_command command && Array.length args <= 64
          && Array.for_all (function Json.String s -> not (String.contains s '\000') | _ -> false) args ->
       let args = Array.to_list (Array.map (function Json.String s -> s | _ -> assert false) args) in
-      Ok (if operation = 68 then Channel_open (Command (command, args)) else Channel_exec (command, args))
+      Ok (match operation with
+          | 68 -> Channel_open (Command (command, args))
+          | 74 -> Terminal_open (command, args)
+          | _ -> Channel_exec (command, args))
   | 69, Json.Array [|Json.String url|] when valid_socket_url url -> Ok (Channel_open (Socket url))
   | 70, Json.Array [|Json.Number id; Json.Bool binary; Json.String data|] when valid_channel_id id ->
       Ok (Channel_write (int_of_float id, binary, data))
@@ -1789,7 +1794,7 @@ let decode_request ~operation value =
       Ok (Navigate target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73), _ -> Error Invalid_request
+     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73 | 74), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

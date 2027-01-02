@@ -321,6 +321,7 @@ export interface QuickjsHost {
   ): Promise<void>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  terminalOpen(command: string, args: string[]): Promise<unknown>
   processExec(command: string, args: string[]): Promise<Data>
   processSpawn(command: string, args: string[]): Promise<Data>
   socketConnect(url: string): Promise<Data>
@@ -2900,6 +2901,12 @@ export const logseq = surface({
       )
         failure('Unsupported')
       return call((host) => host.updateSetting(key, copy))
+    },
+  }),
+  Terminal: surface({
+    async open(command: string, args: readonly string[]): Promise<void> {
+      const argv = processArgs(command, args)
+      await call(host => host.terminalOpen(command, argv))
     },
   }),
   Process: surface({

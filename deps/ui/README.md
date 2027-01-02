@@ -30,11 +30,7 @@ Run `pnpm core-plugins` before invoking Dune directly after changing the pin.
 For local plugin development, clone that repository into `core_plugins/`
 and export `LOGSEQ_LOCAL_CORE_PLUGINS=1` to keep your checkout.
 
-To load an optional trusted OCaml plugin such as
-[Herdr](https://github.com/logseq/herdr-logseq-plugin), launch the native
-executable with `LOGSEQ_NATIVE_PLUGIN` set to the absolute path of its
-matching `.cmxs` file. Native code runs with the full permissions of the app.
-The host loads it once at startup, independently of the QuickJS package store.
+[Herdr](https://github.com/logseq/herdr-logseq-plugin) installs separately as a QuickJS plugin.
 
 The root Node dependencies are required even for desktop: Dune's theme
 generators import `postcss`. UI and worker dependencies are not a replacement

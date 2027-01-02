@@ -64,6 +64,7 @@ group('Editor', 'createTag upsertProperty removeProperty addBlockTag removeBlock
 group('Editor', 'insertBatchBlock prependBlockInPage appendBlockInPage patchBlockProperties setBlockProperties createBlock removeBlock moveBlock createPage renamePage deletePage insertBlock updateBlock upsertBlockProperty removeBlockProperty', write, 'command', 'Modify graph data')
 group('App', 'onInterval', ['local-services'], 'invocation', 'Schedule a local service refresh')
 group('Process', 'exec spawn', ['local-services'], 'invocation', 'Run an approved local command')
+group('Terminal', 'open', ['local-services'], 'invocation', 'Open an approved command in a desktop terminal')
 group('Network', 'connectWebSocket', ['local-services'], 'invocation', 'Open an approved loopback socket')
 group('Network', 'fetch fetchStream', ['network'], 'invocation', 'Request data from an approved domain', { conditional: 'Declare matching domains in the manifest.' })
 group('DB', 'q datascriptQuery querySimple', query, 'invocation', 'Execute a bounded graph query')

@@ -456,7 +456,7 @@ let core_plugins_pane () =
   let row (plugin : Core_plugins.plugin) =
     cfg_row ~key:plugin.key ~label:(T.t plugin.label)
       ~detail:[toggle_detail ~key:(plugin.key ^ "-description") plugin.description]
-      ~cfg:plugin.config ~default:(Core_plugins.default_enabled plugin.id) () in
+      ~cfg:plugin.config ~default:true () in
   panel ~key:"pane-core-plugins" (List.map row (Core_plugins.available ()))
 
 module Account_settings = struct
