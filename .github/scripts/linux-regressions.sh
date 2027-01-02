@@ -124,8 +124,9 @@ report() {
   echo "::endgroup::"
 }
 # Report all suites even if one fails.
-case "${1:?Expected web, native or package}" in
-  web) lanes=(browser browser_contracts pages references shared_editor web_rtc) ;;
+case "${1:?Expected web, web-editor, native or package}" in
+  web) lanes=(browser browser_contracts web_rtc) ;;
+  web-editor) lanes=(pages references shared_editor) ;;
   native) lanes=(native native_pages native_ui native_panes native_rtc) ;;
   package) lanes=(package_api package_editor package_graph) ;;
   *) exit 2 ;;
