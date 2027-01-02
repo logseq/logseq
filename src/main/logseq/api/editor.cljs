@@ -26,6 +26,7 @@
             [logseq.common.path :as path]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
+            [logseq.db.frontend.asset :as db-asset]
             [logseq.sdk.core]
             [logseq.sdk.experiments]
             [logseq.sdk.utils :as sdk-utils]
@@ -569,7 +570,9 @@
                          [nil block-identity-or-file-url]
                          (p/let [block (<get-block block-identity-or-file-url {:children? false})]
                            [block (if block
-                                    (util/format "../assets/%s.pdf" (:block/uuid block))
+                                    (str "../assets/" (db-asset/asset-file-path
+                                                       (:block/uuid block) "pdf"
+                                                       (:logseq.property.asset/plugin-id block)))
                                     block-identity-or-file-url)]))
           href' (assets-handler/<make-asset-url href)]
     (when-let [current (pdf-assets/inflate-asset href {:block block :href href'})]

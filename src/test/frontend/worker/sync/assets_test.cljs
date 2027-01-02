@@ -10,6 +10,7 @@
             [frontend.worker.sync.client-op :as client-op]
             [frontend.worker.sync.presence :as sync-presence]
             [logseq.db :as ldb]
+            [logseq.db.frontend.asset :as db-asset]
             [logseq.db.frontend.schema :as db-schema]
             [promesa.core :as p]))
 
@@ -471,6 +472,128 @@
               (is (nil? @pending))))
           (p/catch (fn [error] (is false (str error))))
           (p/finally done)))))
+
+(deftest asset-file-path-uses-plugin-storage-test
+  (let [asset-uuid (random-uuid)]
+    (is (= (str asset-uuid ".png") (db-asset/asset-file-path asset-uuid "png" nil)))
+    (is (= (str "storages/my-plugin_1.x/" asset-uuid ".png")
+           (db-asset/asset-file-path asset-uuid "png" "my-plugin_1.x")))
+    (doseq [bad ["" "." ".." "../x" "a/b" "a\\b" ".hidden"]]
+      (is (thrown-with-msg? js/Error #"Invalid asset plugin-id"
+                            (db-asset/asset-file-path asset-uuid "png" bad))
+          bad))
+    (doseq [bad ["x/../../y" "x\\y"]]
+      (is (thrown-with-msg? js/Error #"Invalid asset type"
+                            (db-asset/asset-file-path asset-uuid bad nil))
+          bad))))
+
+(deftest plugin-asset-transfers-use-plugin-storage-test
+  (async done
+         (let [asset-uuid (random-uuid)
+               conn (asset-conn asset-uuid)
+               file-name (str "storages/my-plugin/" asset-uuid ".png")
+               original-fetch js/fetch
+               db-sync-config @worker-state/*db-sync-config
+               calls (atom [])]
+           (d/transact! conn [{:block/uuid asset-uuid
+                               :logseq.property.asset/plugin-id "my-plugin"}])
+           (reset! worker-state/*db-sync-config {:http-base "https://sync.example.test"})
+           (set! js/fetch (fn [& _]
+                            (p/resolved (mock-ok-download-response
+                                         {:content-length 4 :decoded-size 4}))))
+           (-> (p/with-redefs [worker-state/get-datascript-conn (constantly conn)
+                               sync-assets/graph-aes-key (fn [& _] (p/resolved nil))
+                               platform/current (fn [] {})
+                               platform/asset-write-bytes! (fn [_ _ path _]
+                                                             (swap! calls conj [:write path])
+                                                             (p/resolved nil))
+                               platform/asset-read-bytes! (fn [_ _ path]
+                                                            (swap! calls conj [:read path])
+                                                            (p/rejected (js/Error. "ENOENT")))
+                               shared-service/broadcast-to-clients! (fn [& _] nil)]
+                 (p/let [_ (sync-assets/download-remote-asset! "repo" "graph-1" asset-uuid "png")
+                         _ (p/catch (sync-assets/upload-remote-asset! "repo" "graph-1" asset-uuid "png" "checksum")
+                                    (constantly nil))]
+                   (is (= [[:write file-name] [:read file-name]] @calls))
+                   (is (= [(str "assets/" file-name)]
+                          (map :file (sync-assets/get-missing-asset-upload-files "repo"))))))
+               (p/catch (fn [error] (is false (str "unexpected error: " error))))
+               (p/finally (fn []
+                            (set! js/fetch original-fetch)
+                            (reset! worker-state/*db-sync-config db-sync-config)
+                            (sync-assets/clear-missing-asset-upload-files! "repo")
+                            (done)))))))
+
+(deftest upload-remote-asset-rejects-invalid-plugin-id-test
+  (async done
+         (let [repo "asset-upload-repo"
+               asset-uuid (random-uuid)
+               conn (d/create-conn db-schema/schema)
+               db-sync-config @worker-state/*db-sync-config
+               reads (atom [])]
+           (d/transact! conn [{:block/uuid asset-uuid
+                               :logseq.property.asset/plugin-id "../escape"}])
+           (reset! worker-state/*db-sync-config {:http-base "https://sync.example.test"})
+           (-> (p/with-redefs [worker-state/get-datascript-conn (constantly conn)
+                               sync-assets/graph-aes-key (fn [& _] (p/resolved nil))
+                               platform/current (fn [] {})
+                               platform/asset-read-bytes! (fn [_ _ file-name]
+                                                            (swap! reads conj file-name)
+                                                            (p/resolved (js/Uint8Array. 1)))]
+                 (sync-assets/upload-remote-asset! repo "graph-1" asset-uuid "png" "checksum"))
+               (p/then (fn [_] (is false "expected an invalid plugin id to reject")))
+               (p/catch (fn [error]
+                          (is (= "Invalid asset plugin-id" (ex-message (ex-cause error))))
+                          (is (= [] @reads))
+                          (is (= [] (sync-assets/get-missing-asset-upload-files repo)))))
+               (p/finally (fn []
+                            (reset! worker-state/*db-sync-config db-sync-config)
+                            (done)))))))
+
+(deftest download-missing-remote-assets-uses-plugin-storage-path-test
+  (async done
+         (let [repo "asset-plugin-repo"
+               graph-id "graph-1"
+               plugin-uuid (random-uuid)
+               bad-uuid (random-uuid)
+               conn (d/create-conn db-schema/schema)
+               stat-calls (atom [])
+               download-calls (atom [])]
+           (ldb/transact!
+            conn
+            [{:db/ident :logseq.class/Asset}
+             {:block/uuid plugin-uuid
+              :block/tags #{:logseq.class/Asset}
+              :logseq.property.asset/type "jpg"
+              :logseq.property.asset/checksum "plugin-checksum"
+              :logseq.property.asset/remote-metadata {:checksum "plugin-checksum" :type "jpg"}
+              :logseq.property.asset/plugin-id "my-plugin"}
+             {:block/uuid bad-uuid
+              :block/tags #{:logseq.class/Asset}
+              :logseq.property.asset/type "jpg"
+              :logseq.property.asset/checksum "bad-checksum"
+              :logseq.property.asset/remote-metadata {:checksum "bad-checksum" :type "jpg"}
+              :logseq.property.asset/plugin-id "../../escape"}])
+           (-> (p/with-redefs [worker-state/get-datascript-conn (fn [_repo] conn)
+                               platform/current (fn [] {})
+                               platform/asset-stat
+                               (fn [_platform repo' file-name]
+                                 (swap! stat-calls conj [repo' file-name])
+                                 (p/resolved nil))
+                               sync-assets/log-request-asset-download-failed! (fn [& _args] nil)
+                               sync-assets/download-remote-asset!
+                               (fn [& args]
+                                 (swap! download-calls conj args)
+                                 (p/resolved nil))]
+                 (sync-assets/download-missing-remote-assets! repo graph-id))
+               (p/then (fn [result]
+                         (is (= {:total 2 :downloaded 1 :skipped-existing 0 :failed 1} result)
+                             "plugin assets download into their storage dir; unsafe plugin ids fail")
+                         (is (= [[repo (str "storages/my-plugin/" plugin-uuid ".jpg")]] @stat-calls))
+                         (is (= [[repo graph-id plugin-uuid "jpg"]] @download-calls))))
+               (p/catch (fn [error]
+                          (is false (str "unexpected error: " error))))
+               (p/finally done)))))
 
 (deftest download-remote-assets-if-missing-continues-past-failures-test
   (async done

@@ -19,6 +19,7 @@
             [logseq.common.config :as common-config]
             [logseq.common.graph-dir :as graph-dir]
             [logseq.common.path :as path]
+            [logseq.db.frontend.asset :as db-asset]
             [logseq.db.sqlite.export :as sqlite-export]
             [logseq.db.sqlite.util :as sqlite-util]
             [logseq.shui.ui :as shui]
@@ -63,13 +64,27 @@
         (string/includes? name "/assets/"))))
 
 (defn- asset-file-name
+  "Path of a zip entry relative to the assets dir. Only plugin sandbox files keep
+  their directories, since entry names are untrusted and become write paths."
   [name]
   (let [name (-> name
                  (string/replace #"\+" "/"))
-        name (if-let [idx (string/last-index-of name "/assets/")]
-               (subs name (+ idx (count "/assets/")))
-               (string/replace-first name #"^assets/" ""))]
-    (last (string/split name #"/"))))
+        name (string/replace-first name #"^(?:assets/|.*?/assets/)" "")
+        segments (string/split name #"[/\\]")
+        [root _plugin-id & sandbox-path] segments
+        file-name (last segments)]
+    (cond
+      (contains? #{"." ".."} file-name)
+      nil
+
+      (and (= "storages" root)
+           (seq sandbox-path)
+           ;; a strict allowlist, since the browser fs decodes names like %2e%2e
+           (every? #(re-matches db-asset/plugin-id-pattern %) (rest segments)))
+      (apply path/path-join segments)
+
+      :else
+      file-name)))
 
 (defn- <copy-zip-assets!
   [repo entries {:keys [progress-fn total]}]

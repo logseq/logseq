@@ -443,6 +443,7 @@ let sync_asset_pull_selector =
          kw "logseq.property.asset/checksum";
          kw "logseq.property.asset/remote-metadata";
          kw "logseq.property.asset/external-url";
+         kw "logseq.property.asset/plugin-id";
        |])
 
 let trim_keyword value =
@@ -671,6 +672,17 @@ let asset_result_data ?(extra = Vec.empty) asset ~download_requested
         (Vec.push_front fields (kw "asset-id", Edn_util.int64 id))
   | None -> Edn_util.map_vec fields
 
+(* Same rule as plugin-id-pattern in logseq.db.frontend.asset: the id arrives
+   over sync, and a mismatched local file at this path is removed. *)
+let valid_plugin_id id =
+  id <> ""
+  && id.[0] <> '.'
+  && String.for_all
+       (function
+         | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' | '-' | '.' -> true
+         | _ -> false)
+       id
+
 let asset_file_path config repo asset =
   let asset_uuid =
     Option.value (non_empty_string_field asset "block/uuid") ~default:""
@@ -680,13 +692,20 @@ let asset_file_path config repo asset =
       (non_empty_string_field asset "logseq.property.asset/type")
       ~default:""
   in
-  Filename.concat
-    (Filename.concat
-       (Filename.concat
-          (Filename.concat config.Cli_config.root_dir "graphs")
-          (Graph_dir.graph_dir_name_of_repo repo))
-       "assets")
-    (asset_uuid ^ "." ^ asset_type)
+  let assets_dir =
+    Filename.concat
+      (Filename.concat
+         (Filename.concat config.Cli_config.root_dir "graphs")
+         (Graph_dir.graph_dir_name_of_repo repo))
+      "assets"
+  in
+  let dir =
+    match non_empty_string_field asset "logseq.property.asset/plugin-id" with
+    | Some id when valid_plugin_id id ->
+        Filename.concat (Filename.concat assets_dir "storages") id
+    | _ -> assets_dir
+  in
+  Filename.concat dir (asset_uuid ^ "." ^ asset_type)
 
 let file_sha256 path = try Some (Sha256.file_hex path) with _ -> None
 

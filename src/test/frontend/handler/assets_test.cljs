@@ -5,6 +5,7 @@
             [frontend.handler.assets :as assets]
             [frontend.state :as state]
             [frontend.util :as util]
+            [logseq.common.path :as path]
             [promesa.core :as p]))
 
 (defn- uint8->vec
@@ -84,6 +85,27 @@
                        (set! fs/stat original-stat)
                        (set! fs/readdir original-readdir)
                        (done)))))))
+
+(deftest get-all-assets-keeps-sandbox-directories
+  (async done
+    (-> (p/loop [cases [["/tmp/graph/assets" "b c.png"]
+                         ;; stored encoded in the browser fs
+                         ["memory:///graph/assets" "b%20c.png"]]]
+          (when-let [[root file-name] (first cases)]
+            (p/let [result (p/with-redefs [config/get-current-repo-assets-root (constantly root)
+                                           fs/stat (fn [_path] (p/resolved {}))
+                                           fs/readdir (fn [& _args]
+                                                        (p/resolved [(path/path-join root "a.png")
+                                                                     (path/path-join root "storages/my-plugin/b c.png")]))
+                                           fs/read-file-raw (fn [_path & _args] (p/resolved "data"))]
+                             (assets/<get-all-assets))]
+              (is (= [["assets/a.png" "data"]
+                      [(str "assets/storages/my-plugin/" file-name) "data"]]
+                     (js->clj result))
+                  root)
+              (p/recur (rest cases)))))
+        (p/catch (fn [e] (is false (str "unexpected error: " e))))
+        (p/finally done))))
 
 (deftest resolve-asset-real-path-url-electron-test
   (with-redefs [util/electron? (constantly true)
