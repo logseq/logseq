@@ -258,6 +258,7 @@ val start_table_resize :
   vstate -> owner:int -> column:string -> x:float -> width:int -> prefix:int Smap.t -> vstate
 val move_table_resize : vstate -> owner:int -> x:float -> vstate
 val finish_table_resize : vstate -> owner:int -> commit:bool -> vstate
+val table_fit_current : started:vstate -> vstate -> bool
 val sorting_to_wire : sort_item list -> W.t
 val sorting_of_wire : W.t -> sort_item list
 val filters_of_wire : W.t -> filter_clause list * bool

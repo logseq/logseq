@@ -324,15 +324,16 @@ let load_runtime pkg =
               start pkg (Plugin_host.load_read_plugin ~id ~grants ~source)
                 (fun plugin -> Read (plugin, manifest))
 
-let load_package pkg =
+let load_package_internal ~reload pkg =
   let manifest = pkg.manifest in
   match pkg.state with
-  | Starting activation -> wait activation
-  | Running _ -> Ui_task.resolve (Ok ())
-  | Stopped | Failed _ when not (is_current pkg) -> Ui_task.resolve (Error cancelled)
-  | Stopped | Failed _ when not (Settings_state.plugin_system_boot ()) || disabled manifest.id ->
+  | Starting activation when not reload -> wait activation
+  | Running _ when not reload -> Ui_task.resolve (Ok ())
+  | _ when not (is_current pkg) -> Ui_task.resolve (Error cancelled)
+  | _ when not (Settings_state.plugin_system_boot ()) || disabled manifest.id ->
       Ui_task.resolve (Ok ())
-  | Stopped | Failed _ ->
+  | _ ->
+      if reload then unload_package pkg;
       pkg.attempted_stamp <- package_stamp pkg;
       match Plugin_manifest.check_host ~version:Version.app manifest with
       | Error reason -> fail pkg (Plugin_manifest.error_name reason)
@@ -352,6 +353,8 @@ let load_package pkg =
                     reapply_theme ()
                   end;
                   Ui_task.resolve (Ok ())
+
+let load_package = load_package_internal ~reload:false
 
 let parse_manifest dir =
   let path = Filename.concat dir "manifest.json" in
@@ -440,12 +443,10 @@ let load_all ~reload pkgs errors =
     | [] -> Ui_task.resolve (List.rev errors)
     | pkg :: rest ->
         let id = pkg.manifest.id in
-        if not (is_current pkg) ||
-           (reload && (package_stamp pkg = pkg.attempted_stamp || disabled id)) then
+        if not (is_current pkg) || (reload && package_stamp pkg = pkg.attempted_stamp) then
           load rest errors
         else begin
-          if reload then unload_package pkg;
-          Ui_task.bind (load_package pkg) (fun result ->
+          Ui_task.bind (load_package_internal ~reload pkg) (fun result ->
             let errors = match result with
               | Error error when error <> cancelled -> (id, error) :: errors
               | Ok () | Error _ -> errors in
