@@ -339,7 +339,7 @@ let registry () =
   Logseq_virt.register registry;
   registry
 
-let mount_view ~kind () =
+let mount_view ?(owner=W.String "$$$views") ~kind () =
   install_worker ();
   let vs =
     S.mount ~registry:(registry ()) ~profile:Logseq_el.web_profile
@@ -361,7 +361,7 @@ let mount_view ~kind () =
             !mounted_static_rows
         in
         Logseq_el.el
-          ([ Views_view.view ~kind ~owner:(W.String "$$$views") ] @ extra_rows))
+          ([ Views_view.view ~kind ~owner ] @ extra_rows))
       ()
   in
   let flush0 = !Runtime.app_flush in
@@ -1438,13 +1438,30 @@ let transient_missing_catalog_view (h : (_, _) Shared_scenarios_views.host) ~fin
   h.set_views [ (view, "Recovered", "logseq.property.view/type.table") ];
   h.set_rows ~view [ (Shared_scenarios_views.ru 9, "Recovered Row") ];
   missing_entity_once := [ view ];
-  let s = h.mount_table () in
+  let owner = W.String "recovered-pages" in
+  let s = mount_view ~kind:Views_state.KAllPages ~owner () in
   h.after 60 (fun () ->
     check "A transiently missing catalog view reloads instead of failing"
       (Shared_scenarios_views.row_titles s = [ "Recovered Row" ]);
     missing_entity_once := List.filter (fun uuid -> uuid <> view) !missing_entity_once;
-    ignore (Lui_app.dispose s.S.app);
-    finish ())
+    let inst = Hashtbl.fold (fun _ inst found ->
+      if inst.Views_state.owner = owner then Some inst else found)
+      Views_view.live None |> Option.get in
+    let rows = [W.Array [kw "page-membership"]] in
+    Views_state.set_catalog_watch inst [W.Array [kw "entity"; W.Uuid view]] false;
+    Views_state.set_resource_watch inst rows false;
+    let catalog_reads () = List.length (List.filter
+      ((=) "[:views recovered-pages :all-pages]") !resources_log) in
+    let previous = catalog_reads () in
+    h.set_rows ~view [ (Shared_scenarios_views.ru 10, "New Row") ];
+    Subs_state.run_sync_subs rows;
+    ignore (Ui_services.timers_timeout (fun () ->
+      S.flush s;
+      check "A data-only change reloads rows without fetching the catalog"
+        (Shared_scenarios_views.row_titles s = [ "New Row" ]
+         && previous > 0 && catalog_reads () = previous);
+      ignore (Lui_app.dispose s.S.app);
+      finish ()) 220))
 
 (* Regression: a mounted linked-references view whose first fetch is still
    in flight when the main route's initial context commits (the reload
