@@ -152,7 +152,27 @@ let closed_value (e : entity) = Option.is_some (value e "block/closed-value-prop
 let asset (e : entity) = Option.is_some (value e "logseq.property.asset/type")
 
 let is_page (e : entity) =
-  internal_page e || is_journal e || is_class e || is_property e
+  (* Read each tag ident once. Calling the four individual predicates scans
+     the same block/tags slice up to four times on storage-backed graphs. *)
+  let page_tag id =
+    datoms e.db Eavt ~e:id ~a:"db/ident" ()
+    |> Seq.exists (fun (d : datom) ->
+         match d.v with
+         | Keyword ident ->
+             List.mem ident
+               [ "logseq.class/Page"; "logseq.class/Journal"; "logseq.class/Tag"
+               ; "logseq.class/Property" ]
+         | _ -> false)
+  in
+  values e "block/tags"
+  |> List.exists (fun v ->
+       match v with
+       | Ref id -> page_tag id
+       | Keyword ident ->
+           List.mem ident
+             [ "logseq.class/Page"; "logseq.class/Journal"; "logseq.class/Tag"
+             ; "logseq.class/Property" ]
+       | _ -> false)
 
 (* entity-util/some-parent — first Some (f parent) walking the
    :block/parent chain, closest parent first; stops on a parentless

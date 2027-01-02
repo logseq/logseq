@@ -11,6 +11,31 @@ let id_ref_re =
 (* page-ref/page-ref-without-nested-re *)
 let page_ref_without_nested_re = Regexp.compile "\\[\\[([^\\[\\]]+)\\]\\]"
 
+(* page-ref/page-ref-without-nested-re as a linear ASCII scan. Brackets are
+   single-byte ASCII, so scanning UTF-8 bytes cannot split a scalar. *)
+let contains_page_ref_without_nested s =
+  let n = String.length s in
+  let rec find_open i =
+    if i + 5 > n then false
+    else
+      match String.index_from_opt s i '[' with
+      | None -> false
+      | Some open_pos ->
+          if open_pos + 1 < n && s.[open_pos + 1] = '[' then
+            scan_content open_pos (open_pos + 2)
+          else find_open (open_pos + 1)
+  and scan_content open_pos pos =
+    if pos >= n then false
+    else
+      match s.[pos] with
+      | '[' -> find_open (pos - 1)
+      | ']' ->
+          if pos > open_pos + 2 && pos + 1 < n && s.[pos + 1] = ']' then true
+          else find_open (pos + 1)
+      | _ -> scan_content open_pos (pos + 1)
+  in
+  find_open 0
+
 let page_ref s = "[[" ^ s ^ "]]"
 
 let lowercase_hex_digit c = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
@@ -42,9 +67,12 @@ let id_ref_at s start =
 let find_id_ref s pos =
   let n = String.length s in
   let rec loop i =
-    if i + id_ref_width > n then None
-    else if id_ref_at s i then Some (i, i + id_ref_width)
-    else loop (i + 1)
+    match String.index_from_opt s i '[' with
+    | None -> None
+    | Some open_pos ->
+        if open_pos + id_ref_width > n then None
+        else if id_ref_at s open_pos then Some (open_pos, open_pos + id_ref_width)
+        else loop (open_pos + 1)
   in
   if pos >= n then None else loop pos
 
@@ -135,17 +163,24 @@ let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~re
 
 (* sort-refs — "nested pages first": descending by
    [(title-contains-page-ref?), title]. *)
-let sort_refs (refs : entity list) : entity list =
-  let key (e : entity) =
-    match Ldb.string_value e "block/title" with
-    | None -> (0, "")
-    | Some t -> ((if Regexp.test page_ref_without_nested_re t then 1 else 0), t)
-  in
+let title_ref_sort_key title =
+  match title with
+  | None -> (0, "")
+  | Some t -> ((if contains_page_ref_without_nested t then 1 else 0), t)
+
+let compare_title_ref_keys (n1, t1) (n2, t2) =
+  if n1 <> n2 then compare n2 n1 else compare t2 t1
+
+let sort_decorated_refs refs =
   List.sort
-    (fun a b ->
-      let (n1, t1) = key a and (n2, t2) = key b in
-      if n1 <> n2 then compare n2 n1 else compare t2 t1)
+    (fun (key1, _) (key2, _) -> compare_title_ref_keys key1 key2)
     refs
+
+let sort_refs (refs : entity list) : entity list =
+  refs
+  |> List.map (fun e -> (title_ref_sort_key (Ldb.string_value e "block/title"), e))
+  |> sort_decorated_refs
+  |> List.map snd
 
 let contains_space s = String.contains s ' '
 
@@ -258,18 +293,58 @@ let rewrite_title_refs_direct ~preserve_bracketed_tags content entries =
 
 (* id-ref->title-ref — [[uuid]] -> [[title]] (and #[[uuid]] -> #title
    for single-word titles). Only page refs participate. *)
-let id_ref_to_title_ref ?(preserve_bracketed_tags = false) ?(page_title = title_of)
+let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
+    ?(page_title = fun _entity raw_title -> raw_title)
     (content : string) (refs : entity list) : string =
-  if not (Regexp.test id_ref_re content) then content
+  if find_id_ref content 0 = None then content
   else
-    let page_refs = List.filter Ldb.is_page refs in
+    (* Most title references share the same class tag entities. Memoize the
+       class check for this rewrite instead of re-reading db/ident for every
+       referenced page. *)
+    let page_tag_cache = Hashtbl.create 7 in
+    let page_tag db id =
+      match Hashtbl.find_opt page_tag_cache id with
+      | Some result -> result
+      | None ->
+          let result =
+            datoms db Eavt ~e:id ~a:"db/ident" ()
+            |> Seq.exists (fun (d : datom) ->
+                 match d.v with
+                 | Keyword ident ->
+                     List.mem ident
+                       [ "logseq.class/Page"; "logseq.class/Journal"
+                       ; "logseq.class/Tag"; "logseq.class/Property" ]
+                 | _ -> false)
+          in
+          Hashtbl.replace page_tag_cache id result;
+          result
+    in
+    let is_page_ref (e : entity) =
+      Ldb.values e "block/tags"
+      |> List.exists (fun v ->
+           match v with
+           | Ref id -> page_tag e.db id
+           | Keyword ident ->
+               List.mem ident
+                 [ "logseq.class/Page"; "logseq.class/Journal"
+                 ; "logseq.class/Tag"; "logseq.class/Property" ]
+           | _ -> false)
+    in
+    let page_refs = List.filter is_page_ref refs in
     let sorted_refs =
-      sort_refs (List.filter (fun e -> Option.is_some (title_of e)) page_refs)
+      page_refs
+      |> List.filter_map
+           (fun (r : entity) ->
+             match title_of r with
+             | Some raw_title -> Some (title_ref_sort_key (Some raw_title), r, Some raw_title)
+             | None -> None)
+      |> List.sort
+           (fun (key1, _, _) (key2, _, _) -> compare_title_ref_keys key1 key2)
     in
     let entries =
       List.filter_map
-        (fun (r : entity) ->
-          match page_title r, uuid_of r with
+        (fun (_, (r : entity), raw_title) ->
+          match page_title r raw_title, uuid_of r with
           | Some title, Some uuid ->
               Some
                 { tr_title = title
@@ -289,10 +364,10 @@ let id_ref_to_title_ref ?(preserve_bracketed_tags = false) ?(page_title = title_
       rewrite_title_refs_sequential ~preserve_bracketed_tags content entries
 
 let renderer_title_refs content refs =
-  let page_title page =
+  let page_title page raw_title =
     if Ldb.internal_page page && not (Ldb.is_namespace_root page) then
       Entity_view.get_title_with_parents (Entity_view.of_entity page)
-    else title_of page
+    else raw_title
   in
   id_ref_to_title_ref ~preserve_bracketed_tags:true ~page_title content refs
 
@@ -556,7 +631,7 @@ let sort_ref_maps (refs : (attr * value) list list) : (attr * value) list list =
   let key m =
     match ref_map_string m "block/title" with
     | None -> (0, "")
-    | Some t -> ((if Regexp.test page_ref_without_nested_re t then 1 else 0), t)
+    | Some t -> ((if contains_page_ref_without_nested t then 1 else 0), t)
   in
   List.sort
     (fun a b ->

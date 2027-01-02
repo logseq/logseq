@@ -477,6 +477,11 @@ let test_recur_replace_uuid_in_block_title_db () =
 
 (* get-matched-ids-test — extracts [[uuid]] node refs only; ((uuid)) is
    unsupported. *)
+
+let test_page_ref_without_nested_overlap () =
+  check "overlapping nested page ref is detected"
+    (Db_content.contains_page_ref_without_nested "[[[Leaf]]]")
+
 let test_get_matched_ids () =
   let uuid_a = "11111111-1111-1111-1111-111111111111" in
   let uuid_b = "22222222-2222-2222-2222-222222222222" in
@@ -1387,6 +1392,7 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "recur-replace-uuid-in-block-title-test" `Quick test_recur_replace_uuid_in_block_title;
     Alcotest.test_case "recur-replace-uuid-in-block-title-db-test" `Quick test_recur_replace_uuid_in_block_title_db;
     Alcotest.test_case "get-matched-ids-test" `Quick test_get_matched_ids;
+    Alcotest.test_case "page-ref-without-nested-overlap" `Quick test_page_ref_without_nested_overlap;
     Alcotest.test_case "replace-tags-with-page-refs" `Quick test_replace_tags_with_page_refs;
     Alcotest.test_case "title-ref->id-ref" `Quick test_title_ref_to_id_ref;
     Alcotest.test_case "reaction-entity-valid" `Quick test_reaction_entity_valid;
