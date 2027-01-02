@@ -256,6 +256,8 @@ let popover_probe application scheduler =
       { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
         border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
         shrink = None;
         children =
@@ -273,6 +275,8 @@ let popover_probe application scheduler =
       { layout = None; gap = 2; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
         border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
         shrink = None; children = [| probe_text text |] }
   in
@@ -281,6 +285,8 @@ let popover_probe application scheduler =
       { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
         border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
         shrink = None; flex_wrap = false;
         children = [| probe_text "alpha"; probe_text "beta" |] }
