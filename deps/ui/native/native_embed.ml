@@ -522,14 +522,20 @@ let perf_mark name t0 =
    app, so the load lands within the first interaction frames after the
    graph is actually ready rather than racing it. *)
 let plugins_booted = ref false
+let plugin_graph = ref None
 let plugins_ready, finish_plugins, fail_plugins = Js.Promise.pending ()
 
 let maybe_autoload_plugins () =
   (* The startup domain can finish boot before the SDL handoff. QuickJS
      runtimes must be created on the thread that will dispatch events. *)
+  if Domain.is_main_domain () && Option.exists ((<>) (Runtime.repo ())) !plugin_graph then begin
+    plugin_graph := Some (Runtime.repo ());
+    Plugin_local.cancel_service_calls ()
+  end;
   if not !plugins_booted && Domain.is_main_domain ()
      && (Runtime.model ()).Model.repo <> None then begin
     plugins_booted := true;
+    plugin_graph := Some (Runtime.repo ());
     (* Same boot-frozen gate as Plugin_host.setup: the preference only
        takes effect after a restart. *)
     if Settings_state.plugin_system_boot () then
@@ -1377,6 +1383,8 @@ let keyboard_event node payload values =
 let dispose () =
   with_entry_lock (fun () ->
     Agent_host.invalidate ();
+    plugin_graph := None;
+    Plugin_packages.shutdown ();
     Native_plugins.shutdown ();
     Daemon_client.dispose ();
     Native_backup.stop ();

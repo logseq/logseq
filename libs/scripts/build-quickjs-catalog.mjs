@@ -41,6 +41,7 @@ function group(area, names, grants, lifetime, effect, options = {}) {
     operations[name] = { signature: display, grants, lifetime, effect, ...options }
   }
 }
+group('', 'effect', [], 'local', 'Release a synchronous resource at plugin unload')
 group('', 'ready', [], 'activation', 'Start the package once')
 group('', 'state', [], 'local', 'Create a reactive value')
 group('', 'provideModel', [], 'package', 'Publish handlers for external calls')
@@ -63,6 +64,8 @@ group('Editor', 'getAllTags getAllProperties getTagsByName getTag getTagObjects 
 group('Editor', 'createTag upsertProperty removeProperty addBlockTag removeBlockTag addTagProperty removeTagProperty addTagExtends removeTagExtends setPropertyNodeTags addPropertyValueChoices', [...write, ...read], 'command', 'Update graph schema or tags')
 group('Editor', 'insertBatchBlock prependBlockInPage appendBlockInPage patchBlockProperties setBlockProperties createBlock removeBlock moveBlock createPage renamePage deletePage insertBlock updateBlock upsertBlockProperty removeBlockProperty', write, 'command', 'Modify graph data')
 group('App', 'onInterval', ['local-services'], 'invocation', 'Schedule a local service refresh')
+group('services', 'provide', ['local-services'], 'activation', 'Publish versioned methods for this activation')
+group('services', 'resolve', ['local-services'], 'invocation', 'Bind a versioned service with approval checked per method call')
 group('Process', 'exec spawn', ['local-services'], 'invocation', 'Run an approved local command')
 group('Terminal', 'open', ['local-services'], 'invocation', 'Open an approved command in a desktop terminal')
 group('Network', 'connectWebSocket', ['local-services'], 'invocation', 'Open an approved loopback socket')

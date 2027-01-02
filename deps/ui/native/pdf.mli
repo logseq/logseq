@@ -37,6 +37,7 @@ type panel =
   | Settings of panel_bounds * int option
 type view = {
   asset : Model.pdf_asset;
+  path : string;
   repo : string;
   instance : int;
   hls : Model.hl list;
@@ -52,6 +53,7 @@ type view = {
   rev : int;
 }
 val asset_signal : Lui_ui.ui_context -> Model.pdf_asset option Signal.signal
+val close_viewer : unit -> unit
 val popout_mode : unit -> bool
 val inline_workspace_width : float -> float
 val await_writes : unit -> unit Js.Promise.t
@@ -60,8 +62,8 @@ val container_el :
   key:string -> id:string -> toolbar_left:int Signal.signal -> Lui_elements.t
 val install : unit -> unit
 val page_entry : page_count:int -> string -> int option
-val needs_password : (string -> string option -> bool) ref
-val forget_unlocked : (string -> unit) ref
+val prepare_document : (string -> string option -> [ `Ready | `Password | `Unavailable ]) ref
+val forget_unlocked : (string -> on_release:(unit -> unit) -> unit) ref
 val activate_toolbar_action : (node_id:int -> instance:int -> trigger:int -> string -> unit) ref
 val empty_finder : finder
 val search_view : view -> previous:bool -> toggle_case:bool -> view

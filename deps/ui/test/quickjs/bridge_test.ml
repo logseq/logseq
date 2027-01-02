@@ -303,6 +303,7 @@ let channel_probe () =
       if owner <> "local-test" || target <> Socket socket then failwith "Wrong owner or destination";
       called := true; Ok (11, fun () -> started := true));
     terminal_open = (fun _ _ _ _ -> failwith "Unexpected terminal");
+    service_call = (fun ~timeout_ms:_ _ _ _ _ -> failwith "Unexpected service call");
     channel_exec = (fun _ _ _ _ -> failwith "Unexpected execution");
     channel_write = (fun _ _ ~binary:_ _ -> Error Invalid_request);
     channel_close = (fun _ _ -> false)

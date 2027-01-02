@@ -176,14 +176,23 @@ if (command === 'describe') {
     fail('EXTRA_GRANTS', 'Remove duplicate or unused starter grants.')
   if (requested.includes('local-services')) {
     const services = manifest.localServices
-    const { commands = [], sockets = [] } = services ?? {}
-    if (!services || Object.keys(services).some(key => key !== 'commands' && key !== 'sockets') ||
-        !Array.isArray(commands) || !Array.isArray(sockets) || commands.length + sockets.length === 0 ||
-        commands.length > 32 || sockets.length > 32 ||
+    const { commands = [], sockets = [], imports = [], exports = [] } = services ?? {}
+    if (!services || Object.keys(services).some(key => !['commands', 'sockets', 'imports', 'exports'].includes(key)) ||
+        !Array.isArray(commands) || !Array.isArray(sockets) || !Array.isArray(imports) || !Array.isArray(exports) ||
+        commands.length + sockets.length + imports.length + exports.length === 0 ||
+        commands.length > 32 || sockets.length > 32 || imports.length > 32 || exports.length > 32 ||
+        ![...imports, ...exports].every(name => {
+          if (typeof name !== 'string') return false
+          const parts = name.split('/')
+          return parts.length === 4 && /^[1-9][0-9]{0,4}$/.test(parts[2]) && Number(parts[2]) <= 65535 &&
+            /^[A-Za-z0-9_.-]{1,128}$/.test(parts[0]) &&
+            [parts[1], parts[3]].every(part => /^[A-Za-z0-9_-]{1,64}$/.test(part))
+        }) ||
+        !exports.every(name => name.startsWith(manifest.id + '/')) ||
         !commands.every(name => typeof name === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(name)) ||
         !sockets.every(url => typeof url === 'string' && url.length <= 1024 &&
           /^ws:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/[A-Za-z0-9_.\/-]*$/.test(url) && Number(url.split(':')[2].split('/')[0]) <= 65535))
-      fail('INVALID_MANIFEST', 'Declare named commands or exact loopback socket URLs in localServices.')
+      fail('INVALID_MANIFEST', 'Declare named commands, versioned imports, exports or exact loopback socket URLs in localServices.')
   } else if (manifest.localServices !== undefined) fail('INVALID_MANIFEST', 'Remove unused localServices.')
   if (id === '--built') {
     let bundle

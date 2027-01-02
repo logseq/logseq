@@ -34,6 +34,7 @@ let inflate ~uuid ~db_id ~external_url ~path : Model.pdf_asset =
   ; pdf_block_uuid = uuid
   ; pdf_block_db_id = db_id
   ; pdf_block_external_url = external_url
+  ; pdf_fallback_in_split = false
   ; pdf_identity =
       (if n > 15 then String.sub path (n - 15) 15 else path)
   ; pdf_filename = Filename.basename path
@@ -119,17 +120,22 @@ let open_pdf_path source =
   | None when Sys.win32 -> Option.iter show_pdf (windows_zotero_share_path source)
   | None -> ()
 
+let matches_web_pdf uuid url =
+  let uri = Uri.of_string url in
+  (match Uri.scheme uri with Some ("http" | "https") -> true | _ -> false)
+  && String.ends_with ~suffix:("/" ^ uuid ^ ".pdf") (Uri.path uri)
+
 let asset_path ~repo ~uuid ~ext ~external_url =
   match Option.bind external_url external_pdf_path with
   | Some path -> path
   | None -> Asset_store.asset_path repo (uuid ^ "." ^ ext)
 
 (* cljs open_pdf_file — an asset block's open affordance *)
-let open_pdf_file ~uuid ~ext ~(b : Model.block) : unit =
+let open_pdf_file ~shift ~uuid ~ext ~(b : Model.block) : unit =
   let external_url = b.Model.block_asset_url in
   let path = asset_path ~repo:(repo ()) ~uuid ~ext ~external_url in
-  Pdf_state.set_current
-    (Some (inflate ~uuid:b.block_uuid ~db_id:b.block_db_id ~external_url ~path))
+  let asset = inflate ~uuid:(Some uuid) ~db_id:b.block_db_id ~external_url ~path in
+  Pdf_state.set_current (Some {asset with pdf_fallback_in_split = shift})
 
 let resolve_inline_pdf ~src =
   match inline_pdf_reference ~windows:Sys.win32 src with
@@ -599,7 +605,7 @@ let open_annotation ~new_window (b : Model.block) =
          | Some uuid when Runtime.repo () = repo ->
              let external_url = W.map_get_string aw "logseq.property.asset/external-url" in
              let path = asset_path ~repo ~uuid ~ext:"pdf" ~external_url in
-             if Sys.file_exists path then begin
+             if Sys.file_exists path || Option.exists (matches_web_pdf uuid) external_url then begin
                if new_window then
                  request_popout ~uuid ~dbid:asset_dbid ?external_url
                    ~page:hl.hl_page ?highlight:hl.hl_id ()

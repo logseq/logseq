@@ -18,12 +18,14 @@ external native_max_calls : unit -> int = "logseq_quickjs_max_calls"
 external native_add_method : handle -> string -> int array -> unit = "logseq_quickjs_add_method"
 external native_poll : handle -> event = "logseq_quickjs_poll"
 external native_complete : handle -> int -> bool -> Json.t -> unit = "logseq_quickjs_complete"
+external native_cancel_waiter : handle -> int -> unit = "logseq_quickjs_cancel_waiter"
 external native_stop : handle -> unit = "logseq_quickjs_stop"
 external native_close : handle -> unit = "logseq_quickjs_close"
 
 type call = {
   invocation : Plugin_broker.invocation;
   read_only : bool;
+  service_result : Json.t option ref option;
   resolve : (program, error) result -> unit;
   mutable jobs : unit Ui_task.t list;
 }
@@ -34,6 +36,8 @@ type t = {
   owner : int;
   mutable closed : bool;
   mutable loaded : bool;
+  mutable exports : (string * callback_id) list;
+  mutable dispose : int option;
   mutable active : call option;
   (* Owner hook invoked when a host reply settles a pending request: the
      activation cannot advance on its own after that, so the owner must pump
@@ -66,9 +70,10 @@ let create broker session =
       Plugin_protocol.host_methods;
     incr next_owner;
     Ok { handle; broker; session; owner = !next_owner;
-         closed = false; loaded = false; active = None; wake = (fun () -> ()) }
+         closed = false; loaded = false; exports = []; dispose = None; active = None; wake = (fun () -> ()) }
     with Failure _ -> Error Resource_limit
 
+let service_exports t = t.exports
 let set_wake t wake = t.wake <- wake
 
 (** Live host callbacks the plugin still holds. Slot bookkeeping is bounded, so
@@ -102,8 +107,19 @@ and close t =
     t.closed <- true;
     Option.iter (fun call -> finish t call (Error Cancelled)) t.active;
     Plugin_broker.close_session t.broker t.session;
+    (* Shutdown hooks cannot issue host requests. Host cleanup remains
+       authoritative even if a hook throws or exceeds its time budget. *)
+    Option.iter (fun slot -> ignore (native_project t.handle slot Json.Null 0.005)) t.dispose;
     native_close t.handle
   end
+
+(* The provider is parked at a host boundary. Retire only this epoch,
+   rejecting its pending host promises before the next callback starts. *)
+let retire_service t invocation =
+  match t.active with
+  | Some call when call.invocation == invocation && Option.is_some call.service_result ->
+      finish t call (Error Stale_context)
+  | _ -> ()
 
 let load t ~source =
   if t.closed then Error Cancelled
@@ -122,7 +138,7 @@ let project_with_budget t callback ~seconds input =
 
 let project t callback = project_with_budget t callback ~seconds:0.005
 
-let invoke ?event_args ~read_only t invocation callback =
+let invoke ?event_args ?service_result ~read_only t invocation callback =
   if t.closed then Ui_task.resolve (Error Cancelled)
   else if not t.loaded || not (owns_callback ~owner:t.owner callback) then
     Ui_task.resolve (Error Invalid_request)
@@ -136,7 +152,7 @@ let invoke ?event_args ~read_only t invocation callback =
           Ui_task.create ~cancel:(fun () ->
             Option.iter (fun call -> finish t call (Error Cancelled)) !current)
             (fun ~resolve ~reject:_ ->
-              let call = { invocation; read_only; resolve; jobs = [] } in
+              let call = { invocation; read_only; service_result; resolve; jobs = [] } in
               current := Some call;
               t.active <- Some call;
               let started =
@@ -158,8 +174,8 @@ let event_callback t slot =
   else if not (native_has_callback t.handle slot) then Error Invalid_request
   else command_callback_id ~owner:t.owner ~slot
 
-let invoke_event t invocation callback args =
-  invoke ~read_only:false ~event_args:args t invocation callback
+let invoke_event ?service_result t invocation callback args =
+  invoke ?service_result ~read_only:false ~event_args:args t invocation callback
 
 let invoke_read_only t invocation callback =
   Ui_task.bind (invoke ~read_only:true t invocation callback)
@@ -169,6 +185,9 @@ let invoke_read_only t invocation callback =
    rather than the broker decoder. The numbers come from the shared host method
    table, never from literals here. *)
 let register_editor_command_op = host_method_operation "registerEditorCommand"
+let provide_op = host_method_operation "provideService"
+let service_cancelled_op = host_method_operation "serviceCancelled"
+let dispose_op = host_method_operation "onDispose"
 let register_workspace_op = host_method_operation "registerWorkspaceProvider"
 let register_chrome_op = host_method_operation "registerChrome"
 let subscribe_event_op = host_method_operation "subscribeEvent"
@@ -188,12 +207,47 @@ let serve t call request operation payload =
      list in step with the JavaScript side. One bounded request carries every
      slot a render dropped, so replacing N controls does not spend N host-call
      budget entries; releasing the same slot twice is a no-op. *)
-  if operation = release_callbacks_op then begin
+  (* native_stop rejects this promise on retirement, unblocking the SDK
+     even when the method itself awaits a promise that never settles. *)
+  if operation = service_cancelled_op && Option.is_some call.service_result then begin
+    native_cancel_waiter t.handle request;
+    t.wake ()
+  end
+  else if operation = provide_op || operation = dispose_op then begin
+    let result = match payload with
+      | Json.Array [| Json.Number slot |] when operation = dispose_op &&
+          valid_slot slot && t.dispose = None ->
+          t.dispose <- Some (int_of_float slot);
+          Ok ()
+      | Json.Array [| Json.Array names; Json.Number slot |] when operation = provide_op &&
+          valid_slot slot && Array.length names > 0 ->
+          let slot = int_of_float slot in
+          let rec collect exports = function
+            | [] -> t.exports <- exports; Ok ()
+            | Json.String name :: rest when valid_service_method name && not (List.mem_assoc name exports) ->
+                Result.bind (command_callback_id ~owner:t.owner ~slot) (fun callback ->
+                  collect ((name, callback) :: exports) rest)
+            | _ -> Error Invalid_request in
+          let result =
+            if List.length t.exports + Array.length names > 32 then Error Resource_limit
+            else collect t.exports (Array.to_list names) in
+          if Result.is_error result then native_release_callback t.handle slot;
+          result
+      | _ -> Error Invalid_request in
+    (match result with
+     | Ok () -> native_complete t.handle request true Json.Null
+     | Error error -> native_complete t.handle request false (Json.String (error_name error)));
+    t.wake ()
+  end else if operation = release_callbacks_op then begin
     let complete ok payload = native_complete t.handle request ok payload in
     (match payload with
      | Json.Array [|Json.Array slots|] when Array.length slots <= max_callback_slots ->
          let valid = Array.for_all (function
-           | Json.Number slot -> valid_slot_number slot
+           | Json.Number slot ->
+               valid_slot_number slot &&
+               t.dispose <> Some (int_of_float slot) &&
+               not (List.exists (fun (_, callback) ->
+                 callback_slot callback = int_of_float slot) t.exports)
            | _ -> false) slots in
          if valid then begin
            Array.iter (function
@@ -286,7 +340,13 @@ let pump t =
             | Host_request (request, operation, payload) ->
                 serve t call request operation payload; false
             | Finished value ->
-                let result = Result.bind (decode_program value) (fun program ->
+                let result = match call.service_result, value with
+                | Some output, Json.Object _ ->
+                    Result.bind (validate_value value) (fun () ->
+                      output := Some value;
+                      program [])
+                | Some _, _ -> Error Invalid_request
+                | None, _ -> Result.bind (decode_program value) (fun program ->
                   if call.read_only && actions program <> [] then Error Permission_denied
                   else Plugin_broker.accept_program t.broker t.session call.invocation program) in
                 finish t call result; false

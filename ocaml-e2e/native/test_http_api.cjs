@@ -396,6 +396,41 @@ test('arrow navigation reveals both ends of an ordinary page', () =>
     }
   }));
 
+test('heading icons and guides share the sibling bullet axis', () =>
+  withApi(async ({ fixture, api }) => {
+    const page = await api('Editor.createPage', 'Guides', {}, { redirect: false });
+    const plain = await api('Editor.appendBlockInPage', page.uuid, 'Plain');
+    const heading = await api('Editor.appendBlockInPage', page.uuid, '# Heading');
+    await api('Editor.setBlockIcon', heading.uuid, 'tabler-icon', 'scale');
+    await api('Editor.insertBatchBlock', heading.uuid, [{ content: 'Child' }]);
+    await request(fixture, 'navigate', { path: '#/page/Guides' });
+    const tree = await waitFor('heading guide', 5000, async () => {
+      const { nodes } = await request(fixture, 'tree', { visible: true });
+      return nodes.some(n => n.dataAttrs?.includes('data-guide-owner\x1f' + heading.uuid)) && nodes;
+    });
+    const center = n => n.rect.x + n.rect.width / 2;
+    const bullet = block => center(tree.find(n => n.identifier === 'dot-' + block.uuid));
+    assert.equal(bullet(heading), bullet(plain));
+    for (const guide of tree.filter(n => n.dataAttrs?.includes('data-guide-owner\x1f' + heading.uuid))) {
+      assert.equal(center(guide), bullet(plain));
+    }
+  }));
+
+test('long block drag previews stay compact next to the pointer', () =>
+  withApi(async ({ fixture, api }) => {
+    const page = await api('Editor.createPage', 'Preview', {}, { redirect: false });
+    const block = await api('Editor.appendBlockInPage', page.uuid, 'Long paragraph '.repeat(40));
+    const send = (op, args) => request(fixture, op, args);
+    await send('navigate', { path: '#/page/Preview' });
+    const dot = await waitFor('bullet', 5000, async () =>
+      (await send('tree', { visible: true, target: { identifier: 'dot-' + block.uuid } })).nodes[0]?.rect);
+    await send('drag', { x1: dot.x + 8, y1: dot.y + 8, x2: dot.x + 88, y2: dot.y + 40,
+      steps: 8, holdMs: 80, escape: true });
+    const preview = (await send('tree', { target: { identifier: 'drag-preview' } })).nodes[0].rect;
+    assert.equal(preview.width, 320);
+    assert.ok(preview.x > dot.x);
+  }));
+
 test('move a subtree through a long child list and drag it under another block', () =>
   withApi(async ({ fixture, api, state }) => {
     const send = (op, args) => request(fixture, op, args);
