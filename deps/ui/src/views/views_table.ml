@@ -1325,26 +1325,79 @@ let header_cell_id ?group_key inst (c : V.column) =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
-let fitted_label c row_uuid blk =
+let fitted_label ~asset_class inline c row_uuid blk =
   if c.V.c_id = "file" then
     let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
     if Asset_dom.is_image ext then "" else file_label ~row_uuid ~ext blk
   else
-  let value = fmt_cell_value c (cell_value blk c) in
-  if c.V.c_id = "block/title" && code_title blk then code_caption value
-  else if c.V.c_id <> "block/title" || not (String.contains value '[') then value
-  else
-    Edit_runs.runs value
-    |> List.map (fun (run : Edit_runs.run) ->
-         match run.kind with
-         | Plain -> run.text
-         | Atomic -> run.display
-         | Delim -> "")
-    |> String.concat ""
+    let cell = cell_value blk c in
+    let value = fmt_cell_value c cell in
+    match c.c_id, c.c_type with
+    | "block/title", _ when code_title blk -> code_caption value
+    | "block/title", _ when not asset_class -> inline (Some row_uuid) value
+    | _, ("default" | "url") when Option.is_some c.c_prop -> inline (Wr.ref_uuid cell) value
+    | _ -> value
 
-let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
-  let labels = all_row_uuids s |> List.filter_map (fun uuid ->
-    Option.map (fitted_label c uuid) (Hashtbl.find_opt s.blocks uuid)) in
+let fitted_labels (s : V.vstate) c ~current fit =
+  let repo = Runtime.repo () in
+  let cache = (Render_inline.repo_cache repo).c_uuid_meta in
+  let brackets = Settings_state.config_bool "ui/show-brackets?" ~default:true in
+  let full = Settings_state.config_bool "ui/show-full-blocks?" ~default:false in
+  let bracket label = if brackets then "[[" ^ label ^ "]]" else label in
+  let requested = Hashtbl.create 8 in
+  let inline miss self value =
+    (* Limit repeated expansion of shared targets as well as cycles. *)
+    let remaining = ref 128 in
+    let rec display refs value =
+      Edit_runs.runs value
+      |> List.map (fun (run : Edit_runs.run) ->
+           match run.kind with
+           | Plain -> run.text
+           | Delim -> ""
+           | Atomic when Edit_model.is_block_ref run || Edit_model.is_uuid_tag run.cls ->
+               let uuid = run.display in
+               if !remaining = 0 || List.mem uuid refs then ""
+               else begin
+                 decr remaining;
+                 match Hashtbl.find_opt cache uuid with
+                 | None ->
+                     if not (Hashtbl.mem requested uuid) then miss uuid run.text;
+                     run.text
+                 | Some meta when Edit_model.is_uuid_tag run.cls -> "#" ^ meta.title
+                 | Some meta when meta.is_page || meta.is_math -> bracket meta.title
+                 | Some meta ->
+                     let title = if full then meta.title else Render_inline.first_line meta.title in
+                     bracket (display (uuid :: refs) title)
+               end
+           | Atomic -> run.display)
+      |> String.concat "" in
+    display (Option.to_list self) value in
+  (* Offscreen rows can reveal further references after a batch resolves.
+     Only revisit those rows, and request a missing target at most once. *)
+  let rec collect ready rows =
+    let missing = Hashtbl.create 8 and retry = ref [] in
+    let ready = List.fold_left (fun ready uuid ->
+      match Hashtbl.find_opt s.blocks uuid with
+      | None -> ready
+      | Some block ->
+          let pending = ref false in
+          let miss id text = pending := true; Hashtbl.replace missing id text in
+          let label = fitted_label ~asset_class:s.asset_class (inline miss) c uuid block in
+          if !pending then (retry := uuid :: !retry; ready) else label :: ready) ready rows in
+    match !retry with
+    | [] -> fit ready
+    | rows ->
+        let titles = Hashtbl.fold (fun id text acc ->
+          Hashtbl.add requested id (); text :: acc) missing [] in
+        let open Promise_ext in
+        ignore ((let* () = Outliner_ops.prefetch_title_refs ~current repo titles in
+                 if current () then collect ready rows;
+                 Js.Promise.resolve ())
+                |> Views_db.catch_quiet)
+  in
+  collect [] (all_row_uuids s)
+
+let fitted_column_width ~apple (s : V.vstate) (c : V.column) labels =
   let font_family = Settings_state.application_font_family ~apple () in
   let measure = Platform.text_width ~font_family in
   match measure ~font_size:"0.875rem" [c.c_name], measure ~font_size:"1rem" labels with
@@ -1356,7 +1409,7 @@ let fitted_column_width ~apple (s : V.vstate) (c : V.column) =
       Some (max 40 (min 500 (content + 17)))
   | _ -> None
 
-(* Measure the complete tag result without expanding the viewport or its cache. *)
+(* Measure the complete result without expanding the viewport or its cache. *)
 let fit_rows inst (state : V.vstate) ~current fit =
   if not (V.more_object_rows inst state.data) then fit state
   else
@@ -1380,7 +1433,7 @@ let resize_handle ~start_resize inst (c : V.column) : t =
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
   (* Box pointer events do not include the platform click count. *)
-  let can_fit = match inst.V.kind with V.KQuery _ | V.KTagPage _ -> true | _ -> false in
+  let can_fit = match inst.V.kind with V.KQuery _ | V.KTagPage _ | V.KPropertyPage _ -> true | _ -> false in
   let fit_request = ref 0 in
   let last_click = ref None in
   let dragged = ref false in
@@ -1416,7 +1469,8 @@ let resize_handle ~start_resize inst (c : V.column) : t =
                 request = !fit_request && V.fetch_fresh inst gen && live.view_uuid = view
                 && live.table_resize = None && live.sized == s.sized in
               fit_rows inst s ~current (fun full ->
-                Option.iter (save (V.get inst)) (fitted_column_width ~apple full c))
+                fitted_labels full c ~current (fun labels ->
+                  Option.iter (save (V.get inst)) (fitted_column_width ~apple full c labels)))
           | _ -> last_click := Some (s.view_uuid, now)
         end
         else if resize.resize_preview = resize.resize_width then cancel ()
