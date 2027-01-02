@@ -6246,9 +6246,8 @@ let () =
                 Js.Promise.resolve ())))
     end
   in
-  (* Keep disclosures immediate on hosts without a motion preference. *)
-  if Host_platform.is_macos || Sys.win32 then
-    Platform_native.reduced_motion := Native_window.reduced_motion;
+  (* Wire native motion preference across macOS, Windows, and Linux (XDG portal). *)
+  Platform_native.reduced_motion := Native_window.reduced_motion;
     if not (Settings_window.is_child || capture_window) then
       Pane_driver_host.install
         { store = store_of; scene = (fun () -> Lui_host.scene (Option.get !host_cell));
