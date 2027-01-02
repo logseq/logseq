@@ -7,14 +7,16 @@ let failures = ref []
 let check name condition =
   if not condition then failures := name :: !failures
 
-let contains needle haystack =
+let index_of needle haystack =
   let n = String.length needle and h = String.length haystack in
   let rec loop i =
-    if i + n > h then false
-    else if String.sub haystack i n = needle then true
+    if i + n > h then None
+    else if String.sub haystack i n = needle then Some i
     else loop (i + 1)
   in
-  n = 0 || loop 0
+  if n = 0 then Some 0 else loop 0
+
+let contains needle haystack = Option.is_some (index_of needle haystack)
 
 let text_style ?(size = 16.) ?(strikethrough = false) content color =
   Text
@@ -32,6 +34,16 @@ let test_canvas prefix =
                { key = "edge"; x = 2.; y = 3.;
                  commands = [| Move_to { x = 1.; y = 2. }; Line_to { x = 3.; y = 4. } |];
                  stroke = "#ff0000"; stroke_width = 1.5 }
+           ; Canvas_layer
+               { key = "shapes"; x = 5.; y = 6.;
+                 shapes =
+                   [| Shape_circle { cx = 10.; cy = 12.; r = 4.; fill = Some "#00ff00"; stroke = Some "#111111"; stroke_width = 1. }
+                    ; Shape_rect { x = 1.; y = 2.; width = 20.; height = 10.; radius = 3.; fill = Some "#abcdef"; stroke = Some "#222222"; stroke_width = 1. }
+                    ; Shape_rect { x = 30.; y = 2.; width = 10.; height = 8.; radius = 0.; fill = None; stroke = Some "#333333"; stroke_width = 1.5 }
+                    ; Shape_line { x1 = 0.; y1 = 0.; x2 = 15.; y2 = 25.; stroke = "#0000ff"; stroke_width = 2. }
+                    ; Shape_path
+                        { commands = [| Move_to { x = 2.; y = 3. }; Line_to { x = 8.; y = 3. }; Line_to { x = 5.; y = 9. }; Close |]
+                        ; fill = Some "#fedcba"; stroke = Some "#444444"; stroke_width = 1. } |] }
            ; Canvas_node
                { key = "node"; x = 10.; y = 20.; measure = false;
                  child =
@@ -42,6 +54,8 @@ let test_canvas prefix =
                               { layout; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = Some "stretch"; background = Some "#eeeeee";
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false;
+                                hover_background = None; hover_border_color = None; hover_opacity = None;
+                                pressed_background = None; pressed_opacity = None; cursor = None;
                                 width = None; min_width = Some 500; max_width = None; height = None; min_height = Some 300; max_height = None;
                                 width_viewport = None; height_viewport = None; grow = None; shrink = None; flex_basis = None;
                                 children =
@@ -65,6 +79,17 @@ let test_canvas prefix =
       check "svg viewport" (contains "<svg" svg && contains "width=\"100\"" svg && contains "height=\"80\"" svg);
       check "canvas background" (contains "fill=\"#445566\"" svg);
       check "typed path serialized" (contains "<path" svg && contains "M2 4 L6 8" svg);
+      check "layer group transform" (contains "<g transform=\"translate(20 32)\">" svg);
+      check "layer circle serialized"
+        (contains "<circle cx=\"20\" cy=\"24\" r=\"8\" fill=\"#00ff00\" stroke=\"#111111\" stroke-width=\"2\"" svg);
+      check "layer rounded rect serialized"
+        (contains "<rect x=\"2\" y=\"4\" width=\"40\" height=\"20\" rx=\"6\" fill=\"#abcdef\" stroke=\"#222222\" stroke-width=\"2\"" svg);
+      check "layer crisp stroked rect serialized"
+        (contains "<rect x=\"60\" y=\"4\" width=\"20\" height=\"16\" fill=\"none\" stroke=\"#333333\" stroke-width=\"3\"/>" svg);
+      check "layer line serialized"
+        (contains "<line x1=\"0\" y1=\"0\" x2=\"30\" y2=\"50\" stroke=\"#0000ff\" stroke-width=\"4\" stroke-linecap=\"round\"/>" svg);
+      check "layer closed filled path serialized"
+        (contains "<path d=\"M4 6 L16 6 L10 18 Z\" fill=\"#fedcba\" stroke=\"#444444\" stroke-width=\"2\"" svg);
       check "viewport transform" (contains "translate(14 26)" svg);
       check "scaled stroke" (contains "stroke-width=\"3\"" svg);
       check "scaled text font serialized" (contains "font-size=\"32\"" svg && contains "font-weight=\"300\"" svg);
@@ -74,6 +99,221 @@ let test_canvas prefix =
       check "column scaled min dimensions reflected in container box"
         (contains "width=\"1000\" height=\"600\" fill=\"#eeeeee\"" svg);
       check "svg clipped to viewport" (contains "clip-path=\"url(#viewport)\"" svg);
+      (* Select, Popover, and Split SVG export coverage *)
+      let controls_canvas =
+        Canvas
+          { children =
+              [| Canvas_node
+                   { key = "select"; x = 0.; y = 0.; measure = false;
+                     child =
+                       Select
+                         { value = Some "high"; placeholder = "Priority"; label = Some "Priority";
+                           disabled = false;
+                           options =
+                             [| { opt_value = "low"; opt_label = "Low"; opt_icon = None; opt_disabled = false }
+                              ; { opt_value = "high"; opt_label = prefix ^ "High"; opt_icon = Some "flag"; opt_disabled = false } |];
+                           on_change = 1 } }
+               ; Canvas_node
+                   { key = "popover-open"; x = 0.; y = 40.; measure = false;
+                     child =
+                       Popover
+                         { open_ = true; side = Popover_below; align = Popover_start; offset = 4.;
+                           trigger = text_style (prefix ^ "Trigger") "#112233";
+                           content = text_style (prefix ^ "PopupBody") "#445566";
+                           on_dismiss = 2 } }
+               ; Canvas_node
+                   { key = "popover-closed"; x = 0.; y = 90.; measure = false;
+                     child =
+                       Popover
+                         { open_ = false; side = Popover_above; align = Popover_end; offset = 6.;
+                           trigger = text_style "ClosedTrigger" "#112233";
+                           content = text_style "HiddenBody" "#445566";
+                           on_dismiss = 3 } }
+               ; Canvas_node
+                   { key = "split"; x = 0.; y = 130.; measure = false;
+                     child =
+                       Split
+                         { sizing = Split_first_width 120; gap = 6; label = Some "Details";
+                           first = text_style (prefix ^ "LeftPane") "#112233";
+                           second = text_style (prefix ^ "RightPane") "#223344";
+                           on_resize = None } }
+               |];
+            background = None; offset_x = 0.; offset_y = 0.; scale = 1.;
+            pan_enabled = false; zoom_enabled = false; cursor = None;
+            on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+      in
+      let wrapped =
+        Split
+          { sizing = Split_fraction 0.3; gap = 4; label = None;
+            first = text_style "Sidebar" "#112233";
+            second =
+              Popover
+                { open_ = false; side = Popover_below; align = Popover_start; offset = 4.;
+                  trigger = controls_canvas;
+                  content = text_style "Ignored" "#112233";
+                  on_dismiss = 4 };
+            on_resize = None }
+      in
+      (match Host_export_svg.render ~width:400. ~height:300. wrapped with
+       | None -> check "canvas inside split+popover serializes" false
+       | Some controls_svg ->
+           check "select renders selected option label" (contains (prefix ^ "High") controls_svg);
+           check "open popover renders trigger and body"
+             (contains (prefix ^ "Trigger") controls_svg && contains (prefix ^ "PopupBody") controls_svg);
+           check "closed popover omits hidden content"
+             (contains "ClosedTrigger" controls_svg && not (contains "HiddenBody" controls_svg));
+           check "split renders both panes"
+             (contains (prefix ^ "LeftPane") controls_svg && contains (prefix ^ "RightPane") controls_svg));
+      (* Regression 1: find_canvas skips canvases inside closed popovers *)
+      let marker_canvas marker =
+        Canvas
+          { children =
+              [| Canvas_node { key = "m"; x = 0.; y = 0.; measure = false; child = text_style marker "#112233" } |];
+            background = None; offset_x = 0.; offset_y = 0.; scale = 1.;
+            pan_enabled = false; zoom_enabled = false; cursor = None;
+            on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+      in
+      let hidden_then_visible =
+        Column
+          { layout = None; gap = 0; padding = 0; padding_horizontal = None; padding_vertical = None;
+            main = None; cross = None; background = None; border_color = None;
+            border_width = 0; corner_radius = 0; shadow = false;
+            hover_background = None; hover_border_color = None; hover_opacity = None;
+            pressed_background = None; pressed_opacity = None; cursor = None;
+            width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None;
+            width_viewport = None; height_viewport = None; grow = None; shrink = None; flex_basis = None;
+            children =
+              [| Popover
+                   { open_ = false; side = Popover_below; align = Popover_start; offset = 4.;
+                     trigger = text_style "ClosedHost" "#112233";
+                     content = marker_canvas (prefix ^ "HiddenCanvas");
+                     on_dismiss = 5 }
+               ; marker_canvas (prefix ^ "VisibleCanvas") |] }
+      in
+      (match Host_export_svg.render ~width:200. ~height:120. hidden_then_visible with
+       | None -> check "visible canvas after closed popover exports" false
+       | Some svg ->
+           check "closed popover canvas is skipped in favor of visible canvas"
+             (contains (prefix ^ "VisibleCanvas") svg && not (contains (prefix ^ "HiddenCanvas") svg)));
+      let only_closed_canvas =
+        Popover
+          { open_ = false; side = Popover_below; align = Popover_start; offset = 4.;
+            trigger = text_style "ClosedOnly" "#112233";
+            content = marker_canvas (prefix ^ "OnlyHidden");
+            on_dismiss = 6 }
+      in
+      check "canvas solely inside closed popover is not exported"
+        (Host_export_svg.render ~width:200. ~height:120. only_closed_canvas = None);
+      let open_popover_canvas =
+        Popover
+          { open_ = true; side = Popover_below; align = Popover_start; offset = 4.;
+            trigger = text_style "OpenHost" "#112233";
+            content = marker_canvas (prefix ^ "OpenCanvas");
+            on_dismiss = 7 }
+      in
+      (match Host_export_svg.render ~width:200. ~height:120. open_popover_canvas with
+       | None -> check "canvas inside open popover exports" false
+       | Some svg -> check "open popover canvas content exported" (contains (prefix ^ "OpenCanvas") svg));
+      (* Regression 4: split panes constrain layout width and clip paint to allocated rectangles *)
+      let clipped_split_canvas =
+        let wide_first =
+          Column
+            { layout = None; gap = 0; padding = 0; padding_horizontal = None; padding_vertical = None;
+              main = None; cross = None; background = Some "#eeeeee"; border_color = None;
+              border_width = 0; corner_radius = 0; shadow = false;
+              hover_background = None; hover_border_color = None; hover_opacity = None;
+              pressed_background = None; pressed_opacity = None; cursor = None;
+              width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
+              shrink = None;
+              children = [| text_style "VeryLongFirstPaneLabelThatExceedsAllocatedSplitWidth" "#112233" |] }
+        in
+        let nested_split =
+          Split
+            { sizing = Split_first_width 120; gap = 4; label = None;
+              first =
+                Split
+                  { sizing = Split_fraction 0.5; gap = 4; label = None;
+                    first = text_style "NestedA" "#112233";
+                    second = text_style "NestedB" "#223344";
+                    on_resize = None };
+              second = text_style "OuterRight" "#334455";
+              on_resize = None }
+        in
+        Canvas
+          { children =
+              [| Canvas_node
+                   { key = "overflow-split"; x = 0.; y = 0.; measure = false;
+                     child =
+                       Split
+                         { sizing = Split_first_width 100; gap = 4; label = None;
+                           first = wide_first;
+                           second = text_style "ShortRight" "#223344";
+                           on_resize = None } }
+               ; Canvas_node { key = "nested-split"; x = 0.; y = 40.; measure = false; child = nested_split } |];
+            background = None; offset_x = 0.; offset_y = 0.; scale = 1.;
+            pan_enabled = false; zoom_enabled = false; cursor = None;
+            on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+      in
+      (match Host_export_svg.render ~width:400. ~height:200. clipped_split_canvas with
+       | None -> check "clipped split canvas exports" false
+       | Some split_svg ->
+           check "first pane clip path bounds width to 100"
+             (contains "<clipPath id=\"clip-1\"><rect x=\"0\" y=\"0\" width=\"100\"" split_svg);
+           check "second pane clip path starts after first pane and gap (104)"
+             (contains "<clipPath id=\"clip-2\"><rect x=\"104\" y=\"0\"" split_svg);
+           check "first pane column box width is constrained to 100"
+             (contains "<g clip-path=\"url(#clip-1)\"><rect x=\"0\" y=\"0\" width=\"100\"" split_svg
+              && contains "fill=\"#eeeeee\"" split_svg);
+           check "second pane is wrapped in its own clip group"
+             (contains "<g clip-path=\"url(#clip-2)\"><text x=\"104\"" split_svg);
+           check "nested split inside 120px pane splits remaining 116px into two 58px clips"
+             (contains "<clipPath id=\"clip-4\"><rect x=\"0\" y=\"40\" width=\"58\"" split_svg
+              && contains "<clipPath id=\"clip-5\"><rect x=\"62\" y=\"40\" width=\"58\"" split_svg));
+      (* Regression 5: open popovers paint as overlays after later siblings inside viewport clip *)
+      let overlay_order_canvas =
+        Canvas
+          { children =
+              [| Canvas_node
+                   { key = "col"; x = 0.; y = 0.; measure = false;
+                     child =
+                       Column
+                         { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
+                           main = None; cross = None; background = None; border_color = None;
+                           border_width = 0; corner_radius = 0; shadow = false;
+                           hover_background = None; hover_border_color = None; hover_opacity = None;
+                           pressed_background = None; pressed_opacity = None; cursor = None;
+                           width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
+                           shrink = None;
+                           children =
+                             [| Popover
+                                  { open_ = true; side = Popover_below; align = Popover_start; offset = 4.;
+                                    trigger = text_style (prefix ^ "PopTrigger") "#112233";
+                                    content =
+                                      Popover
+                                        { open_ = true; side = Popover_right; align = Popover_start; offset = 4.;
+                                          trigger = text_style (prefix ^ "OuterCard") "#445566";
+                                          content = text_style (prefix ^ "NestedCard") "#778899";
+                                          on_dismiss = 9 };
+                                    on_dismiss = 8 }
+                              ; Button
+                                  { label = prefix ^ "LaterButton"; on_press = 10; on_navigate = None;
+                                    navigation_target = false; variant = Primary; icon = None;
+                                    children = [||] } |] } } |];
+            background = None; offset_x = 0.; offset_y = 0.; scale = 1.;
+            pan_enabled = false; zoom_enabled = false; cursor = None;
+            on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+      in
+      (match Host_export_svg.render ~width:400. ~height:300. overlay_order_canvas with
+       | None -> check "overlay order canvas exports" false
+       | Some order_svg ->
+           let idx s = index_of s order_svg in
+           let ordered =
+             match idx (prefix ^ "PopTrigger"), idx (prefix ^ "LaterButton"),
+                   idx (prefix ^ "OuterCard"), idx (prefix ^ "NestedCard"), idx "</g>\n</svg>" with
+             | Some t, Some b, Some o, Some n, Some e -> t < b && b < o && o < n && n < e
+             | _ -> false
+           in
+           check "open popover and nested popover render above later sibling inside viewport clip" ordered);
       if !failures <> [] then begin
         prerr_endline svg;
         List.iter (fun failure -> prerr_endline ("FAILED: " ^ failure)) !failures;
@@ -86,7 +326,10 @@ let mk_column ?(gap = 0) ?(padding = 0) ?width ?min_width ?max_width ?height ?mi
   Column
     { layout = None; gap; padding; padding_horizontal = None; padding_vertical = None
     ; main = None; cross = None; background; border_color = None; border_width = 0
-    ; corner_radius = 0; shadow = false; width; min_width; max_width; height; min_height
+    ; corner_radius = 0; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
+    ; width; min_width; max_width; height; min_height
     ; max_height; width_viewport = None; height_viewport = None; grow = None; shrink = None
     ; flex_basis = None; children }
 
@@ -95,7 +338,10 @@ let mk_row ?(gap = 0) ?(padding = 0) ?width ?min_width ?max_width ?height ?min_h
   Row
     { gap; padding; padding_horizontal = None; padding_vertical = None
     ; main = None; cross = None; background; border_color = None; border_width = 0
-    ; corner_radius = 0; shadow = false; width; min_width; max_width; height; min_height
+    ; corner_radius = 0; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
+    ; width; min_width; max_width; height; min_height
     ; max_height; width_viewport = None; height_viewport = None; grow = None; shrink = None
     ; flex_basis = None; flex_wrap = false; children }
 
@@ -114,16 +360,19 @@ let wrap_canvas child =
     ; pan_enabled = false; zoom_enabled = false; cursor = None; on_pointer = None
     ; on_wheel = None; on_viewport = None; on_measure = None }
 
-let index_of needle haystack =
-  let n = String.length needle and h = String.length haystack in
-  let rec loop i =
-    if i + n > h then None
-    else if String.sub haystack i n = needle then Some i
-    else loop (i + 1)
-  in
-  if n = 0 then Some 0 else loop 0
-
 let test_constrained_stacks () =
+  let dot = Circle { diameter = 20; fill = "#112233"; stroke = None; stroke_width = 0. } in
+  let split =
+    Split { sizing = Split_fraction 0.5; gap = 4; label = None;
+            first = dot; second = dot; on_resize = None }
+  in
+  let wide = wrap_canvas (mk_column ~width:400 [| split |]) in
+  (match Host_export_svg.render ~width:400. ~height:100. wide with
+   | None -> check "split in a wide column renders" false
+   | Some svg ->
+       check "fractional panes share the column width after subtracting the gap"
+         (contains "<rect x=\"0\" y=\"0\" width=\"198\"" svg
+          && contains "<rect x=\"202\" y=\"0\" width=\"198\"" svg));
   (* 1. Nested maxHeight-capped column followed by a sibling: overflowing second
         label must not overlap the sibling at y=24. *)
   let capped_col_tree =

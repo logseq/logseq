@@ -142,6 +142,539 @@ let plugin_viewport_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value state)
 
+let select_probe application scheduler =
+  let scope = Signal.scope "plugin-select-probe" in
+  let context = Lui_ui.context application scope in
+  let options =
+    [| { Plugin_ui.opt_value = "todo"; opt_label = "Todo"; opt_icon = Some "circle"; opt_disabled = false }
+     ; { Plugin_ui.opt_value = "active"; opt_label = "Active"; opt_icon = Some "check"; opt_disabled = false }
+     ; { Plugin_ui.opt_value = "locked"; opt_label = "Locked"; opt_icon = None; opt_disabled = true } |]
+  in
+  let make ?(value = None) ?(placeholder = "Pick status") ?(disabled = false) ?(slot = 11) () =
+    Plugin_ui.Select
+      { value; placeholder; label = Some "Status"; disabled; options; on_change = slot }
+  in
+  let tree = make () in
+  let state = Signal.state scheduler tree in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let update next =
+    Signal.set state next;
+    ignore (Lui_runtime.flush application)
+  in
+  let fire_event ev =
+    ignore (Lui_runtime.dispatch application ev);
+    ignore (Lui_runtime.flush application);
+    Host.drain ()
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let select_id =
+    match collect_kind Lui_protocol.Select root [] with
+    | [id] -> id
+    | _ -> failwith "select probe: expected one Select node"
+  in
+  check "select initial text is empty when value unset"
+    (prop_of select_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue ""));
+  check "select placeholder set"
+    (prop_of select_id Lui_protocol.PlaceholderValue = Some (Lui_protocol.StringValue "Pick status"));
+  check "select accessibility label set"
+    (prop_of select_id Lui_protocol.AccessibilityLabel = Some (Lui_protocol.StringValue "Status"));
+  check "select menu initially closed"
+    (collect_kind Lui_protocol.DropdownMenu root [] = []);
+  check "select value/placeholder/disabled changes preserve structural fingerprint"
+    (Plugin_surface_view.fingerprint_string tree
+     = Plugin_surface_view.fingerprint_string (make ~value:(Some "active") ~placeholder:"Other" ~disabled:true ()));
+  fire_event (Lui_protocol.Press select_id);
+  let menu_id =
+    match collect_kind Lui_protocol.DropdownMenu root [] with
+    | [id] -> id
+    | _ -> failwith "select probe: expected DropdownMenu after pressing Select"
+  in
+  let items = List.rev (collect_kind Lui_protocol.MenuItem menu_id []) in
+  check "select menu renders all option items" (List.length items = 3);
+  let item_active = List.nth items 1 in
+  let item_locked = List.nth items 2 in
+  check "select option icon mapped to app icon"
+    (prop_of item_active Lui_protocol.InlineIconName = Some (Lui_protocol.StringValue "app:check"));
+  check "select disabled option disables menu item"
+    (prop_of item_locked Lui_protocol.Enabled = Some (Lui_protocol.BoolValue false));
+  fire_event (Lui_protocol.Press item_active);
+  check "selecting option dispatches value payload and closes menu"
+    (!dispatched = [11, Json.Object ["value", Json.String "active"]]
+     && collect_kind Lui_protocol.DropdownMenu root [] = []);
+  update (make ~value:(Some "active") ~slot:19 ());
+  check "updating selected value preserves Select node identity"
+    (collect_kind Lui_protocol.Select root [] = [select_id]);
+  check "updating selected value updates trigger text in place"
+    (prop_of select_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Active"));
+  (* Reopen and verify slot refresh + disabled closing *)
+  fire_event (Lui_protocol.Press select_id);
+  let menu_id2 =
+    match collect_kind Lui_protocol.DropdownMenu root [] with
+    | [id] -> id
+    | _ -> failwith "select probe: expected DropdownMenu on reopen"
+  in
+  let items2 = List.rev (collect_kind Lui_protocol.MenuItem menu_id2 []) in
+  check "selected option reflects current value"
+    (prop_of (List.nth items2 1) Lui_protocol.Selected = Some (Lui_protocol.BoolValue true));
+  update (make ~value:(Some "active") ~disabled:true ~slot:19 ());
+  check "disabling select preserves identity, disables trigger, and closes open menu"
+    (collect_kind Lui_protocol.Select root [] = [select_id]
+     && prop_of select_id Lui_protocol.Enabled = Some (Lui_protocol.BoolValue false)
+     && collect_kind Lui_protocol.DropdownMenu root [] = []);
+  update (make ~value:(Some "active") ~disabled:false ~slot:19 ());
+  check "re-enabling select after disable keeps menu closed until pressed again"
+    (collect_kind Lui_protocol.Select root [] = [select_id]
+     && prop_of select_id Lui_protocol.Enabled = Some (Lui_protocol.BoolValue true)
+     && collect_kind Lui_protocol.DropdownMenu root [] = []);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
+let popover_probe application scheduler =
+  let scope = Signal.scope "plugin-popover-probe" in
+  let context = Lui_ui.context application scope in
+  let make ~open_ ~content ?(slot = 42) () =
+    Plugin_ui.Column
+      { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
+        main = None; cross = None; background = None; border_color = None;
+        border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
+        width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
+        shrink = None;
+        children =
+          [| Plugin_ui.Popover
+               { open_; side = Plugin_ui.Popover_right; align = Plugin_ui.Popover_center; offset = 8.;
+                 trigger =
+                   Plugin_ui.Button
+                     { label = "Trigger"; on_press = 1; on_navigate = None;
+                       navigation_target = false; variant = Plugin_ui.Default;
+                       icon = None; children = [||] };
+                 content; on_dismiss = slot } |] }
+  in
+  let body_a text =
+    Plugin_ui.Column
+      { layout = None; gap = 2; padding = 0; padding_horizontal = None; padding_vertical = None;
+        main = None; cross = None; background = None; border_color = None;
+        border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
+        width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
+        shrink = None; children = [| probe_text text |] }
+  in
+  let body_b =
+    Plugin_ui.Row
+      { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
+        main = None; cross = None; background = None; border_color = None;
+        border_width = 0; corner_radius = 0; shadow = false;
+        hover_background = None; hover_border_color = None; hover_opacity = None;
+        pressed_background = None; pressed_opacity = None; cursor = None;
+        width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
+        shrink = None; flex_wrap = false;
+        children = [| probe_text "alpha"; probe_text "beta" |] }
+  in
+  let initial = make ~open_:false ~content:(body_a "initial") () in
+  check "popover open and content changes keep enclosing structural fingerprint stable"
+    (Plugin_surface_view.fingerprint_string initial
+     = Plugin_surface_view.fingerprint_string (make ~open_:true ~content:body_b ()));
+  let state = Signal.state scheduler initial in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let update next =
+    Signal.set state next;
+    ignore (Lui_runtime.flush application)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let trigger_id =
+    match collect_kind Lui_protocol.Button root [] with
+    | [id] -> id
+    | _ -> failwith "popover probe: expected one trigger Button"
+  in
+  check "closed popover mounts no Popover node"
+    (collect_kind Lui_protocol.Popover root [] = []);
+  update (make ~open_:true ~content:(body_a "initial") ());
+  check "opening popover does not remount trigger"
+    (collect_kind Lui_protocol.Button root [] = [trigger_id]);
+  let popover_id =
+    match collect_kind Lui_protocol.Popover root [] with
+    | [id] -> id
+    | _ -> failwith "popover probe: expected one Popover node when open"
+  in
+  check "popover anchor side/align/offset reach LUI props"
+    (prop_of popover_id Lui_protocol.AnchorValue = Some (Lui_protocol.StringValue "right")
+     && prop_of popover_id Lui_protocol.AnchorAlignmentValue = Some (Lui_protocol.StringValue "center")
+     && prop_of popover_id Lui_protocol.AnchorOffset = Some (Lui_protocol.FloatValue 8.));
+  let content_text_id =
+    match collect_kind Lui_protocol.Text popover_id [] with
+    | [id] -> id
+    | _ -> failwith "popover probe: expected content Text node"
+  in
+  update (make ~open_:true ~content:(body_a "updated") ~slot:99 ());
+  check "updating popover content value keeps trigger, popover, and content mounted"
+    (collect_kind Lui_protocol.Button root [] = [trigger_id]
+     && collect_kind Lui_protocol.Popover root [] = [popover_id]
+     && collect_kind Lui_protocol.Text popover_id [] = [content_text_id]
+     && runtime_texts application popover_id = ["updated"]);
+  update (make ~open_:true ~content:body_b ~slot:99 ());
+  check "changing popover content structure reconciles body without remounting trigger or popover"
+    (collect_kind Lui_protocol.Button root [] = [trigger_id]
+     && collect_kind Lui_protocol.Popover root [] = [popover_id]
+     && runtime_texts application popover_id = ["alpha"; "beta"]);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Dismiss popover_id));
+  ignore (Lui_runtime.flush application);
+  check "popover dismiss dispatches latest onDismiss slot"
+    (!dispatched = [99, Json.Null]);
+  update (make ~open_:false ~content:body_b ~slot:99 ());
+  check "closing popover unmounts Popover while preserving trigger"
+    (collect_kind Lui_protocol.Popover root [] = []
+     && collect_kind Lui_protocol.Button root [] = [trigger_id]);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
+let split_probe application scheduler =
+  let scope = Signal.scope "plugin-split-probe" in
+  let context = Lui_ui.context application scope in
+  let make sizing ?(slot = 77) first second =
+    Plugin_ui.Split
+      { sizing; gap = 8; label = Some "Workspace split"; first; second; on_resize = Some slot }
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  (* Fraction sizing mode *)
+  let initial = make (Plugin_ui.Split_fraction 0.4) (probe_text "left") (probe_text "right") in
+  check "split sizing value changes preserve structural fingerprint"
+    (Plugin_surface_view.fingerprint_string initial
+     = Plugin_surface_view.fingerprint_string
+         (make (Plugin_ui.Split_fraction 0.65) (probe_text "left2") (probe_text "right2")));
+  let state = Signal.state scheduler initial in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let split_id =
+    match collect_kind Lui_protocol.Split root [] with
+    | [id] -> id
+    | _ -> failwith "split probe: expected one Split node"
+  in
+  let child_texts = List.rev (collect_kind Lui_protocol.Text split_id []) in
+  check "split mounts both panes with gap, label, and fraction sizing"
+    (List.length child_texts = 2
+     && prop_of split_id Lui_protocol.Gap = Some (Lui_protocol.IntValue 8)
+     && prop_of split_id Lui_protocol.AccessibilityLabel = Some (Lui_protocol.StringValue "Workspace split")
+     && prop_of split_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.4)
+     && prop_of split_id Lui_protocol.FirstPaneWidth = None);
+  Signal.set state (make (Plugin_ui.Split_fraction 0.65) ~slot:81 (probe_text "left-updated") (probe_text "right-updated"));
+  ignore (Lui_runtime.flush application);
+  check "split fraction update keeps split and child panes mounted"
+    (collect_kind Lui_protocol.Split root [] = [split_id]
+     && List.rev (collect_kind Lui_protocol.Text split_id []) = child_texts
+     && prop_of split_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.65)
+     && runtime_texts application split_id = ["left-updated"; "right-updated"]);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_id, 0.72)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_id, 0.0)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_id, 1.0)));
+  ignore (Lui_runtime.flush application);
+  check "split fraction resize dispatches clamped fraction payload to latest slot"
+    (List.rev !dispatched
+     = [ 81, Json.Object ["fraction", Json.Number 0.72]
+       ; 81, Json.Object ["fraction", Json.Number 0.05]
+       ; 81, Json.Object ["fraction", Json.Number 0.95] ]);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state);
+  (* First_width sizing mode *)
+  let scope_px = Signal.scope "plugin-split-px-probe" in
+  let context_px = Lui_ui.context application scope_px in
+  let initial_px = make (Plugin_ui.Split_first_width 240) ~slot:88 (probe_text "nav") (probe_text "body") in
+  let state_px = Signal.state scheduler initial_px in
+  let dispatched_px = ref [] in
+  let dispatch_px ~slot ~args = dispatched_px := (slot, args) :: !dispatched_px in
+  let root_px =
+    Lui_elements.mount context_px
+      (Plugin_surface_view.render_signaled dispatch_px (Signal.value state_px) [] initial_px)
+  in
+  Signal.mount scope_px;
+  ignore (Lui_runtime.flush application);
+  let split_px_id =
+    match collect_kind Lui_protocol.Split root_px [] with
+    | [id] -> id
+    | _ -> failwith "split probe: expected pixel Split node"
+  in
+  check "split firstWidth sets FirstPaneWidth"
+    (prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 240.)
+     && prop_of split_px_id Lui_protocol.ProgressValue = None);
+  Signal.set state_px (make (Plugin_ui.Split_first_width 320) ~slot:88 (probe_text "nav") (probe_text "body"));
+  ignore (Lui_runtime.flush application);
+  check "split firstWidth update keeps node mounted"
+    (collect_kind Lui_protocol.Split root_px [] = [split_px_id]
+     && prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 320.));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_px_id, 280.6)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_px_id, 12.)));
+  ignore (Lui_runtime.flush application);
+  check "split firstWidth resize dispatches rounded clamped integer payload"
+    (List.rev !dispatched_px
+     = [ 88, Json.Object ["firstWidth", Json.Number 281.]
+       ; 88, Json.Object ["firstWidth", Json.Number 40.] ]);
+  (* scale_node check for Split and Popover *)
+  (match Plugin_surface_view.scale_node 2. initial_px with
+   | Plugin_ui.Split { sizing = Split_first_width 480; gap = 16; _ } -> ()
+   | _ -> failwith "split scale_node should scale firstWidth and gap");
+  (match Plugin_surface_view.scale_node 2. initial with
+   | Plugin_ui.Split { sizing = Split_fraction 0.4; gap = 16; _ } -> ()
+   | _ -> failwith "split scale_node should preserve fraction");
+  Signal.dispose_scope scope_px;
+  Lui_runtime.drop_subtree application root_px;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state_px)
+
+let zoomed_canvas_controls_probe application scheduler =
+  let scope = Signal.scope "plugin-zoomed-controls-probe" in
+  let context = Lui_ui.context application scope in
+  let sized_text size content =
+    Plugin_ui.Text
+      { content;
+        style = { probe_style with size = Some size; line_height = Some 20. } }
+  in
+  let make_canvas ~split_width ~split_fraction ~pop_content () =
+    Plugin_ui.Canvas
+      { children =
+          [| Plugin_ui.Canvas_node
+               { key = "split-px"; x = 0.; y = 0.; measure = false;
+                 child =
+                   Plugin_ui.Split
+                     { sizing = Plugin_ui.Split_first_width split_width; gap = 6; label = Some "ZoomPx";
+                       first = sized_text 14. "L"; second = sized_text 14. "R"; on_resize = Some 91 } }
+           ; Plugin_ui.Canvas_node
+               { key = "split-frac"; x = 0.; y = 40.; measure = false;
+                 child =
+                   Plugin_ui.Split
+                     { sizing = Plugin_ui.Split_fraction split_fraction; gap = 4; label = Some "ZoomFrac";
+                       first = sized_text 14. "FL"; second = sized_text 14. "FR"; on_resize = Some 92 } }
+           ; Plugin_ui.Canvas_node
+               { key = "pop"; x = 0.; y = 80.; measure = false;
+                 child =
+                   Plugin_ui.Popover
+                     { open_ = true; side = Plugin_ui.Popover_below; align = Plugin_ui.Popover_start; offset = 4.;
+                       trigger = sized_text 16. "Trigger";
+                       content = pop_content;
+                       on_dismiss = 93 } } |];
+        background = None; offset_x = 0.; offset_y = 0.; scale = 2.;
+        pan_enabled = false; zoom_enabled = false; cursor = None;
+        on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+  in
+  let initial = make_canvas ~split_width:240 ~split_fraction:0.4 ~pop_content:(sized_text 16. "Body-1") () in
+  let state = Signal.state scheduler initial in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let find_split label =
+    collect_kind Lui_protocol.Split root []
+    |> List.find (fun id ->
+         prop_of id Lui_protocol.AccessibilityLabel = Some (Lui_protocol.StringValue label))
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  (* Regression 2: zoomed canvas scales Split_first_width in lens and unscales resize callback *)
+  let split_px_id = find_split "ZoomPx" in
+  let split_frac_id = find_split "ZoomFrac" in
+  check "zoomed canvas scales initial Split_first_width and gap by 2x"
+    (prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 480.)
+     && prop_of split_px_id Lui_protocol.Gap = Some (Lui_protocol.IntValue 12));
+  check "zoomed canvas leaves Split_fraction unscaled"
+    (prop_of split_frac_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.4));
+  (* Regression 3: zoomed canvas scales Popover body alongside trigger and offset *)
+  let popover_id =
+    match collect_kind Lui_protocol.Popover root [] with
+    | [id] -> id
+    | _ -> failwith "zoomed controls probe: expected one Popover"
+  in
+  check "zoomed canvas scales popover anchor offset"
+    (prop_of popover_id Lui_protocol.AnchorOffset = Some (Lui_protocol.FloatValue 8.));
+  let pop_body_text_id =
+    match collect_kind Lui_protocol.Text popover_id [] with
+    | [id] -> id
+    | _ -> failwith "zoomed controls probe: expected one Text inside Popover"
+  in
+  let trigger_text_id =
+    collect_kind Lui_protocol.Text root []
+    |> List.find (fun id -> prop_of id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Trigger"))
+  in
+  check "zoomed canvas scales both trigger and popover body font size to 32px"
+    (prop_of trigger_text_id Lui_protocol.FontSize = Some (Lui_protocol.StringValue "32px")
+     && prop_of pop_body_text_id Lui_protocol.FontSize = Some (Lui_protocol.StringValue "32px")
+     && prop_of pop_body_text_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Body-1"));
+  (* Live updates while mounted at 2x zoom *)
+  Signal.set state (make_canvas ~split_width:300 ~split_fraction:0.6 ~pop_content:(sized_text 16. "Body-2") ());
+  ignore (Lui_runtime.flush application);
+  check "zoomed canvas live update scales updated Split_first_width to 600 and preserves node"
+    (find_split "ZoomPx" = split_px_id
+     && prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 600.)
+     && prop_of split_frac_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.6));
+  check "zoomed canvas live popover body text update preserves scaled font size and node identity"
+    (collect_kind Lui_protocol.Text popover_id [] = [pop_body_text_id]
+     && prop_of pop_body_text_id Lui_protocol.FontSize = Some (Lui_protocol.StringValue "32px")
+     && prop_of pop_body_text_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Body-2"));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_px_id, 640.)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_frac_id, 0.7)));
+  ignore (Lui_runtime.flush application);
+  check "zoomed canvas split resize converts rendered firstWidth back to canvas units and keeps fraction"
+    (List.rev !dispatched
+     = [ 91, Json.Object ["firstWidth", Json.Number 320.]
+       ; 92, Json.Object ["fraction", Json.Number 0.7] ]);
+  (* Structural update to popover body at 2x zoom, including nested Split_first_width *)
+  dispatched := [];
+  let nested_body =
+    Plugin_ui.Split
+      { sizing = Plugin_ui.Split_first_width 100; gap = 4; label = Some "PopSplit";
+        first = sized_text 20. "NestedLeft"; second = sized_text 14. "NestedRight";
+        on_resize = Some 94 }
+  in
+  Signal.set state (make_canvas ~split_width:300 ~split_fraction:0.6 ~pop_content:nested_body ());
+  ignore (Lui_runtime.flush application);
+  check "structural popover body update preserves popover node and scales nested split & text"
+    (collect_kind Lui_protocol.Popover root [] = [popover_id]);
+  let nested_split_id =
+    match collect_kind Lui_protocol.Split popover_id [] with
+    | [id] -> id
+    | _ -> failwith "zoomed controls probe: expected nested Split inside Popover"
+  in
+  let nested_texts = List.rev (collect_kind Lui_protocol.Text popover_id []) in
+  check "nested split and text inside zoomed popover body receive 2x scale"
+    (prop_of nested_split_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 200.)
+     && prop_of nested_split_id Lui_protocol.Gap = Some (Lui_protocol.IntValue 8)
+     && List.length nested_texts = 2
+     && prop_of (List.nth nested_texts 0) Lui_protocol.FontSize = Some (Lui_protocol.StringValue "40px")
+     && prop_of (List.nth nested_texts 1) Lui_protocol.FontSize = Some (Lui_protocol.StringValue "28px"));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (nested_split_id, 260.)));
+  ignore (Lui_runtime.flush application);
+  check "nested split inside zoomed popover unscales resize width back to canvas units"
+    (!dispatched = [94, Json.Object ["firstWidth", Json.Number 130.]]);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
+let controls_broker_probe () =
+  let broker = Plugin_broker.create () in
+  let id = success (plugin_id "controls-broker-probe") in
+  let session = Plugin_broker.open_session broker id [Editor_command] in
+  let invocation =
+    Plugin_broker.begin_invocation broker session
+      { Plugin_broker.get_editing_context = (fun () -> Ui_task.resolve (Error Unsupported))
+      ; current = (fun () -> true) }
+  in
+  let desc =
+    success (Plugin_protocol.surface_descriptor
+      (Json.Object ["key", Json.String "p"; "title", Json.String "P"; "kind", Json.String "pane"]))
+  in
+  ignore (success (task (Plugin_broker.dispatch broker session invocation (Register_surface desc))));
+  let remote_img = Json.Object ["type", Json.String "image"; "url", Json.String "https://blocked.example/a.png"] in
+  let text_ok = Json.Object ["type", Json.String "text"; "content", Json.String "ok"] in
+  let cb slot = Json.Object ["slot", Json.Number slot] in
+  let popover_with_blocked_content =
+    Json.Object
+      [ "type", Json.String "popover"; "open", Json.Bool true
+      ; "trigger", text_ok; "content", remote_img; "onDismiss", cb 1. ]
+  in
+  let split_with_blocked_second =
+    Json.Object
+      [ "type", Json.String "split"; "first", text_ok; "second", remote_img ]
+  in
+  check "broker rejects ungranted image inside popover content"
+    (task (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("p", popover_with_blocked_content)))
+     = Error Invalid_request);
+  check "broker rejects ungranted image inside split pane"
+    (task (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("p", split_with_blocked_second)))
+     = Error Invalid_request);
+  let valid_tree =
+    Json.Object
+      [ "type", Json.String "split"
+      ; "fraction", Json.Number 0.35
+      ; "first", Json.Object
+          [ "type", Json.String "select"
+          ; "value", Json.String "a"
+          ; "options", Json.Array [| Json.Object ["value", Json.String "a"; "label", Json.String "A"] |]
+          ; "onChange", cb 2. ]
+      ; "second", Json.Object
+          [ "type", Json.String "popover"
+          ; "open", Json.Bool false
+          ; "trigger", text_ok
+          ; "content", text_ok
+          ; "onDismiss", cb 3. ] ]
+  in
+  check "broker accepts valid select/popover/split tree"
+    (task (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("p", valid_tree)))
+     = Ok Ui_tree_updated);
+  Plugin_broker.close_session broker session
+
 let wheel_registration_probe application scheduler =
   let scope = Signal.scope "wheel-registration-probe" in
   let context = Lui_ui.context application scope in
@@ -337,6 +870,12 @@ let math_render_probe application scheduler =
                          ; border_width = 0
                          ; corner_radius = 0
                          ; shadow = false
+                         ; hover_background = None
+                         ; hover_border_color = None
+                         ; hover_opacity = None
+                         ; pressed_background = None
+                         ; pressed_opacity = None
+                         ; cursor = None
                          ; width = None
                          ; min_width = None
                          ; max_width = None
@@ -370,6 +909,404 @@ let math_render_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+let hover_styles_probe application scheduler =
+  let base_column ?hover_background ?hover_border_color ?hover_opacity
+      ?pressed_background ?pressed_opacity ?cursor children =
+    Plugin_ui.Column
+      { layout = None
+      ; gap = 4
+      ; padding = 8
+      ; padding_horizontal = None
+      ; padding_vertical = None
+      ; main = None
+      ; cross = None
+      ; background = Some "#101010"
+      ; border_color = Some "#202020"
+      ; border_width = 1
+      ; corner_radius = 6
+      ; shadow = false
+      ; hover_background
+      ; hover_border_color
+      ; hover_opacity
+      ; pressed_background
+      ; pressed_opacity
+      ; cursor
+      ; width = None
+      ; min_width = None
+      ; max_width = None
+      ; height = None
+      ; min_height = None
+      ; max_height = None
+      ; width_viewport = None
+      ; height_viewport = None
+      ; grow = None
+      ; shrink = None
+      ; flex_basis = None
+      ; children }
+  in
+  let base_row ?hover_background ?hover_border_color ?hover_opacity
+      ?pressed_background ?pressed_opacity ?cursor children =
+    Plugin_ui.Row
+      { gap = 4
+      ; padding = 8
+      ; padding_horizontal = None
+      ; padding_vertical = None
+      ; main = None
+      ; cross = None
+      ; background = Some "#101010"
+      ; border_color = Some "#202020"
+      ; border_width = 1
+      ; corner_radius = 6
+      ; shadow = false
+      ; hover_background
+      ; hover_border_color
+      ; hover_opacity
+      ; pressed_background
+      ; pressed_opacity
+      ; cursor
+      ; width = None
+      ; min_width = None
+      ; max_width = None
+      ; height = None
+      ; min_height = None
+      ; max_height = None
+      ; width_viewport = None
+      ; height_viewport = None
+      ; grow = None
+      ; shrink = None
+      ; flex_basis = None
+      ; flex_wrap = false
+      ; children }
+  in
+  let styled_row =
+    base_row
+      ~hover_background:"#223344"
+      ~hover_border_color:"border"
+      ~hover_opacity:0.9
+      ~pressed_background:"secondary"
+      ~pressed_opacity:0.7
+      ~cursor:`text
+      [| probe_text "row" |]
+  in
+  let styled_column =
+    base_column
+      ~hover_background:"accent"
+      ~hover_border_color:"#334455"
+      ~hover_opacity:0.85
+      ~pressed_background:"#112233"
+      ~pressed_opacity:0.65
+      ~cursor:`pointer
+      [| styled_row |]
+  in
+  let plain_tree = base_column [| base_row [| probe_text "plain" |] |] in
+  let prop_of node prop =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> Lui_protocol.Property_map.find_opt prop properties
+    | None -> None
+  in
+  let check_styled_nodes label col_node =
+    let row_node =
+      match Lui_runtime.children application col_node with
+      | row :: _ -> row
+      | [] -> failwith (label ^ ": missing child row node")
+    in
+    check (label ^ " column emits HoverBackground")
+      (prop_of col_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "accent"));
+    check (label ^ " column emits HoverBorder")
+      (prop_of col_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "#334455"));
+    check (label ^ " column emits HoverOpacity")
+      (prop_of col_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.85));
+    check (label ^ " column emits PressedBackground")
+      (prop_of col_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "#112233"));
+    check (label ^ " column emits PressedOpacity")
+      (prop_of col_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.65));
+    check (label ^ " column emits Cursor")
+      (prop_of col_node Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer"));
+    check (label ^ " row emits HoverBackground")
+      (prop_of row_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#223344"));
+    check (label ^ " row emits HoverBorder")
+      (prop_of row_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "border"));
+    check (label ^ " row emits HoverOpacity")
+      (prop_of row_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.9));
+    check (label ^ " row emits PressedBackground")
+      (prop_of row_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "secondary"));
+    check (label ^ " row emits PressedOpacity")
+      (prop_of row_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.7));
+    check (label ^ " row emits Cursor")
+      (prop_of row_node Lui_protocol.Cursor = Some (Lui_protocol.StringValue "text"))
+  in
+  let interaction_props =
+    [ Lui_protocol.HoverBackground
+    ; Lui_protocol.HoverBorder
+    ; Lui_protocol.HoverOpacity
+    ; Lui_protocol.PressedBackground
+    ; Lui_protocol.PressedOpacity
+    ; Lui_protocol.Cursor ]
+  in
+  let check_plain_nodes label col_node =
+    let row_node =
+      match Lui_runtime.children application col_node with
+      | row :: _ -> row
+      | [] -> failwith (label ^ ": missing plain child row node")
+    in
+    List.iter (fun prop ->
+      check (label ^ " plain column omits interaction prop") (prop_of col_node prop = None);
+      check (label ^ " plain row omits interaction prop") (prop_of row_node prop = None))
+      interaction_props
+  in
+  let dispatch ~slot:_ ~args:_ = () in
+  (* Signaled renderer *)
+  (let scope = Signal.scope "hover-styles-signaled-probe" in
+   let context = Lui_ui.context application scope in
+   let tree_state = Signal.state scheduler styled_column in
+   let root =
+     Lui_elements.mount context
+       (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] styled_column)
+   in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_styled_nodes "signaled" root;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root;
+   ignore (Lui_runtime.flush application);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* Static renderer (wired through Plugin_renderer_hooks.render_tree_hook) *)
+  (let scope = Signal.scope "hover-styles-static-probe" in
+   let context = Lui_ui.context application scope in
+   let root = Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch styled_column) in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_styled_nodes "static" root;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root;
+   ignore (Lui_runtime.flush application));
+  (* Plain containers emit none of the interaction props *)
+  (let scope = Signal.scope "hover-styles-plain-probe" in
+   let context = Lui_ui.context application scope in
+   let tree_state = Signal.state scheduler plain_tree in
+   let root_sig =
+     Lui_elements.mount context
+       (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] plain_tree)
+   in
+   let root_static = Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch plain_tree) in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_plain_nodes "signaled" root_sig;
+   check_plain_nodes "static" root_static;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root_sig;
+   Lui_runtime.drop_subtree application root_static;
+   ignore (Lui_runtime.flush application);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* Fingerprint excludes hover/pressed/cursor so reactive style updates never
+     remount containers or drop focus from nested controls *)
+  let fp = Plugin_surface_view.fingerprint_string in
+  let col_base = base_column [||] in
+  List.iter (fun (name, variant) ->
+    check ("column fingerprint ignores " ^ name) (fp col_base = fp variant))
+    [ "hover_background", base_column ~hover_background:"accent" [||]
+    ; "hover_border_color", base_column ~hover_border_color:"#334455" [||]
+    ; "hover_opacity", base_column ~hover_opacity:0.8 [||]
+    ; "pressed_background", base_column ~pressed_background:"#112233" [||]
+    ; "pressed_opacity", base_column ~pressed_opacity:0.5 [||]
+    ; "cursor pointer", base_column ~cursor:`pointer [||]
+    ; "cursor default", base_column ~cursor:`default [||]
+    ; "cursor text", base_column ~cursor:`text [||] ];
+  let row_base = base_row [||] in
+  List.iter (fun (name, variant) ->
+    check ("row fingerprint ignores " ^ name) (fp row_base = fp variant))
+    [ "hover_background", base_row ~hover_background:"accent" [||]
+    ; "hover_border_color", base_row ~hover_border_color:"#334455" [||]
+    ; "hover_opacity", base_row ~hover_opacity:0.8 [||]
+    ; "pressed_background", base_row ~pressed_background:"#112233" [||]
+    ; "pressed_opacity", base_row ~pressed_opacity:0.5 [||]
+    ; "cursor pointer", base_row ~cursor:`pointer [||] ];
+  check "sidebar fingerprint also ignores hover/pressed/cursor"
+    (Plugin_surface_view.sidebar_fingerprint col_base
+     = Plugin_surface_view.sidebar_fingerprint (base_column ~hover_background:"accent" ~cursor:`pointer [||]));
+
+  (* Mounted regression test (matching Plugin_popup_view.surface_panel's keyed
+     fingerprint mount): changing or clearing hover/pressed/cursor props on
+     Column and Row updates the mounted nodes in place and preserves a focused
+     nested Text_input's exact node ID with zero DropNode/CreateNode remounts. *)
+  (let recorded_ops = ref [] in
+   let rec_backend =
+     { Lui_protocol.backend_profile =
+         Lui_protocol.profile Lui_protocol.MacOS Lui_protocol.GenericHost
+     ; apply_batch = (fun batch -> recorded_ops := batch.Lui_protocol.ops @ !recorded_ops; true) }
+   in
+   let rec_app = Lui_runtime.create scheduler rec_backend in
+   let rec_prop node prop =
+     match Hashtbl.find_opt rec_app.Lui_runtime.runtime_properties node with
+     | Some properties -> Lui_protocol.Property_map.find_opt prop properties
+     | None -> None
+   in
+   let rec find_kind target node =
+     match Hashtbl.find_opt rec_app.Lui_runtime.mounted_nodes node with
+     | Some kind when kind = target -> Some node
+     | _ -> List.find_map (find_kind target) (Lui_runtime.children rec_app node)
+   in
+   let make_input_tree ~value
+       ?col_hbg ?col_hbc ?col_hop ?col_pbg ?col_pop ?col_cur
+       ?row_hbg ?row_hbc ?row_hop ?row_pbg ?row_pop ?row_cur () =
+     base_column
+       ?hover_background:col_hbg ?hover_border_color:col_hbc ?hover_opacity:col_hop
+       ?pressed_background:col_pbg ?pressed_opacity:col_pop ?cursor:col_cur
+       [| base_row
+            ?hover_background:row_hbg ?hover_border_color:row_hbc ?hover_opacity:row_hop
+            ?pressed_background:row_pbg ?pressed_opacity:row_pop ?cursor:row_cur
+            [| Plugin_ui.Text_input
+                 { search = false
+                 ; multiline = false
+                 ; value
+                 ; placeholder = "Type"
+                 ; on_change = 1
+                 ; on_submit = None } |] |]
+   in
+   let tree_1 =
+     make_input_tree ~value:""
+       ~col_hbg:"accent" ~col_hbc:"border" ~col_hop:0.85
+       ~col_pbg:"secondary" ~col_pop:0.65 ~col_cur:`pointer
+       ~row_hbg:"#223344" ~row_hbc:"border" ~row_hop:0.9
+       ~row_pbg:"secondary" ~row_pop:0.7 ~row_cur:`text ()
+   in
+   let tree_state = Signal.state scheduler tree_1 in
+   let scope = Signal.scope "hover-styles-inplace-focus-probe" in
+   let context = Lui_ui.context rec_app scope in
+   let keyed_entries =
+     Signal.own_signal scope
+       (Signal.map (fun tree -> [ Plugin_surface_view.fingerprint_string tree, tree ])
+          (Signal.value tree_state))
+   in
+   let host =
+     Lui_elements.box
+       [ Lui_elements.keyed
+           ~source:keyed_entries
+           ~key:fst
+           ~cmp:String.compare
+           ~mount:(fun entry ->
+             Lui_elements.scoped (fun ctx ->
+               let _, tree = Signal.get entry in
+               let tree_s = Logseq_el.own ctx (Signal.map snd entry) in
+               Plugin_surface_view.render_signaled dispatch tree_s [] tree)) ]
+   in
+   let root = Lui_elements.mount context host in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush rec_app);
+   let col_id = Option.get (find_kind Lui_protocol.Column root) in
+   let row_id = Option.get (find_kind Lui_protocol.Row root) in
+   let input_id = Option.get (find_kind Lui_protocol.Input root) in
+   check "initial keyed mount sets column hover border"
+     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "border"));
+   check "initial keyed mount sets row cursor"
+     (rec_prop row_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "text"));
+   let no_structural_remount ops =
+     not (List.exists (function
+       | Lui_protocol.CreateNode _ | Lui_protocol.DropNode _ | Lui_protocol.DetachSubtree _ -> true
+       | _ -> false) ops)
+   in
+   (* Update all 6 props on both Column and Row while editing the nested input *)
+   recorded_ops := [];
+   let tree_2 =
+     make_input_tree ~value:"a"
+       ~col_hbg:"#112233" ~col_hbc:"primary" ~col_hop:0.75
+       ~col_pbg:"card" ~col_pop:0.5 ~col_cur:`default
+       ~row_hbg:"card" ~row_hbc:"accent" ~row_hop:0.8
+       ~row_pbg:"#334455" ~row_pop:0.6 ~row_cur:`pointer ()
+   in
+   Signal.set tree_state tree_2;
+   ignore (Lui_runtime.flush rec_app);
+   check "style update emits zero CreateNode/DropNode remounts" (no_structural_remount !recorded_ops);
+   check "style update preserves Column, Row, and focused Input node IDs"
+     (find_kind Lui_protocol.Column root = Some col_id
+      && find_kind Lui_protocol.Row root = Some row_id
+      && find_kind Lui_protocol.Input root = Some input_id
+      && Lui_runtime.node_live rec_app input_id);
+   check "nested input value updates in place during style change"
+     (rec_prop input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "a"));
+   check "column props update in place"
+     (rec_prop col_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#112233")
+      && rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "primary")
+      && rec_prop col_id Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.75)
+      && rec_prop col_id Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "card")
+      && rec_prop col_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.5)
+      && rec_prop col_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "default"));
+   check "row props update in place"
+     (rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "card")
+      && rec_prop row_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent")
+      && rec_prop row_id Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.8)
+      && rec_prop row_id Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "#334455")
+      && rec_prop row_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.6)
+      && rec_prop row_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer"));
+   (* Clear all 6 props on both Column and Row -> must emit RemoveProp and keep input mounted *)
+   recorded_ops := [];
+   let tree_3 = make_input_tree ~value:"ab" () in
+   Signal.set tree_state tree_3;
+   ignore (Lui_runtime.flush rec_app);
+   check "clearing interaction props emits zero remounts" (no_structural_remount !recorded_ops);
+   check "clearing interaction props preserves Column, Row, and Input node IDs"
+     (find_kind Lui_protocol.Column root = Some col_id
+      && find_kind Lui_protocol.Row root = Some row_id
+      && find_kind Lui_protocol.Input root = Some input_id);
+   check "nested input value updates in place when styles clear"
+     (rec_prop input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "ab"));
+   List.iter (fun prop ->
+     check "cleared column interaction prop is removed from runtime" (rec_prop col_id prop = None);
+     check "cleared column interaction prop emits RemoveProp"
+       (List.mem (Lui_protocol.RemoveProp (col_id, prop)) !recorded_ops);
+     check "cleared row interaction prop is removed from runtime" (rec_prop row_id prop = None);
+     check "cleared row interaction prop emits RemoveProp"
+       (List.mem (Lui_protocol.RemoveProp (row_id, prop)) !recorded_ops))
+     interaction_props;
+   (* Re-apply a subset of interaction props from absent -> present in place *)
+   recorded_ops := [];
+   let tree_4 =
+     make_input_tree ~value:"abc"
+       ~col_hbc:"accent" ~col_cur:`pointer
+       ~row_hbg:"secondary" ~row_pop:0.75 ()
+   in
+   Signal.set tree_state tree_4;
+   ignore (Lui_runtime.flush rec_app);
+   check "re-applying interaction props emits zero remounts" (no_structural_remount !recorded_ops);
+   check "re-applying interaction props preserves Column, Row, and Input node IDs"
+     (find_kind Lui_protocol.Column root = Some col_id
+      && find_kind Lui_protocol.Row root = Some row_id
+      && find_kind Lui_protocol.Input root = Some input_id);
+   check "re-applied subset sets only present props"
+     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent")
+      && rec_prop col_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer")
+      && rec_prop col_id Lui_protocol.HoverBackground = None
+      && rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "secondary")
+      && rec_prop row_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.75)
+      && rec_prop row_id Lui_protocol.Cursor = None);
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree rec_app root;
+   ignore (Lui_runtime.flush rec_app);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* scale_node leaves colors, opacities, and cursor untouched *)
+  (match Plugin_surface_view.scale_node 2. styled_column with
+   | Plugin_ui.Column c ->
+       check "scale_node preserves column hover/pressed/cursor"
+         (c.gap = 8 && c.padding = 16
+          && c.hover_background = Some "accent"
+          && c.hover_border_color = Some "#334455"
+          && c.hover_opacity = Some 0.85
+          && c.pressed_background = Some "#112233"
+          && c.pressed_opacity = Some 0.65
+          && c.cursor = Some `pointer);
+       (match c.children.(0) with
+        | Plugin_ui.Row r ->
+            check "scale_node preserves row hover/pressed/cursor"
+              (r.gap = 8 && r.padding = 16
+               && r.hover_background = Some "#223344"
+               && r.hover_border_color = Some "border"
+               && r.hover_opacity = Some 0.9
+               && r.pressed_background = Some "secondary"
+               && r.pressed_opacity = Some 0.7
+               && r.cursor = Some `text)
+        | _ -> failwith "scaled child is not a Row")
+   | _ -> failwith "scaled root is not a Column")
+
 let layout_and_typography_probe application scheduler =
   let base_column ?(cross = None) ?(width = None) ?(min_width = None) ?(max_width = None)
       ?(height = None) ?(min_height = None) ?(max_height = None)
@@ -377,7 +1314,10 @@ let layout_and_typography_probe application scheduler =
     Plugin_ui.Column
       { layout = None; gap = 4; padding = 8; padding_horizontal = None; padding_vertical = None
       ; main = None; cross; background = None; border_color = None; border_width = 0
-      ; corner_radius = 0; shadow = false; width; min_width; max_width; height; min_height
+      ; corner_radius = 0; shadow = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
+      ; width; min_width; max_width; height; min_height
       ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
       ; children }
   in
@@ -387,7 +1327,10 @@ let layout_and_typography_probe application scheduler =
     Plugin_ui.Row
       { gap = 4; padding = 6; padding_horizontal = None; padding_vertical = None
       ; main = None; cross; background = None; border_color = None; border_width = 0
-      ; corner_radius = 0; shadow = false; width; min_width; max_width; height; min_height
+      ; corner_radius = 0; shadow = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
+      ; width; min_width; max_width; height; min_height
       ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
       ; flex_wrap = false; children }
   in
@@ -634,6 +1577,8 @@ let probe_column ?(layout = None) ?(padding = 0) children =
     ; border_width = 0
     ; corner_radius = 0
     ; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
     ; width = None
     ; min_width = None
     ; max_width = None
@@ -660,6 +1605,8 @@ let probe_row children =
     ; border_width = 0
     ; corner_radius = 0
     ; shadow = false
+    ; hover_background = None; hover_border_color = None; hover_opacity = None
+    ; pressed_background = None; pressed_opacity = None; cursor = None
     ; width = None
     ; min_width = None
     ; max_width = None
@@ -1199,6 +2146,178 @@ let keyed_container_reconcile_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value sb_state)
 
+let canvas_paint_layer_probe application scheduler =
+  let scope = Signal.scope "canvas-paint-layer-probe" in
+  let context = Lui_ui.context application scope in
+  let make_shapes color extra_count =
+    let circles =
+      Array.init 100 (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_circle
+          { cx = f *. 10.; cy = 20.; r = 5.; fill = Some color; stroke = Some "#111111"; stroke_width = 1. })
+    in
+    let rects =
+      Array.init 50 (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_rect
+          { x = f *. 12.; y = 40.; width = 10.; height = 8.; radius = 2.; fill = Some color; stroke = None; stroke_width = 1. })
+    in
+    let lines =
+      Array.init (50 + extra_count) (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_line
+          { x1 = 0.; y1 = 0.; x2 = f *. 5.; y2 = 60.; stroke = color; stroke_width = 1.5 })
+    in
+    let paths =
+      Array.init 10 (fun i ->
+        let f = float_of_int i in
+        Plugin_ui.Shape_path
+          { commands =
+              [| Plugin_ui.Move_to { x = f *. 10.; y = 70. }
+               ; Plugin_ui.Line_to { x = (f *. 10.) +. 8.; y = 70. }
+               ; Plugin_ui.Line_to { x = (f *. 10.) +. 4.; y = 78. }
+               ; Plugin_ui.Close |]
+          ; fill = Some color
+          ; stroke = Some "#222222"
+          ; stroke_width = 1. })
+    in
+    Array.concat [ circles; rects; lines; paths ]
+  in
+  let make_tree shapes =
+    match probe_canvas
+      [ Plugin_ui.Canvas_layer { key = "graph-layer"; x = 4.; y = 6.; shapes }
+      ; Plugin_ui.Canvas_path
+          { key = "connector"
+          ; x = 10.
+          ; y = 20.
+          ; commands = [| Plugin_ui.Move_to { x = 0.; y = 0. }; Plugin_ui.Line_to { x = 50.; y = 30. } |]
+          ; stroke = "#334455"
+          ; stroke_width = 2. } ]
+    with
+    | Plugin_ui.Canvas canvas -> Plugin_ui.Canvas { canvas with zoom_enabled = true }
+    | _ -> assert false
+  in
+  let tree_state = Signal.state scheduler (make_tree (make_shapes "#112233" 0)) in
+  let dispatch ~slot:_ ~args:_ = () in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] (Signal.get (Signal.value tree_state)))
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let rec collect_paint_nodes node acc =
+    let acc =
+      if Lui_ui.node_kind context node = Lui_protocol.Paint then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_paint_nodes child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let find_by_reload_key target_key =
+    List.find_opt
+      (fun node ->
+        Hashtbl.find_opt application.Lui_runtime.runtime_reload_keys node = Some target_key)
+      (collect_paint_nodes root [])
+  in
+  let prop_of node prop =
+    Hashtbl.find_opt application.Lui_runtime.runtime_properties node
+    |> Option.map (Lui_protocol.Property_map.find_opt prop)
+    |> Option.join
+  in
+  let ops_of node =
+    match prop_of node Lui_protocol.PaintOps with
+    | Some (Lui_protocol.PaintOpsValue ops) -> ops
+    | _ -> failwith "paint node missing PaintOps"
+  in
+  let int_prop_of node prop =
+    match prop_of node prop with
+    | Some (Lui_protocol.IntValue v) -> v
+    | _ -> failwith "paint node missing int prop"
+  in
+  let paint_nodes = collect_paint_nodes root [] in
+  check "batched layer plus path mounts exactly two Paint nodes" (List.length paint_nodes = 2);
+  let layer_node = Option.get (find_by_reload_key "graph-layer") in
+  let path_node = Option.get (find_by_reload_key "connector") in
+  check "batched layer Paint node disables pointer events"
+    (prop_of layer_node Lui_protocol.PointerEnabled = Some (Lui_protocol.BoolValue false));
+  let initial_ops = ops_of layer_node in
+  check "batched layer compiles all 210 shapes into 320 paint ops in one node"
+    (List.length initial_ops = 320);
+  let initial_width = int_prop_of layer_node Lui_protocol.WidthValue in
+  let initial_path_width = int_prop_of path_node Lui_protocol.WidthValue in
+  (* Recolor and add 10 lines: must update PaintOps in place without remounting *)
+  Signal.set tree_state (make_tree (make_shapes "#ff00aa" 10));
+  ignore (Lui_runtime.flush application);
+  check "updating shapes preserves Paint node ID without remounting"
+    (find_by_reload_key "graph-layer" = Some layer_node
+     && List.length (collect_paint_nodes root []) = 2);
+  let updated_ops = ops_of layer_node in
+  check "updating shapes updates PaintOps count and colors in place"
+    (List.length updated_ops = 330
+     && (match updated_ops with
+         | Lui_paint_ops.Fill_path { fill_color = "#ff00aa"; _ } :: _ -> true
+         | _ -> false));
+  (* Emptying and refilling shapes keeps the same Paint node mounted *)
+  Signal.set tree_state (make_tree [||]);
+  ignore (Lui_runtime.flush application);
+  check "emptying layer shapes keeps Paint node mounted with empty ops"
+    (find_by_reload_key "graph-layer" = Some layer_node && ops_of layer_node = []);
+  Signal.set tree_state (make_tree (make_shapes "#00aa88" 0));
+  ignore (Lui_runtime.flush application);
+  check "restoring layer shapes preserves Paint node ID"
+    (find_by_reload_key "graph-layer" = Some layer_node && List.length (ops_of layer_node) = 320);
+  (* Zooming updates PaintOps and dimensions in place for both Canvas_layer and Canvas_path *)
+  let wheel_key =
+    match
+      List.filter_map
+        (fun attr ->
+          if String.starts_with ~prefix:"data-plugin-canvas-wheel\x1f" attr then
+            Some (String.sub attr 25 (String.length attr - 25))
+          else None)
+        (runtime_keys application root)
+    with
+    | [ key ] -> key
+    | _ -> failwith "paint layer probe: canvas wheel key missing"
+  in
+  check "zoom wheel dispatches to paint-layer canvas"
+    (Plugin_surface_view.dispatch_wheel wheel_key ~x:100. ~y:50. ~delta_x:0. ~delta_y:2.
+       ~ctrl:false ~shift:false ~alt:false ~meta:false);
+  ignore (Lui_runtime.flush application);
+  check "zooming preserves both Canvas_layer and Canvas_path Paint node IDs"
+    (find_by_reload_key "graph-layer" = Some layer_node
+     && find_by_reload_key "connector" = Some path_node);
+  check "zooming updates Paint node dimensions in place"
+    (int_prop_of layer_node Lui_protocol.WidthValue > initial_width
+     && int_prop_of path_node Lui_protocol.WidthValue > initial_path_width);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state);
+  (* Static one-shot renderer also compiles Canvas_layer to one Paint node *)
+  let static_scope = Signal.scope "canvas-paint-layer-static-probe" in
+  let static_ctx = Lui_ui.context application static_scope in
+  let static_tree =
+    probe_canvas [ Plugin_ui.Canvas_layer { key = "static-layer"; x = 0.; y = 0.; shapes = make_shapes "#445566" 0 } ]
+  in
+  let static_root = Lui_elements.mount static_ctx (Plugin_surface_view.render dispatch static_tree) in
+  Signal.mount static_scope;
+  ignore (Lui_runtime.flush application);
+  let static_paints =
+    let rec walk node acc =
+      let acc = if Lui_ui.node_kind static_ctx node = Lui_protocol.Paint then node :: acc else acc in
+      List.fold_left (fun acc child -> walk child acc) acc (Lui_runtime.children application node)
+    in
+    walk static_root []
+  in
+  check "static renderer mounts Canvas_layer as one Paint node with 320 ops"
+    (match static_paints with
+     | [ paint_node ] ->
+         prop_of paint_node Lui_protocol.PointerEnabled = Some (Lui_protocol.BoolValue false)
+         && List.length (ops_of paint_node) = 320
+     | _ -> false);
+  Signal.dispose_scope static_scope;
+  Lui_runtime.drop_subtree application static_root;
+  ignore (Lui_runtime.flush application)
+
 let write_all fd text =
   let payload = Bytes.of_string text in
   let rec loop offset =
@@ -1446,11 +2565,18 @@ let run path =
   let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
   keyed_container_reconcile_probe application scheduler;
+  canvas_paint_layer_probe application scheduler;
   plugin_viewport_probe application scheduler;
+  select_probe application scheduler;
+  popover_probe application scheduler;
+  split_probe application scheduler;
+  zoomed_canvas_controls_probe application scheduler;
+  controls_broker_probe ();
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;
   math_render_probe application scheduler;
+  hover_styles_probe application scheduler;
   layout_and_typography_probe application scheduler;
   (match Plugin_protocol.surface_descriptor
       (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";
@@ -1642,7 +2768,7 @@ let run path =
          && (match canvas.children.(0) with
              | Plugin_ui.Canvas_node positioned ->
                  positioned.key = "measured" && positioned.measure
-             | Plugin_ui.Canvas_path _ -> false)
+             | Plugin_ui.Canvas_path _ | Plugin_ui.Canvas_layer _ -> false)
      | _ -> false);
   check "grid child renders seven columns with layout and typography props"
     (match children.(4) with
@@ -1722,7 +2848,7 @@ let run path =
     | Plugin_ui.Canvas canvas ->
         List.length (List.filter (fun child -> match child with
           | Plugin_ui.Canvas_path _ -> true
-          | Plugin_ui.Canvas_node _ -> false) (Array.to_list canvas.children))
+          | Plugin_ui.Canvas_node _ | Plugin_ui.Canvas_layer _ -> false) (Array.to_list canvas.children))
     | _ -> -1 in
   let pen_slot =
     match children_of (tree_of ()) |> fun ch -> ch.(7) with
@@ -1856,7 +2982,9 @@ let run path =
         | Scroll node -> contains_canvas node.child
         | Drop_target node -> contains_canvas node.target_child
         | Drag_source node -> contains_canvas node.source_child
-        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
+        | Popover node -> contains_canvas node.trigger || contains_canvas node.content
+        | Split node -> contains_canvas node.first || contains_canvas node.second
+        | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
         | Navigation _ | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in
@@ -2058,6 +3186,82 @@ let run path =
    | Error error -> failwith ("slice probe load: " ^ error_name error));
 
   progressive_stream_probe ();
+
+  (* Deep board UI tree + recoverable oversized setUiTree rejection through
+     Plugin_host / Plugin_runner. *)
+  let budget_id = success (plugin_id "ui-tree-budget-host-probe") in
+  let budget_source =
+    {|export async function run(host) {
+        await host.registerSurface({ key: "board", title: "Board", kind: "pane" });
+        const { slot } = await host.allocateCallback(async (eventHost, mode) => {
+          if (mode === "oversized") {
+            let deep = { type: "text", content: "too-deep" };
+            for (let i = 0; i < 140; i++) deep = { type: "column", children: [deep] };
+            let caught = null;
+            try { await eventHost.setUiTree("board", deep); } catch (e) { caught = e; }
+            if (caught !== "Resource_limit") throw new Error("expected Resource_limit, got " + String(caught));
+            await eventHost.setUiTree("board", { type: "text", content: "recovered" });
+          } else {
+            await eventHost.setUiTree("board", { type: "text", content: "alive:" + String(mode) });
+          }
+          return [];
+        });
+        let board = { type: "button", label: "Deep board", onPress: { slot } };
+        for (let i = 0; i < 14; i++) board = { type: "column", children: [board] };
+        await host.setUiTree("board", board);
+        return [];
+      }|} in
+  let budget_runner =
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:budget_id
+      ~grants:[Editor_command] ~source:budget_source) |> success in
+  let budget_surface () =
+    List.find (fun s -> s.Plugin_host.surface_id = "ui-tree-budget-host-probe")
+      (Plugin_host.portable_surfaces ()) in
+  let rec find_button_slot = function
+    | Plugin_ui.Button b -> Some b.on_press
+    | Plugin_ui.Column c -> Array.find_map find_button_slot c.children
+    | _ -> None in
+  let budget_slot =
+    match (budget_surface ()).Plugin_host.surface_tree |> Option.to_result ~none:"missing" with
+    | Ok tree -> (match find_button_slot tree with Some slot -> slot | None -> failwith "missing deep board button")
+    | Error _ -> failwith "deep board tree not stored" in
+  let budget_services, budget_reads, budget_writes = Plugin_read_services.capture_editor ~id:budget_id in
+  (match task (Plugin_host.invoke_surface_event ~writes:budget_writes
+                 ~id:"ui-tree-budget-host-probe" ~slot:budget_slot ~args:(Json.String "oversized")
+                 budget_services budget_reads) with
+   | Ok _ -> ()
+   | Error error -> failwith ("oversized recovery event: " ^ error_name error));
+  check "oversized setUiTree keeps host runner alive"
+    (Plugin_runner.current budget_runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error budget_runner.Plugin_host.runner)
+     && surface_text (budget_surface ()) = Some "recovered");
+  (match task (Plugin_host.invoke_surface_event ~writes:budget_writes
+                 ~id:"ui-tree-budget-host-probe" ~slot:budget_slot ~args:(Json.String "next")
+                 budget_services budget_reads) with
+   | Ok _ -> ()
+   | Error error -> failwith ("post-recovery event: " ^ error_name error));
+  check "subsequent render after oversized setUiTree succeeds"
+    (surface_text (budget_surface ()) = Some "alive:next");
+  Plugin_host.unload_command_plugin budget_runner;
+
+  let paint_id = success (plugin_id "paint-budget-probe") in
+  let paint_source =
+    {|export async function run(host) {
+        await host.registerSurface({key:"paint", title:"Paint", kind:"pane"});
+        const shapes = Array.from({length:2048}, (_,i)=>({type:"circle",cx:i,cy:0,r:2,fill:"#334455"}));
+        await host.setUiTree("paint", {type:"canvas",children:[{type:"layer",key:"dots",x:0,y:0,shapes}]});
+        return [];
+    }|} in
+  let paint_runner =
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:paint_id
+      ~grants:[Editor_command] ~source:paint_source) |> success in
+  check "large layer reaches native plugin surface"
+    (List.exists (fun s -> s.Plugin_host.surface_id = "paint-budget-probe" &&
+       match s.surface_tree with
+       | Some (Plugin_ui.Canvas { children = [| Canvas_layer layer |]; _ }) ->
+           Array.length layer.shapes = 2048
+       | _ -> false) (Plugin_host.portable_surfaces ()));
+  Plugin_host.unload_command_plugin paint_runner;
   print_endline "ui probe ok"
 
 let () = run Sys.argv.(1)

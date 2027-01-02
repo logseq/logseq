@@ -3490,12 +3490,14 @@ let () =
       let height, left, right =
         native_titlebar_insets (Sdl.get_window_id !win) Chrome.header_height
       in
-      (* AppKit measures the traffic-light inset in window points; LUI
-         lengths are zoomed CSS units. Convert with the same backing/scene
-         ratio as pointer input so zooming out cannot move controls back
-         under the native buttons. *)
+      (* AppKit measures the traffic-light insets in window points; LUI
+         lengths are zoomed CSS units. Convert both left and height with the
+         same backing/scene ratio as pointer input so zooming out cannot
+         move chrome or popups back under the native buttons. Keep height
+         at 0 when controls are hidden (fullscreen). *)
+      let top = if left > 0. || right > 0. then height else 0. in
       let next =
-        (window_to_layout height, window_to_layout left, window_to_layout right)
+        (window_to_layout top, window_to_layout left, window_to_layout right)
       in
       if !last_titlebar_insets <> Some next then begin
         last_titlebar_insets := Some next;

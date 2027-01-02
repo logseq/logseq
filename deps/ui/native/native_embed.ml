@@ -1255,8 +1255,11 @@ let platform_event payload =
           | Some value when Float.is_finite value && value >= 0.
               && value < float_of_int max_int -> value
           | _ -> invalid () in
-        let _height = inset "height" and left = inset "left" and _right = inset "right" in
-        Host.enqueue (fun () -> Host.set_titlebar_left left))
+        let height = inset "height" and left = inset "left" and right = inset "right" in
+        let top = if left > 0. || right > 0. then height else 0. in
+        Host.enqueue (fun () ->
+          Host.set_titlebar_left left;
+          Host.set_titlebar_top top))
       else if name = "appearance" then (
         match json with
         | Js.Json.JObject kvs -> (
