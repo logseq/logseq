@@ -238,7 +238,7 @@ let date_display value (settings : Settings_state.t) =
 (* ---------- select pickers (choices / node refs) ---------- *)
 
 (* db/ids of the owner block's tags — the bare entity endpoint omits
-   block/tags, so pull it explicitly like Pane_document.pull_entity *)
+   block/tags, so pull it explicitly *)
 (* choice db/ids excluded by any of the owner's tags *)
 let exclusions_for_tags tag_ids =
   let rec go acc = function

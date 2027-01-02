@@ -396,6 +396,17 @@ let pragma_value (db : Sqlite.db) name =
       | _ -> "")
   | _ -> ""
 
+let test_graph_open_schema_is_optional () =
+  with_repo_env (fun () ->
+    let repo = Wire.String "optional-schema" in
+    let open_graph options = invoke "thread-api/create-or-open-db" [repo; Wire.Map options] in
+    let compact () = open_graph [Wire.Keyword "return-schema?", Wire.Bool false] in
+    check "compact open initializes the graph" (compact () = Wire.Map []);
+    let full = open_graph [] in
+    check "default open still returns the schema"
+      (match Wire.get "schema" full with Some (Wire.Map (_ :: _)) -> true | _ -> false);
+    check "reattaching skips the schema" (compact () = Wire.Map []))
+
 let test_db_wal_synchronous_normal () =
   with_repo_env (fun () ->
       let repo = "test-db-pragma-repo" in
@@ -2582,6 +2593,7 @@ let cases : unit Alcotest.test_case list =
   ; Alcotest.test_case
       "client-ops-cleanup-timer-starts-once-and-clears-on-close-test"
       `Quick test_client_ops_cleanup_timer_lifecycle
+  ; Alcotest.test_case "graph-open-schema-is-optional" `Quick test_graph_open_schema_is_optional
   ; Alcotest.test_case "db-wal-synchronous-normal-test" `Quick
       test_db_wal_synchronous_normal
   ; Alcotest.test_case

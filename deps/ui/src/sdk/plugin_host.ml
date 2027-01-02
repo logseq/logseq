@@ -421,7 +421,7 @@ let marketplace_url =
 external resp_json : Js.Json.t -> Js.Json.t Js.Promise.t = "json" [@@mel.send]
 external fetch_ : string -> Js.Json.t Js.Promise.t = "fetch" [@@mel.scope "window"]
 
-let marketplace_pkgs ?(refresh = false) owner =
+let marketplace_pkgs ?(refresh = false) () =
   if refresh then marketplace := None;
   match !marketplace with
   | Some p -> p
@@ -439,12 +439,10 @@ let marketplace_pkgs ?(refresh = false) owner =
           jbool p "web" || not (jbool p "effect")
         in
         let pkgs = List.filter web_ok pkgs in
-        bump ();
         Js.Promise.resolve
           (Js.Json.array (Array.of_list pkgs)))
       in
       marketplace := Some p;
-      ignore (dirty_signal owner);
       p
 
 (* cljs plugin-handler/pkg-asset: http(s) urls pass through; relative
@@ -472,8 +470,6 @@ let gh_repo_url repo = "https://github.com/" ^ repo
 let stats_url =
   "https://raw.githubusercontent.com/logseq/marketplace/master/stats.json"
 
-type pkg_stat = { stars : int; downloads : int }
-
 let marketplace_stats : Js.Json.t Js.Promise.t option ref = ref None
 
 let fetch_stats ?(refresh = false) () =
@@ -484,41 +480,11 @@ let fetch_stats ?(refresh = false) () =
       let p =
         (let* r = fetch_ stats_url in
          let* j = resp_json r in
-         bump ();
          Js.Promise.resolve j)
         |> Js.Promise.catch (fun _ -> Js.Promise.resolve Js.Json.null)
       in
       marketplace_stats := Some p;
       p
-
-let package_stat stats id =
-  match Js.Json.decodeObject stats with
-  | None -> None
-  | Some _ -> (
-      let s = getf stats id in
-      match Js.Json.decodeObject s with
-      | None -> None
-      | Some _ ->
-          let stars =
-            Option.value ~default:0.
-              (Js.Json.decodeNumber (getf s "stargazers_count"))
-            |> int_of_float
-          in
-          let downloads =
-            match Js.Json.decodeArray (getf s "releases") with
-            | Some rels ->
-                Array.fold_left
-                  (fun acc rel ->
-                    match Js.Json.decodeArray rel with
-                    | Some r when Array.length r > 2 -> (
-                        match Js.Json.decodeNumber r.(2) with
-                        | Some n -> acc + int_of_float n
-                        | None -> acc)
-                    | _ -> acc)
-                  0 rels
-            | None -> 0
-          in
-          Some { stars; downloads })
 
 let last_auto_updates_key = "lsp-last-auto-updates"
 let supports_auto_updates = true

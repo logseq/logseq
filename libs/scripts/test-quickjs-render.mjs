@@ -67,3 +67,43 @@ test('viewport anchors and multiline input validate options before publication',
   assert.throws(() => ui.input({ multiline: 1, onChange() {} }))
   assert.doesNotThrow(() => ui.input({ multiline: true, onChange() {}, onSubmit() {} }))
 })
+
+test('stack, grid, text and richText validate layout and typography props', () => {
+  const grow = logseq.state(1)
+  const strike = logseq.state(true)
+  assert.doesNotThrow(() => ui.column({
+    cross: 'stretch', minWidth: 0, minHeight: 40, maxHeight: 4096, grow, flexBasis: 0,
+  }, []))
+  assert.doesNotThrow(() => ui.row({
+    cross: 'stretch', minWidth: 120, minHeight: 0, maxHeight: 240, grow: 2.5, shrink: 0, flexBasis: 160,
+  }, []))
+  assert.doesNotThrow(() => ui.grid({
+    columns: 3, cross: 'stretch', minWidth: 0, minHeight: 60, grow: 1,
+  }, []))
+  assert.doesNotThrow(() => ui.text({
+    content: 'Done', strikethrough: strike, maxLines: 2, whiteSpace: 'pre-wrap', ellipsis: true,
+  }))
+  assert.doesNotThrow(() => ui.richText([
+    { kind: 'text', text: 'old', strikethrough: true },
+  ]))
+  assert.throws(() => ui.column({ cross: 'baseline' }, []))
+  assert.throws(() => ui.column({ minWidth: -1 }, []))
+  assert.throws(() => ui.column({ minHeight: 1.5 }, []))
+  assert.throws(() => ui.row({ maxHeight: 4097 }, []))
+  assert.throws(() => ui.row({ flexBasis: -1 }, []))
+  assert.throws(() => ui.row({ grow: 16.5 }, []))
+  assert.throws(() => ui.row({ grow: NaN }, []))
+  assert.throws(() => ui.grid({ columns: 0 }, []))
+  assert.throws(() => ui.grid({ columns: 2, cross: 'baseline' }, []))
+  assert.throws(() => ui.grid({ columns: 2, minWidth: -1 }, []))
+  assert.throws(() => ui.grid({ columns: 2, minHeight: 4097 }, []))
+  assert.throws(() => ui.grid({ columns: 2, grow: -1 }, []))
+  assert.throws(() => ui.grid({ columns: 2, flexBasis: 10 }, []))
+  assert.throws(() => ui.text({ content: 'x', strikethrough: 'yes' }))
+  assert.throws(() => ui.text({ content: 'x', ellipsis: 1 }))
+  assert.throws(() => ui.text({ content: 'x', maxLines: 0 }))
+  assert.throws(() => ui.text({ content: 'x', maxLines: 65 }))
+  assert.throws(() => ui.text({ content: 'x', maxLines: 1.5 }))
+  assert.throws(() => ui.text({ content: 'x', whiteSpace: 'pre-line' }))
+  assert.throws(() => ui.richText([{ kind: 'text', text: 'x', strikethrough: 'yes' }]))
+})

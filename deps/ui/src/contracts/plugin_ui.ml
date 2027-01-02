@@ -21,6 +21,10 @@ type text_style = {
   color : color option;
   mono : bool;
   align : string option; (* "start" | "center" | "end" — default host start *)
+  strikethrough : bool;
+  max_lines : int option; (* 1..64 *)
+  white_space : string option; (* "normal" | "nowrap" | "pre-wrap" *)
+  ellipsis : bool;
 }
 
 type overlay_alignment =
@@ -166,11 +170,16 @@ type node =
       corner_radius : int;
       shadow : bool;
       width : int option;
+      min_width : int option;
       max_width : int option;
       height : int option;
+      min_height : int option;
+      max_height : int option;
       width_viewport : float option;
       height_viewport : float option;
+      grow : float option;
       shrink : float option;
+      flex_basis : int option;
       on_press : callback_ref option;
       on_context_menu : callback_ref option;
       children : node array;
@@ -188,17 +197,31 @@ type node =
       corner_radius : int;
       shadow : bool;
       width : int option;
+      min_width : int option;
       max_width : int option;
       height : int option;
+      min_height : int option;
+      max_height : int option;
       width_viewport : float option;
       height_viewport : float option;
+      grow : float option;
       shrink : float option;
+      flex_basis : int option;
       flex_wrap : bool;
       on_press : callback_ref option;
       on_context_menu : callback_ref option;
       children : node array;
     }
-  | Grid of { columns : int; gap : int; padding : int; children : node array }
+  | Grid of {
+      columns : int;
+      gap : int;
+      padding : int;
+      cross : string option;
+      min_width : int option;
+      min_height : int option;
+      grow : float option;
+      children : node array;
+    }
   | Scroll of { child : node; viewport : ([ `Start | `End ] * int) option; orientation : scroll_orientation }
   | Divider
   | Spacer of { size : length }
@@ -264,7 +287,7 @@ and inline_target =
   | Inline_block of string
 
 and inline_run =
-  | Inline_text of { text : string; bold : bool; italic : bool; background : color option }
+  | Inline_text of { text : string; bold : bool; italic : bool; strikethrough : bool; background : color option }
   | Inline_link of { text : string; badge : bool; target : inline_target }
   | Inline_image of { url : string; alt : string; width : int option; height : int option; allow_private : bool }
 
@@ -681,7 +704,7 @@ and decode_inline_run json =
   | Json.Object obj -> (
       match Json.get "kind" json with
       | Some (Json.String "text") -> (
-          match unknown_keys [ "kind"; "text"; "bold"; "italic"; "background" ] obj with
+          match unknown_keys [ "kind"; "text"; "bold"; "italic"; "strikethrough"; "background" ] obj with
           | [] -> (
               let background =
                 match List.assoc_opt "background" obj with
@@ -690,16 +713,17 @@ and decode_inline_run json =
                 | Some (Json.String value) -> Error (Invalid_color value)
                 | Some _ -> Error (Invalid_field "background")
               in
-              match get_string "text" obj, background with
-              | Some text, Ok background ->
+              match get_string "text" obj, get_bool "strikethrough" false obj, background with
+              | Some text, Ok strikethrough, Ok background ->
                   Ok (Inline_text {
                     text;
                     bold = (match List.assoc_opt "bold" obj with Some (Json.Bool value) -> value | _ -> false);
                     italic = (match List.assoc_opt "italic" obj with Some (Json.Bool value) -> value | _ -> false);
+                    strikethrough;
                     background;
                   })
-              | None, _ -> Error (Invalid_field "text")
-              | _, Error error -> Error error)
+              | None, _, _ -> Error (Invalid_field "text")
+              | _, Error error, _ | _, _, Error error -> Error error)
           | extra -> Error (Unknown_keys extra))
       | Some (Json.String "link") -> (
           match unknown_keys [ "kind"; "text"; "badge"; "target" ] obj with
@@ -756,6 +780,7 @@ and decode_inline_runs json =
   | _ -> Error (Invalid_field "runs")
 
 and decode_kind budget depth kind obj =
+  let ( let* ) = Result.bind in
   let bounded_int key maximum default =
     match List.assoc_opt key obj with
     | None -> Ok default
@@ -763,6 +788,27 @@ and decode_kind budget depth kind obj =
       when Float.is_finite value && Float.floor value = value && value >= 0. && value <= float_of_int maximum ->
         Ok (int_of_float value)
     | Some _ -> Error (Invalid_field key)
+  in
+  let optional_bounded_int key maximum =
+    match List.assoc_opt key obj with
+    | None -> Ok None
+    | Some (Json.Number value)
+      when Float.is_finite value && Float.floor value = value && value >= 0. && value <= float_of_int maximum ->
+        Ok (Some (int_of_float value))
+    | Some _ -> Error (Invalid_field key)
+  in
+  let optional_bounded_float key maximum =
+    match List.assoc_opt key obj with
+    | None -> Ok None
+    | Some (Json.Number value) when Float.is_finite value && value >= 0. && value <= maximum ->
+        Ok (Some value)
+    | Some _ -> Error (Invalid_field key)
+  in
+  let optional_cross () =
+    match List.assoc_opt "cross" obj with
+    | None -> Ok None
+    | Some (Json.String ("start" | "center" | "end" | "stretch" as value)) -> Ok (Some value)
+    | Some _ -> Error (Invalid_field "cross")
   in
   let background_of () =
     match List.assoc_opt "background" obj with
@@ -778,10 +824,27 @@ and decode_kind budget depth kind obj =
   in
   match kind with
   | "text" ->
-      finish [ "content"; "size"; "weight"; "lineHeight"; "color"; "mono"; "align" ]
+      finish [ "content"; "size"; "weight"; "lineHeight"; "color"; "mono"; "align";
+               "strikethrough"; "maxLines"; "whiteSpace"; "ellipsis" ]
         (match get_string "content" obj with
          | None -> Error (Invalid_field "content")
          | Some content ->
+             let* strikethrough = get_bool "strikethrough" false obj in
+             let* ellipsis = get_bool "ellipsis" false obj in
+             let* max_lines =
+               match List.assoc_opt "maxLines" obj with
+               | None -> Ok None
+               | Some (Json.Number n)
+                 when Float.is_finite n && Float.floor n = n && n >= 1. && n <= 64. ->
+                   Ok (Some (int_of_float n))
+               | Some _ -> Error (Invalid_field "maxLines")
+             in
+             let* white_space =
+               match List.assoc_opt "whiteSpace" obj with
+               | None -> Ok None
+               | Some (Json.String ("normal" | "nowrap" | "pre-wrap" as value)) -> Ok (Some value)
+               | Some _ -> Error (Invalid_field "whiteSpace")
+             in
              let style =
                {
                  size = (match List.assoc_opt "size" obj with Some (Json.Number n) -> Some n | _ -> None);
@@ -789,9 +852,13 @@ and decode_kind budget depth kind obj =
                  line_height = (match List.assoc_opt "lineHeight" obj with Some (Json.Number n) when n > 0. && n <= 512. -> Some n | _ -> None);
                  color = (match List.assoc_opt "color" obj with Some (Json.String c) -> Some c | _ -> None);
                  mono = (match List.assoc_opt "mono" obj with Some (Json.Bool b) -> b | _ -> false);
-               align = (match List.assoc_opt "align" obj with
-                 | Some (Json.String ("start" | "center" | "end" as a)) -> Some a
-                 | _ -> None);
+                 align = (match List.assoc_opt "align" obj with
+                   | Some (Json.String ("start" | "center" | "end" as a)) -> Some a
+                   | _ -> None);
+                 strikethrough;
+                 max_lines;
+                 white_space;
+                 ellipsis;
                }
              in
              (match style.color with
@@ -837,18 +904,20 @@ and decode_kind budget depth kind obj =
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "label"))
   | "grid" ->
-      finish [ "columns"; "gap"; "padding"; "children" ]
-        (match decode_children budget depth obj with
-         | Error error -> Error error
-         | Ok children ->
-             let columns = (match List.assoc_opt "columns" obj with
-               | Some (Json.Number n) when Float.floor n = n -> int_of_float n
-               | _ -> 0) in
-             if columns < 1 || columns > 24 then Error (Invalid_field "columns")
-             else
-             let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-               let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-               Ok (Grid { columns; gap; padding; children }))
+      finish [ "columns"; "gap"; "padding"; "cross"; "minWidth"; "minHeight"; "grow"; "children" ]
+        (let* children = decode_children budget depth obj in
+         let columns = (match List.assoc_opt "columns" obj with
+           | Some (Json.Number n) when Float.is_finite n && Float.floor n = n -> int_of_float n
+           | _ -> 0) in
+         if columns < 1 || columns > 24 then Error (Invalid_field "columns")
+         else
+           let* cross = optional_cross () in
+           let* min_width = optional_bounded_int "minWidth" 4096 in
+           let* min_height = optional_bounded_int "minHeight" 4096 in
+           let* grow = optional_bounded_float "grow" 16. in
+           let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+           let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+           Ok (Grid { columns; gap; padding; cross; min_width; min_height; grow; children }))
   | "circle" ->
       finish [ "diameter"; "fill"; "stroke"; "strokeWidth" ]
         (match valid_dimension (match List.assoc_opt "diameter" obj with Some value -> value | None -> Json.Null),
@@ -922,95 +991,80 @@ and decode_kind budget depth kind obj =
       let allowed =
         [ "gap"; "padding"; "paddingHorizontal"; "paddingVertical"; "main"; "cross";
           "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow";
-          "width"; "maxWidth"; "height"; "widthViewport"; "heightViewport"; "shrink";
+          "width"; "minWidth"; "maxWidth"; "height"; "minHeight"; "maxHeight";
+          "widthViewport"; "heightViewport"; "grow"; "shrink"; "flexBasis";
           "onPress"; "onContextMenu"; "children" ]
         @ if kind = "row" then [ "flexWrap" ] else [ "layout" ]
       in
       finish allowed
-        (let ( let* ) = Result.bind in
-         let optional_bounded_int key maximum =
-           match List.assoc_opt key obj with
-           | None -> Ok None
-           | Some (Json.Number value)
-             when Float.is_finite value && Float.floor value = value && value >= 0. && value <= float_of_int maximum ->
-               Ok (Some (int_of_float value))
-           | Some _ -> Error (Invalid_field key)
-         in
-         let optional_viewport key =
+        (let optional_viewport key =
            match List.assoc_opt key obj with
            | None -> Ok None
            | Some (Json.Number value) when Float.is_finite value && value > 0. && value <= 1. ->
                Ok (Some value)
            | Some _ -> Error (Invalid_field key)
          in
-         let shrink_result =
-           match List.assoc_opt "shrink" obj with
+         let dimension key =
+           match List.assoc_opt key obj with
            | None -> Ok None
-           | Some (Json.Number n) when n >= 0. && n <= 16. -> Ok (Some n)
-           | Some _ -> Error (Invalid_field "shrink")
+           | Some value -> (
+               match valid_dimension value with
+               | Some value -> Ok (Some value)
+               | None -> Error (Invalid_field key))
          in
-         let main_result =
+         let* children = decode_children budget depth obj in
+         let* background = background_of () in
+         let* border_width = bounded_int "borderWidth" 64 0 in
+         let* corner_radius = bounded_int "cornerRadius" 128 0 in
+         let* shadow = get_bool "shadow" false obj in
+         let* grow = optional_bounded_float "grow" 16. in
+         let* shrink = optional_bounded_float "shrink" 16. in
+         let* flex_basis = optional_bounded_int "flexBasis" 4096 in
+         let* padding_horizontal = optional_bounded_int "paddingHorizontal" 512 in
+         let* padding_vertical = optional_bounded_int "paddingVertical" 512 in
+         let* main =
            match List.assoc_opt "main" obj with
            | None -> Ok None
            | Some (Json.String ("start" | "center" | "end" | "space-between" as value)) -> Ok (Some value)
            | Some _ -> Error (Invalid_field "main")
          in
-         let flex_wrap_result =
-           if kind = "row" then get_bool "flexWrap" false obj else Ok false
+         let* cross = optional_cross () in
+         let* width_viewport = optional_viewport "widthViewport" in
+         let* height_viewport = optional_viewport "heightViewport" in
+         let* flex_wrap = if kind = "row" then get_bool "flexWrap" false obj else Ok false in
+         let* width = dimension "width" in
+         let* min_width = optional_bounded_int "minWidth" 4096 in
+         let* max_width = dimension "maxWidth" in
+         let* height = dimension "height" in
+         let* min_height = optional_bounded_int "minHeight" 4096 in
+         let* max_height = optional_bounded_int "maxHeight" 4096 in
+         let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+         let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+         let* border_color =
+           match List.assoc_opt "borderColor" obj with
+           | None -> Ok None
+           | Some (Json.String color) when valid_color color -> Ok (Some color)
+           | Some (Json.String color) -> Error (Invalid_color color)
+           | Some _ -> Error (Invalid_field "borderColor")
          in
          let* on_press = get_callback "onPress" obj in
          let* on_context_menu = get_callback "onContextMenu" obj in
-         match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
-               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, shrink_result,
-               optional_bounded_int "paddingHorizontal" 512, optional_bounded_int "paddingVertical" 512,
-               main_result, optional_viewport "widthViewport", optional_viewport "heightViewport",
-               flex_wrap_result with
-         | Error error, _, _, _, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _, _, _, _
-         | _, _, Error error, _, _, _, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _, _, _, _
-         | _, _, _, _, Error error, _, _, _, _, _, _, _ | _, _, _, _, _, Error error, _, _, _, _, _, _
-         | _, _, _, _, _, _, Error error, _, _, _, _, _ | _, _, _, _, _, _, _, Error error, _, _, _, _
-         | _, _, _, _, _, _, _, _, Error error, _, _, _ | _, _, _, _, _, _, _, _, _, Error error, _, _
-         | _, _, _, _, _, _, _, _, _, _, Error error, _ | _, _, _, _, _, _, _, _, _, _, _, Error error -> Error error
-         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow, Ok shrink,
-           Ok padding_horizontal, Ok padding_vertical, Ok main, Ok width_viewport, Ok height_viewport,
-           Ok flex_wrap ->
-             let dimension key =
-               match List.assoc_opt key obj with
-               | None -> Ok None
-               | Some value -> (
-                   match valid_dimension value with
-                   | Some value -> Ok (Some value)
-                   | None -> Error (Invalid_field key))
-             in
-             (match dimension "width", dimension "maxWidth", dimension "height" with
-              | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error
-              | Ok width, Ok max_width, Ok height ->
-                  let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-                  let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-                  let cross = (match List.assoc_opt "cross" obj with
-                    | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
-                    | _ -> None) in
-                  let border_color =
-                    match List.assoc_opt "borderColor" obj with
-                    | None -> None
-                    | Some (Json.String color) when valid_color color -> Some color
-                    | _ -> None in
-                  (match List.assoc_opt "borderColor" obj with
-                   | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
-                   | Some _ when border_color = None -> Error (Invalid_field "borderColor")
-                   | _ ->
-                       if kind = "column" then
-                         let layout = match List.assoc_opt "layout" obj with
-                           | None -> Ok None
-                           | Some (Json.String key) when Plugin_protocol.valid_surface_key key -> Ok (Some key)
-                           | _ -> Error (Invalid_field "layout") in
-                         Result.map (fun layout -> Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background;
-                                      border_color; border_width; corner_radius; shadow; width; max_width; height;
-                                      width_viewport; height_viewport; shrink; on_press; on_context_menu; children }) layout
-                       else
-                         Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
-                                   border_color; border_width; corner_radius; shadow; width; max_width; height;
-                                   width_viewport; height_viewport; shrink; flex_wrap; on_press; on_context_menu; children }))))
+         if kind = "column" then
+           let* layout =
+             match List.assoc_opt "layout" obj with
+             | None -> Ok None
+             | Some (Json.String key) when Plugin_protocol.valid_surface_key key -> Ok (Some key)
+             | _ -> Error (Invalid_field "layout")
+           in
+           Ok (Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background;
+                        border_color; border_width; corner_radius; shadow; width; min_width; max_width;
+                        height; min_height; max_height; width_viewport; height_viewport;
+                        grow; shrink; flex_basis; on_press; on_context_menu; children })
+         else
+           Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
+                     border_color; border_width; corner_radius; shadow; width; min_width; max_width;
+                     height; min_height; max_height; width_viewport; height_viewport;
+                     grow; shrink; flex_basis; flex_wrap; on_press; on_context_menu; children }))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]

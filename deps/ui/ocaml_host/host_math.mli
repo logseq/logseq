@@ -1,9 +1,9 @@
 module Lui_text = Host_platform.Text
 type ink = { r : int; g : int; b : int; }
-val png_bytes :
+val prepare :
   ?ink:string ->
   ?font_size:float ->
-  dark:bool -> tex:string -> display:bool -> unit -> bytes option
+  dark:bool -> tex:string -> display:bool -> unit -> ((unit -> Lui_scene.image), string) result
 val pointer_hit :
   store:Lui_store.t ->
   rect_of:(int -> Lui_scene.rect) ->

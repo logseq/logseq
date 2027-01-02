@@ -121,11 +121,9 @@ val toggle_pinned : string -> unit
 val set_plugin_disabled : string -> bool -> unit
 val plugin_disabled : Js.Json.t -> bool
 val marketplace_pkgs :
-  ?refresh:bool -> Signal.scheduler -> Js.Json.t Js.Promise.t
+  ?refresh:bool -> unit -> Js.Json.t Js.Promise.t
 val pkg_asset : string -> string -> string
 val gh_repo_url : string -> string
-type pkg_stat = { stars : int; downloads : int; }
-val package_stat : Js.Json.t -> string -> pkg_stat option
 val fetch_stats : ?refresh:bool -> unit -> Js.Json.t Js.Promise.t
 val supports_auto_updates : bool
 val auto_updates : unit -> bool

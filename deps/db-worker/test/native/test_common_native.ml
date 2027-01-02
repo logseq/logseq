@@ -417,6 +417,8 @@ let test_db_order_fractional_keys () =
   let keys =
     generate_n_keys_between (Some "a0") (Some "a1") 5
   in
+  check "appending keys crosses digit boundaries in order"
+    (generate_n_keys_between (Some "ay") None 4 = [ "az"; "b00"; "b01"; "b02" ]);
   check "db-order multi-key generation is balanced, ordered and bounded"
     (keys = [ "a08"; "a0G"; "a0V"; "a0d"; "a0l" ]
      && List.sort_uniq String.compare keys = keys

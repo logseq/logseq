@@ -89,6 +89,7 @@ module Uuid_gens :
     val of_seq : (key * 'a) Seq.t -> 'a t
   end
 val invalidation : unit -> int * int Uuid_gens.t
+val title_uuid_gen_bumped : string -> int Uuid_gens.t -> int Uuid_gens.t -> bool
 val invalidate_pull_caches : unit -> unit
 val invalidate_pull_uuids : string list -> unit
 val prime_ref_metas : (string * string) list -> unit
@@ -96,6 +97,7 @@ val prime_pull_meta : name:string -> uuid:string -> entity:Wire.t -> unit
 val prime_pull_caches : generation:int -> string -> Wire.t -> unit
 val ref_meta_for_edit :
   string -> string -> (string * bool * bool) option Js.Promise.t
+val queue_workspace_title : string -> string -> (bool -> unit) -> unit
 val uuid_meta_state :
   Lui_ui.ui_context ->
   string ->

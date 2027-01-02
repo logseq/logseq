@@ -26,6 +26,47 @@ let () =
   | _ -> failwith "remote image URLs should use the fetch loader"
 
 let () =
+  let execute, pump = Lui_resource.executor_queued () in
+  let images = Host_images.create ~executor:execute ~on_change:ignore () in
+  let store = Lui_store.create () in
+  let initial = Theme_vars.current_dark () in
+  Fun.protect ~finally:(fun () -> Host_images.dispose images; Theme_vars.set_dark initial) (fun () ->
+    Theme_vars.set_dark false;
+    let tex = "\\frac{x}{2}+\\sqrt{y}" in
+    let url = Native_katex.resource_url ~tex ~display:true ~dark:false () in
+    let run ops =
+      let batch = batch ops in
+      Lui_store.apply_batch store batch;
+      Host_images.sync_batch images store batch in
+    run (add 1 url @ add 2 url);
+    Theme_vars.set_dark true;
+    let run_worker () = Domain.join (Domain.spawn pump) in
+    check "Two equal formulas share one job" (run_worker () = 1);
+    Host.drain ();
+    let image id = Option.get (Host_images.image_of images id) in
+    let light = image 1 in
+    check "Formula owners share the bitmap" (light == image 2);
+    Host_images.refresh_math images store;
+    check "Refreshing the captured theme queues one new raster" (run_worker () = 1);
+    Host.drain ();
+    let dark = image 1 in
+    check "A theme switch during a pending load cannot recolor the original formula"
+      (light.ipix <> dark.ipix && light.iw = dark.iw && light.ih = dark.ih);
+    let red = Native_katex.resource_url ~ink:"#ff0000" ~tex ~display:true ~dark:true () in
+    run (add 3 red);
+    ignore (run_worker ());
+    Host.drain ();
+    let pixels = (image 3).ipix in
+    let visible = ref false in
+    for i = 0 to Bytes.length pixels / 4 - 1 do
+      let channel n = Bytes.get_uint8 pixels (4 * i + n) in
+      if channel 3 > 0 then visible := true;
+      check "Direct math pixels are premultiplied RGBA"
+        (channel 0 = channel 3 && channel 1 = 0 && channel 2 = 0)
+    done;
+    check "Explicit formula ink survives theme changes" !visible)
+
+let () =
   let execute,pump=Lui_resource.executor_queued () in
   let loads=ref 0 and changed=ref [] in
   let images=Host_images.create ~executor:execute

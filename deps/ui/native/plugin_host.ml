@@ -171,7 +171,7 @@ end)
 
 type owned_context_menu = {
   menu : active_context_menu;
-  owner_generation : int;
+  owner_runner : Plugin_runner.t;
 }
 
 let active_context_menu_ref : owned_context_menu option ref = ref None
@@ -293,10 +293,16 @@ let marketplace_url =
 
 let marketplace : Js.Json.t Js.Promise.t option ref = ref None
 
+(* A forced refresh can replace an in-flight request before it fails. *)
+let forget_failed_request cache request =
+  match !cache with
+  | Some current when current == request -> cache := None
+  | _ -> ()
+
 (* cljs plugin-handler/load-marketplace-plugins: packages list, kept on
    the web platform filter; the fetch lands async while the view already
    renders its loading state *)
-let marketplace_pkgs ?(refresh = false) (owner : Signal.scheduler) : Js.Json.t Js.Promise.t =
+let marketplace_pkgs ?(refresh = false) () : Js.Json.t Js.Promise.t =
   if refresh then marketplace := None;
   match !marketplace with
   | Some p -> p
@@ -312,11 +318,11 @@ let marketplace_pkgs ?(refresh = false) (owner : Signal.scheduler) : Js.Json.t J
                      (fun pkg ->
                        jbool pkg "web" || not (jbool pkg "effect"))
                      (Array.to_list xs))
-            | None -> [||]
+            | None ->
+                forget_failed_request marketplace p;
+                [||]
           in
-          bump ();
           resolve (Js.Json.array pkgs));
-      ignore (dirty_signal owner);
       p)
 
 (* cljs plugin-handler/load-marketplace-stats *)
@@ -333,7 +339,8 @@ let fetch_stats ?(refresh = false) () : Js.Json.t Js.Promise.t =
       let p, resolve, _reject = Js.Promise.pending () in
       marketplace_stats := Some p;
       https_json stats_url (fun j ->
-          bump ();
+          if Option.is_none (Js.Json.decodeObject j) then
+            forget_failed_request marketplace_stats p;
           resolve j);
       p
 let call_button_action _pid _action _key = report_unavailable "callButtonAction"
@@ -371,38 +378,6 @@ let pkg_asset id asset =
 (* cljs plugin-handler/gh-repo-url *)
 let gh_repo_url repo = "https://github.com/" ^ repo
 
-type pkg_stat = { stars : int; downloads : int }
-
-(* stats.json is keyed by package id; total downloads is summed from
-   the release triples *)
-let package_stat stats id =
-  match Js.Json.decodeObject stats with
-  | None -> None
-  | Some _ -> (
-      let s = getf stats id in
-      match Js.Json.decodeObject s with
-      | None -> None
-      | Some _ ->
-          let stars =
-            Option.value ~default:0.
-              (Js.Json.decodeNumber (getf s "stargazers_count"))
-            |> int_of_float
-          in
-          let downloads =
-            match Js.Json.decodeArray (getf s "releases") with
-            | Some rels ->
-                Array.fold_left
-                  (fun acc rel ->
-                    match Js.Json.decodeArray rel with
-                    | Some r when Array.length r > 2 -> (
-                        match Js.Json.decodeNumber r.(2) with
-                        | Some n -> acc + int_of_float n
-                        | None -> acc)
-                    | _ -> acc)
-                  0 rels
-            | None -> 0
-          in
-          Some { stars; downloads })
 let install_marketplace _pkg = report_unavailable "installMarketplace"
 let unregister_plugin _pid = report_unavailable "unregisterPlugin"
 let set_plugin_disabled _pid _on = report_unavailable "setDisabled"
@@ -499,13 +474,6 @@ let retire_command_plugin shutdown plugin =
         | Some (open_id, _, _) when open_id = plugin.id -> Runtime.signal_set cell None
         | _ -> ()) !(Popup_visible.st)
   | Some _ | None -> ());
-  (match !active_context_menu_ref with
-   | Some owned
-     when owned.menu.menu_plugin_id = plugin.id
-          && owned.owner_generation = plugin.generation ->
-       set_context_menu None;
-       !restore_context_menu_focus_hook ()
-   | Some _ | None -> ());
   bump ()
 
 let close_command_plugin = retire_command_plugin Plugin_runner.close
@@ -837,7 +805,11 @@ let cancel_plugin_io runner =
 let () =
   Plugin_runner.close_hook_ref := (fun runner ->
     cancel_plugin_io runner;
-    bump ())
+    match !active_context_menu_ref with
+    | Some owned when owned.owner_runner == runner ->
+        set_context_menu None;
+        !restore_context_menu_focus_hook ()
+    | Some _ | None -> bump ())
 let () = Runtime.graph_changed_hook := fire_graph_changed
 
 let portable_commands () =
@@ -1192,11 +1164,6 @@ let surface_instance id =
       | Some _ | None -> None)
   | None -> None
 
-let surface_instance_for_generation id generation =
-  match surface_instance id with
-  | Some plugin when plugin.generation = generation -> Some plugin
-  | Some _ | None -> None
-
 let invoke_plugin_event ?writes plugin ~slot ~args services reads =
   let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
   Ui_task.create ~cancel:(fun () ->
@@ -1280,9 +1247,10 @@ let () =
     let services, reads, writes = Plugin_read_services.capture_editor ~id:plugin in
     ignore (invoke_surface_event ~writes ~id ~slot ~args services reads))
 
-let dispatch_context_menu_event ~id ~generation ~slot ~args =
-  match Plugin_protocol.plugin_id id, surface_instance_for_generation id generation with
-  | Ok pid, Some plugin ->
+let dispatch_context_menu_event owned ~slot ~args =
+  let id = owned.menu.menu_plugin_id in
+  match Plugin_protocol.plugin_id id, surface_instance id with
+  | Ok pid, Some plugin when plugin.runner == owned.owner_runner ->
       let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
       ignore (invoke_plugin_event ~writes plugin ~slot ~args services reads)
   | _ -> ()
@@ -1292,9 +1260,7 @@ let dismiss_context_menu_without_focus () =
   | Some owned ->
       set_context_menu None;
       Option.iter (fun slot ->
-        dispatch_context_menu_event
-          ~id:owned.menu.menu_plugin_id
-          ~generation:owned.owner_generation
+        dispatch_context_menu_event owned
           ~slot ~args:Json.Null)
         owned.menu.menu_request.Plugin_protocol.menu_on_dismiss
   | None -> ()
@@ -1304,9 +1270,7 @@ let select_context_menu ~epoch ~id =
   | Some owned when owned.menu.menu_epoch = epoch ->
       set_context_menu None;
       !restore_context_menu_focus_hook ();
-      dispatch_context_menu_event
-        ~id:owned.menu.menu_plugin_id
-        ~generation:owned.owner_generation
+      dispatch_context_menu_event owned
         ~slot:owned.menu.menu_request.Plugin_protocol.menu_on_select
         ~args:(Json.Object [ "id", Json.String id ])
   | Some _ | None -> ()
@@ -1317,9 +1281,7 @@ let dismiss_context_menu ~epoch =
       set_context_menu None;
       !restore_context_menu_focus_hook ();
       Option.iter (fun slot ->
-        dispatch_context_menu_event
-          ~id:owned.menu.menu_plugin_id
-          ~generation:owned.owner_generation
+        dispatch_context_menu_event owned
           ~slot ~args:Json.Null)
         owned.menu.menu_request.Plugin_protocol.menu_on_dismiss
   | Some _ | None -> ()
@@ -1339,7 +1301,7 @@ let () =
         incr context_menu_epoch;
         set_context_menu
           (Some
-             { owner_generation = owner.generation
+             { owner_runner = owner.runner
              ; menu =
                  { menu_epoch = !context_menu_epoch
                  ; menu_plugin_id = id

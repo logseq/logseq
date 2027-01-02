@@ -537,11 +537,29 @@ let find_block projection ~scope ~uuid =
   in
   find 0 (rows projection)
 
+let indexed_block projection section identity uuid =
+  let row_key = "block:" ^ repository_key section.section identity in
+  match row_for_key projection row_key with
+  | Some (Block row) when row.header_key = section.heading_key
+      && Model.block_has_uuid uuid row.block -> Some row
+  | _ -> None
+
 let key_for_uuid projection ~scope ~uuid =
   let identity = scoped_key scope uuid in
   List.find_map (fun section ->
-    let row_key = "block:" ^ repository_key section.section identity in
-    match row_for_key projection row_key with
-    | Some (Block row) when row.header_key = section.heading_key
-        && Model.block_has_uuid uuid row.block -> Some row.row_key
-    | _ -> None) projection.sections
+    Option.map (fun row -> row.row_key) (indexed_block projection section identity uuid))
+    projection.sections
+
+(* Editing can originate in another surface. Preserve projection order when
+   an embedded occurrence precedes the block in its ordinary section. *)
+let first_block_for_uuid projection uuid =
+  if projection.embedded_sources = [] then
+    List.find_map (fun section ->
+      indexed_block projection section (scoped_key section.section.scope uuid) uuid)
+      projection.sections
+  else
+    List.find_map (fun section ->
+      List.find_map (fun chunk ->
+        Array.find_map (function
+          | Block row when Model.block_has_uuid uuid row.block -> Some row
+          | _ -> None) chunk.entries) section.body) projection.sections
