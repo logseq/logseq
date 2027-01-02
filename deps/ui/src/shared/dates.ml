@@ -59,8 +59,10 @@ let days_in_month ~y ~m =
 (* Gregorian 0001-01-01 was Monday. Calendar geometry must not depend on
    the host time zone or the range supported by mktime. *)
 let weekday ~year ~month ~day =
-  let y = year - 1 in
-  let prior_years = y * 365 + y / 4 - y / 100 + y / 400 in
+  (* Weekdays repeat every 400 years. Use a nonnegative cycle index even
+     for the leading December cells in the January 0001 grid. *)
+  let y = ((year - 1) mod 400 + 400) mod 400 in
+  let prior_years = y * 365 + y / 4 - y / 100 in
   let rec add_months m n =
     if m = month then n else add_months (m + 1) (n + days_in_month ~y:year ~m)
   in
@@ -106,8 +108,10 @@ let weekday_offset ~week_starts_on weekday =
 
 let calendar_navigate ~week_starts_on ~year ~month ~day ~key ~shift =
   let month_at delta =
-    let index = year * 12 + month - 1 + delta in
-    index / 12, index mod 12 + 1
+    let m = month + delta in
+    if m < 1 then year - 1, m + 12
+    else if m > 12 then year + 1, m - 12
+    else year, m
   in
   let month_step delta =
     let y, m = month_at delta in

@@ -86,6 +86,13 @@ let run () =
   check "plugin rejects one extra byte" (validate (payload ^ "x") = Error Resource_limit);
   check "plugin rejects a partial scalar"
     (validate (String.sub payload 0 (String.length payload - 1)) = Error Invalid_request);
+  check "A January 0001 grid can label the previous Sunday"
+    (Dates.weekday ~year:0 ~month:12 ~day:31 = 0);
+  check "Year zero is a leap year with a Tuesday in the first cell of February"
+    (Dates.weekday ~year:0 ~month:2 ~day:1 = 2 && Dates.days_in_month ~y:0 ~m:2 = 29);
+  check "PageUp from January of year zero reaches the previous December"
+    (Dates.calendar_navigate ~week_starts_on:1 ~year:0 ~month:1 ~day:31
+       ~key:"PageUp" ~shift:false = (-1,12,31));
   List.iteri (fun week_starts_on (home,finish) ->
     for offset=0 to 6 do
       check "Week offsets rotate through all seven configured starts"
