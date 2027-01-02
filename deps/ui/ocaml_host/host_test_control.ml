@@ -15,7 +15,7 @@ type selector = Id of int | Kind of string | Identifier of string
 type command =
   | Tree of selector list * bool * int option * bool
   | State of bool * int option
-  | Click of selector list * int * string list
+  | Click of selector list * int * string list * int
   | Type of string
   | Preedit of string * int
   | Input_area
@@ -164,7 +164,11 @@ let parse line =
         | None -> 1
         | Some (`Int i) when i >= 1 && i <= 3 -> i
         | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
-      Click (target, button, modifiers ())
+      let count = match field "count" with
+        | None -> 1
+        | Some (`Int (1 | 2 as n)) -> n
+        | Some _ -> invalid "Click count must be 1 or 2" in
+      Click (target, button, modifiers (), count)
   | "type" -> Type (string (required "text"))
   | "preedit" -> Preedit (string (required "text"), nonnegative (required "cursor"))
   | "inputArea" -> Input_area

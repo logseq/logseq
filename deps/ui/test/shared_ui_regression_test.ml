@@ -831,6 +831,16 @@ let table_resize_transaction () =
       not (V.Smap.mem "name" release.V.sized) &&
       V.Smap.find "name" release.V.table_flex_widths = 240 &&
       V.finish_table_resize release ~owner:7 ~commit:true = release);
+  let persisted = Option.get (Views_wire.decode_view_ent (Wire.Map
+    [Wire.kw "block/uuid", Wire.Uuid release.view_uuid;
+     Wire.kw "logseq.property.table/sized-columns", Wire.Map [Wire.kw "title", Wire.Int 213]])) in
+  let acknowledged = V.apply_view_entity release persisted in
+  check "Acknowledging a saved width keeps the next column's fit current"
+    (V.table_fit_current ~started:release acknowledged);
+  check "A changed width, an active drag or another view invalidates an outstanding fit"
+    (not (V.table_fit_current ~started:initial acknowledged)
+     && not (V.table_fit_current ~started:initial move)
+     && not (V.table_fit_current ~started:initial { initial with view_uuid = "table-b" }));
   let low = V.move_table_resize start ~owner:7 ~x:(-1000.) in
   let high = V.move_table_resize start ~owner:7 ~x:1000. in
   check "Resize previews clamp to the table's supported width range"

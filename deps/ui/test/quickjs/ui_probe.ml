@@ -1205,6 +1205,26 @@ let run path =
   runner_shutdown_probe ();
   runner_start_cancellation_probe ();
 
+  let macro_changes = ref 0 in
+  let previous_hook = !Plugin_broker.macro_change_hook in
+  Plugin_broker.macro_change_hook := (fun () -> incr macro_changes);
+  let sync_id = success (plugin_id "runner-sync-host-probe") in
+  let sync_source =
+    {|export async function run(host) {
+        for (let i = 0; i < 8; i++) await host.getSettings();
+        return [];
+      }|} in
+  let sync_loading =
+    observe (Plugin_host.load_command_plugin ~renderers:[] ~id:sync_id
+      ~grants:[Editor_command] ~source:sync_source) in
+  Host.drain ();
+  Plugin_broker.macro_change_hook := previous_hook;
+  check "a command-only plugin leaves macro slots intact" (!macro_changes = 0);
+  check "synchronous host replies drain without timer round-trips" (Option.is_some !sync_loading);
+  (match await sync_loading with
+   | Ok plugin -> Plugin_host.unload_command_plugin plugin
+   | Error error -> failwith ("sync host probe load: " ^ error_name error));
+
   (* A runnable invocation that spans more than one QuickJS poll slice must
      hand control back to the native mailbox between slices. Each slice is a
      32-job poll; this activation chains 96 microtasks, so it needs three.
