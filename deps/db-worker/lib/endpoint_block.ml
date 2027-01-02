@@ -1172,14 +1172,7 @@ let open_block_tree db (root_uuid : string) : Wire.t =
     match canonical with
     | Wire.Map kvs -> (
         match Plain_value.map_get "blocks" kvs with
-        | Some (Wire.Map bm) ->
-            Wire.Map
-              (List.filter
-                 (fun (k, _) ->
-                   match k with
-                   | Wire.Uuid u -> List.mem u block_uuids
-                   | _ -> false)
-                 bm)
+        | Some (Wire.Map _ as blocks) -> blocks
         | _ -> Wire.Map [])
     | _ -> Wire.Map []
   in
