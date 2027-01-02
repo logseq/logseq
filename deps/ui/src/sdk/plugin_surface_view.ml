@@ -77,7 +77,8 @@ let keep_newer_input_echo value pending =
 (* structural identity: node kinds, child counts, and every prop that
    cannot be updated in place. Lensed props (text content/foreground,
    button text, input text/placeholder, checkbox text/checked state,
-   progress value) are excluded — they flow through signals instead. *)
+   progress value, container hover/pressed/cursor styles) are excluded —
+   they flow through signals instead. *)
 let text_align_of = function
   | Some "center" -> Some `center
   | Some "end" -> Some `end_
@@ -137,11 +138,6 @@ let rec fingerprint node buffer =
   let opt f = function None -> chr '-' | Some v -> f v in
   let flt v = str (string_of_float v) in
   let color c = num (String.length c); chr ':'; str c in
-  let container_cursor = function
-    | `default -> chr 'd'
-    | `pointer -> chr 'p'
-    | `text -> chr 't'
-  in
   let inline_fp run =
     match run with
     | Inline_text { text; bold; italic; background } ->
@@ -224,26 +220,20 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children; _ } ->
       chr 'M'; opt str layout; chr ','; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt color hover_background; chr ','; opt color hover_border_color; chr ',';
-      opt flt hover_opacity; chr ','; opt color pressed_background; chr ',';
-      opt flt pressed_opacity; chr ','; opt container_cursor cursor; chr ',';
       opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
       opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
       num (Array.length children);
       Array.iter (fun child -> chr ';'; fingerprint child buffer) children
-  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children; _ } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt color hover_background; chr ','; opt color hover_border_color; chr ',';
-      opt flt hover_opacity; chr ','; opt color pressed_background; chr ',';
-      opt flt pressed_opacity; chr ','; opt container_cursor cursor; chr ',';
       opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
       opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
       str (if flex_wrap then "1" else "0"); chr ',';
@@ -872,35 +862,93 @@ let plugin_panel_shadow = "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb
 
 let optional_positive n = if n > 0 then Some n else None
 
-let container_props ~shadow ~width_viewport ~height_viewport
-    ~hover_background ~hover_border_color ~hover_opacity
-    ~pressed_background ~pressed_opacity ~cursor =
+type container_interaction = {
+  hover_background : Plugin_ui.color option;
+  hover_border_color : Plugin_ui.color option;
+  hover_opacity : float option;
+  pressed_background : Plugin_ui.color option;
+  pressed_opacity : float option;
+  cursor : Plugin_ui.container_cursor option;
+}
+
+let container_static_props ~shadow ~width_viewport ~height_viewport =
   let add opt prop acc =
     match opt with
     | None -> acc
     | Some value -> prop value :: acc
   in
   []
-  |> add cursor Ui_components.Prop.cursor
-  |> add pressed_opacity Ui_components.Prop.pressed_opacity
-  |> add pressed_background Ui_components.Prop.pressed_background
-  |> add hover_opacity Ui_components.Prop.hover_opacity
-  |> add hover_border_color Ui_components.Prop.hover_border
-  |> add hover_background Ui_components.Prop.hover_background
   |> add height_viewport Ui_components.Prop.height_viewport
   |> add width_viewport Ui_components.Prop.width_viewport
   |> fun acc -> if shadow then Ui_components.Prop.shadow plugin_panel_shadow :: acc else acc
 
+let container_interaction_props (style : container_interaction) =
+  let add opt prop acc =
+    match opt with
+    | None -> acc
+    | Some value -> prop value :: acc
+  in
+  []
+  |> add style.cursor Ui_components.Prop.cursor
+  |> add style.pressed_opacity Ui_components.Prop.pressed_opacity
+  |> add style.pressed_background Ui_components.Prop.pressed_background
+  |> add style.hover_opacity Ui_components.Prop.hover_opacity
+  |> add style.hover_border_color Ui_components.Prop.hover_border
+  |> add style.hover_background Ui_components.Prop.hover_background
+
+let with_static_container_props ~shadow ~width_viewport ~height_viewport elem =
+  match container_static_props ~shadow ~width_viewport ~height_viewport with
+  | [] -> elem
+  | props -> Ui_components.with_props props elem
+
 let with_container_props ~shadow ~width_viewport ~height_viewport
     ~hover_background ~hover_border_color ~hover_opacity
     ~pressed_background ~pressed_opacity ~cursor elem =
+  let interaction =
+    { hover_background; hover_border_color; hover_opacity
+    ; pressed_background; pressed_opacity; cursor }
+  in
   match
-    container_props ~shadow ~width_viewport ~height_viewport
-      ~hover_background ~hover_border_color ~hover_opacity
-      ~pressed_background ~pressed_opacity ~cursor
+    container_static_props ~shadow ~width_viewport ~height_viewport
+    @ container_interaction_props interaction
   with
   | [] -> elem
   | props -> Ui_components.with_props props elem
+
+let sync_optional_prop ctx node prop encode value =
+  match value with
+  | Some v -> Ui_components.Prop.set ctx node (encode v)
+  | None -> Lui_runtime.remove_prop ctx.Lui_ui.ui_application node prop
+
+let apply_container_interaction ctx node (style : container_interaction) =
+  let open Lui_protocol in
+  sync_optional_prop ctx node HoverBackground Ui_components.Prop.hover_background style.hover_background;
+  sync_optional_prop ctx node HoverBorder Ui_components.Prop.hover_border style.hover_border_color;
+  sync_optional_prop ctx node HoverOpacity Ui_components.Prop.hover_opacity style.hover_opacity;
+  sync_optional_prop ctx node PressedBackground Ui_components.Prop.pressed_background style.pressed_background;
+  sync_optional_prop ctx node PressedOpacity Ui_components.Prop.pressed_opacity style.pressed_opacity;
+  sync_optional_prop ctx node Cursor Ui_components.Prop.cursor style.cursor
+
+(* Bind optional interaction-state props reactively on the mounted container
+   so hover/pressed/cursor changes update in place (and clear via RemoveProp
+   when absent) without changing the structural fingerprint or remounting
+   focused descendant controls. *)
+let with_container_interaction_signal ~extract tree_s elem =
+  Lui_elements.custom (fun ctx parent ->
+    let node = Lui_elements.mount ctx ?parent elem in
+    ignore (Ui_parts.standard_kind ctx node);
+    let last = ref None in
+    ignore
+      (Signal.own ctx.Lui_ui.ui_scope
+         (Signal.observe tree_s (fun tree ->
+            let next = extract tree in
+            if !last <> Some next then begin
+              last := Some next;
+              ctx.Lui_ui.ui_protect (fun () ->
+                if Lui_runtime.node_live ctx.Lui_ui.ui_application node then
+                  apply_container_interaction ctx node next)
+            end)));
+    node)
 
 (* Child content, including fractions and session rows, determines the
    height of composite buttons independently of the compact control size. *)
@@ -1394,23 +1442,51 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
         [render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
   | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
-      with_container_props ~shadow ~width_viewport ~height_viewport
-        ~hover_background ~hover_border_color ~hover_opacity
-        ~pressed_background ~pressed_opacity ~cursor
-        (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
-           ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
-           (render_children children))
+      let initial =
+        { hover_background; hover_border_color; hover_opacity
+        ; pressed_background; pressed_opacity; cursor }
+      in
+      let extract tree =
+        match at_path tree path with
+        | Some (Column c) ->
+            { hover_background = c.hover_background
+            ; hover_border_color = c.hover_border_color
+            ; hover_opacity = c.hover_opacity
+            ; pressed_background = c.pressed_background
+            ; pressed_opacity = c.pressed_opacity
+            ; cursor = c.cursor }
+        | _ -> initial
+      in
+      with_container_interaction_signal ~extract tree_s
+        (with_static_container_props ~shadow ~width_viewport ~height_viewport
+           (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+              ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
+              (render_children children)))
   | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; hover_background; hover_border_color; hover_opacity; pressed_background; pressed_opacity; cursor; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
-      with_container_props ~shadow ~width_viewport ~height_viewport
-        ~hover_background ~hover_border_color ~hover_opacity
-        ~pressed_background ~pressed_opacity ~cursor
-        (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
-           ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-           ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
-           ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
-           (render_children children))
+      let initial =
+        { hover_background; hover_border_color; hover_opacity
+        ; pressed_background; pressed_opacity; cursor }
+      in
+      let extract tree =
+        match at_path tree path with
+        | Some (Row r) ->
+            { hover_background = r.hover_background
+            ; hover_border_color = r.hover_border_color
+            ; hover_opacity = r.hover_opacity
+            ; pressed_background = r.pressed_background
+            ; pressed_opacity = r.pressed_opacity
+            ; cursor = r.cursor }
+        | _ -> initial
+      in
+      with_container_interaction_signal ~extract tree_s
+        (with_static_container_props ~shadow ~width_viewport ~height_viewport
+           (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
+              ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
+              ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
+              (render_children children)))
   | Grid { columns; gap; padding; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       grid ~columns ~gap ~padding ?grow ?min_width ?min_height
