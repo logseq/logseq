@@ -656,14 +656,8 @@ let first_page_png payload =
       Fun.protect ~finally:(fun () -> close_out_noerr oc)
         (fun () -> output_string oc payload);
       try
-        let ppm = Host_pdf.render_ppm path 1 1. in
-        match Host_image.decode ppm with
-        | Ok image ->
-            let rgba = Host_png.unpremultiply image.Lui_scene.ipix in
-            Some
-              (Host_png.encode_compressed ~w:image.Lui_scene.iw
-                 ~h:image.Lui_scene.ih rgba)
-        | Error _ -> None
+        let image = Host_pdf.render_image path 1 1. in
+        Some (Host_png.encode_compressed ~w:image.iw ~h:image.ih image.ipix)
       with _ -> None)
 
 let with_first_page_preview payload =
