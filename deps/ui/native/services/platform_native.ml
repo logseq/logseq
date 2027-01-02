@@ -1,23 +1,9 @@
 (* Native persistence, appearance state, navigation, and scheduling services.
    This library contains no browser runtime emulation. *)
 
-(* Sys.os_type reports Unix on both macOS and Linux. Probe once and
-   retain the native system name for services that differ between them. *)
-let native_system =
-  if Sys.os_type <> "Unix" then Sys.os_type
-  else
-    let ic = Unix.open_process_args_in "uname" [| "uname"; "-s" |] in
-    let name =
-      Fun.protect
-        ~finally:(fun () ->
-          match Unix.close_process_in ic with
-          | Unix.WEXITED 0 -> ()
-          | _ -> failwith "Could not identify the native operating system")
-        (fun () -> In_channel.input_all ic |> String.trim)
-    in
-    if name = "" then
-      failwith "The native operating system name is empty";
-    name
+external unix_system_name : unit -> string = "logseq_native_unix_system_name"
+
+let native_system = if Sys.os_type = "Unix" then unix_system_name () else Sys.os_type
 
 let is_mac () = native_system = "Darwin"
 
