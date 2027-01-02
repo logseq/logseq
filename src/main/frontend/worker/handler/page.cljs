@@ -161,18 +161,18 @@
 (def-thread-api :thread-api/get-case-page
   [repo page-name-or-uuid]
   (when-let [conn (worker-state/get-datascript-conn repo)]
-    (some-> (ldb/get-case-page @conn page-name-or-uuid)
-            entity-util/entity->map)))
+    (let [db @conn]
+      (some->> (ldb/get-case-page db page-name-or-uuid)
+               (worker-plain/entity->plain-map db)))))
 
 (def-thread-api :thread-api/get-tags-by-name
   [repo name]
   (when-let [conn (worker-state/get-datascript-conn repo)]
-    (->> (entity-util/get-pages-by-name @conn name)
-         (keep (fn [datom]
-                 (some-> (d/entity @conn (:e datom))
-                         entity-util/entity->map)))
-         (filter ldb/class?)
-         vec)))
+    (let [db @conn]
+      (->> (entity-util/get-pages-by-name db name)
+           (keep (fn [datom] (d/entity db (:e datom))))
+           (filter ldb/class?)
+           (mapv #(worker-plain/entity->plain-map db %))))))
 
 (def-thread-api :thread-api/get-block-parent
   [repo block-uuid]

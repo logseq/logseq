@@ -307,6 +307,17 @@
        value))
    form))
 
+(defn entity->plain-map
+  "Transit-safe entity map for worker->renderer payloads.
+
+  `entity-util/entity->map` leaves nested Entities in place. Transit then
+  writes each Entity from its realized cache, which is often only `{:db/id}`.
+  Renderer predicates such as `frontend.util.entity/class?` need `:db/ident`
+  on `:block/tags`, so summarize refs before leaving the worker."
+  [db entity]
+  (some-> (entity-forward-map db entity {})
+          with-explicit-ref-fields-recursive))
+
 (declare worker-plain-value)
 
 (defn- worker-plain-map
