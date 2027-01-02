@@ -143,6 +143,8 @@ let rec measure node =
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
       let text = text_dims label style in
       { w = text.w +. 24.; h = 20. }
+  | Date_picker { include_time; _ } ->
+      { w = 300.; h = if include_time then 380. else 340. }
   | Link { label; _ } ->
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
       text_dims label style
@@ -353,6 +355,16 @@ let rec render_node b x y node =
       end;
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
       render_text b (x +. 22.) (y -. 1.) label style
+  | Date_picker { value; include_time; _ } ->
+      let d = measure node in
+      rect_element x y d ~rx:6. (Some "background") (Some "border") 1. 1. b;
+      let label =
+        match value with
+        | Some value -> value
+        | None -> if include_time then "YYYY-MM-DDTHH:mm" else "YYYY-MM-DD"
+      in
+      let style = { size = Some 14.; weight = Some 500; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
+      render_text b (x +. 12.) (y +. 12.) label style
   | Link { label; _ } ->
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "primary"; mono = false; align = None } in
       render_text b x y label style;
@@ -508,7 +520,7 @@ let rec find_canvas node =
   | Scroll scroll -> find_canvas scroll.child
   | Drop_target target -> find_canvas target.target_child
   | Drag_source source -> find_canvas source.source_child
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Image _ | Media _ | Math _ | Circle _
   | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
 let render_canvas ~width ~height tree =

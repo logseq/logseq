@@ -581,7 +581,14 @@ when generating a plugin from a short description.
 | Jump to a favorite | `ui.shortcutDock({ items, onSelect })` | App icons, wrapping, labels and tooltips |
 | Select a result | `ui.tabList({ items, selected, onSelect, emptyLabel })` | Highlight, arrow navigation and empty state |
 | Manage tabs | Add `onClose` and `onReorder` to the list | Close affordance, focus transfer, drag preview and cancellation |
+| Pick a date or date-time | `ui.datePicker({ value, includeTime, onPick, onClear })` | Native localized calendar grid, week-start setting, optional time input and clear action |
 | Read details or grade a card | `ui.actionCard({ title, body, actions })` | Title hierarchy, single action emphasis or a two-column action grid |
+
+Use `ui.datePicker` for native date and date-time selection. Pass `value` as
+`YYYY-MM-DD` (or `YYYY-MM-DDTHH:mm` when `includeTime: true`), `null`, or a
+`StateRef<string | null>`. `onPick` receives `{ date, year, month, day, dayInt }`
+(plus `hour` and `minute` when `includeTime` is `true`), where `dayInt` is the
+Logseq journal day integer (`YYYYMMDD`). Supply `onClear` to show the clear button.
 
 Use `ui.column([...])` to combine a list with a detail card. The optional
 `heading` on a list can include a count. In the sidebar, a heading makes

@@ -58,6 +58,9 @@ type node =
       on_change : callback_ref; on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }
+  | Date_picker of { value : string option; include_time : bool;
+      on_pick : callback_ref; on_clear : callback_ref option;
+    }
   | Link of { label : string; url_target : string; }
   | Image of { image_source : string; image_allow_private : bool;
       alt : string; width : int option; height : int option;

@@ -101,6 +101,12 @@ type node =
       on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
+  | Date_picker of {
+      value : string option;
+      include_time : bool;
+      on_pick : callback_ref;
+      on_clear : callback_ref option;
+    }
   | Link of { label : string; url_target : string }
   | Image of {
       image_source : string;
@@ -332,6 +338,50 @@ let valid_image_source s =
 let valid_dimension = function
   | Json.Number n when Float.floor n = n && n >= 1. && n <= 4096. -> Some (int_of_float n)
   | _ -> None
+
+let is_leap_year year =
+  (year mod 4 = 0 && year mod 100 <> 0) || year mod 400 = 0
+
+let days_in_month ~year ~month =
+  match month with
+  | 1 | 3 | 5 | 7 | 8 | 10 | 12 -> 31
+  | 4 | 6 | 9 | 11 -> 30
+  | 2 -> if is_leap_year year then 29 else 28
+  | _ -> 0
+
+let parse_digits s start len =
+  if start < 0 || start + len > String.length s then None
+  else
+    let rec loop index acc =
+      if index = start + len then Some acc
+      else
+        let c = s.[index] in
+        if c >= '0' && c <= '9' then
+          loop (index + 1) ((acc * 10) + (Char.code c - Char.code '0'))
+        else None
+    in
+    loop start 0
+
+let valid_date_picker_value ~include_time s =
+  let len = String.length s in
+  let valid_date () =
+    len >= 10 && s.[4] = '-' && s.[7] = '-'
+    &&
+    match parse_digits s 0 4, parse_digits s 5 2, parse_digits s 8 2 with
+    | Some year, Some month, Some day ->
+        year >= 1000 && year <= 9999
+        && month >= 1 && month <= 12
+        && day >= 1 && day <= days_in_month ~year ~month
+    | _ -> false
+  in
+  if len = 10 then valid_date ()
+  else if include_time && len = 16 && s.[10] = 'T' && s.[13] = ':' then
+    valid_date ()
+    &&
+    match parse_digits s 11 2, parse_digits s 14 2 with
+    | Some hour, Some minute -> hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
+    | _ -> false
+  else false
 
 let overlay_alignment_of_string = function
   | "top-leading" -> Some Top_leading
@@ -1056,6 +1106,20 @@ and decode_kind budget depth kind obj =
          | Some _, Ok None -> Error (Invalid_field "onToggle")
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "label"))
+  | "date-picker" ->
+      finish [ "value"; "includeTime"; "onPick"; "onClear" ]
+        (let ( let* ) = Result.bind in
+         let* include_time = get_bool "includeTime" false obj in
+         let* value =
+           match List.assoc_opt "value" obj with
+           | None | Some Json.Null -> Ok None
+           | Some (Json.String s) when valid_date_picker_value ~include_time s -> Ok (Some s)
+           | Some _ -> Error (Invalid_field "value")
+         in
+         let* on_pick = get_callback "onPick" obj in
+         let* on_pick = Option.to_result ~none:(Invalid_field "onPick") on_pick in
+         let* on_clear = get_callback "onClear" obj in
+         Ok (Date_picker { value; include_time; on_pick; on_clear }))
   | "link" ->
       finish [ "label"; "url" ]
         (match get_string "label" obj, get_string "url" obj with
@@ -1238,6 +1302,7 @@ let rec callbacks node =
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
   | Checkbox checkbox -> [ checkbox.on_toggle ]
+  | Date_picker picker -> picker.on_pick :: option_callbacks picker.on_clear
   | Column column -> List.concat_map callbacks (Array.to_list column.children)
   | Row row -> List.concat_map callbacks (Array.to_list row.children)
   | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)

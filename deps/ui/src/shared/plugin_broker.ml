@@ -531,7 +531,7 @@ let rec authorize_tree session node =
       Drop_target { target with target_child = authorize_tree session target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = authorize_tree session source.source_child }
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
 (* Media redirect resolution. Images never follow redirects (the platform
@@ -936,7 +936,7 @@ let rec collect_media_sources acc node =
         acc record.children
   | Drop_target target -> collect_media_sources acc target.target_child
   | Drag_source source -> collect_media_sources acc source.source_child
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> acc
 
 let rec rewrite_media_sources mapping node =
@@ -971,7 +971,7 @@ let rec rewrite_media_sources mapping node =
       Drop_target { target with target_child = rewrite_media_sources mapping target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = rewrite_media_sources mapping source.source_child }
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> node
 
 (* Resolution is asynchronous, so tree updates for one surface can overlap.

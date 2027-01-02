@@ -185,6 +185,10 @@ let rec fingerprint node buffer =
   | Text_input { search; multiline; on_submit; _ } ->
       chr (if search then 'F' else if multiline then 'A' else 'I'); str (match on_submit with Some _ -> "1" | None -> "0")
   | Checkbox { label; _ } -> chr 'C'; num (String.length label); chr ':'; str label
+  | Date_picker { include_time; on_clear; _ } ->
+      chr 'Y';
+      str (if include_time then "1" else "0");
+      str (match on_clear with Some _ -> "1" | None -> "0")
   | Link { label; url_target } ->
       chr 'L';
       num (String.length label); chr ':'; str label;
@@ -768,7 +772,7 @@ let rec scale_node zoom node =
     | Button button -> Button { button with children = children button.children }
     | Math math ->
         Math { math with font_size = Some ((Option.value math.font_size ~default:15.) *. zoom) }
-    | Navigation _ | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
+    | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
     | Rich_text rich ->
         Rich_text
           { runs =
@@ -851,7 +855,7 @@ let rec subtree_has_canvas node =
   | Scroll scroll -> subtree_has_canvas scroll.child
   | Drop_target target -> subtree_has_canvas target.target_child
   | Drag_source source -> subtree_has_canvas source.source_child
-  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
+  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Date_picker _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
 
 let flex_fill filled =
@@ -1198,6 +1202,47 @@ let render_navigation ?(sidebar = false) dispatch nav =
   Ui_navigation.view ~sidebar ~nav ~on_select ?on_close ?on_reorder ~on_action
     ~close_label:(I18n.t "ui/close-tab") ()
 
+let date_picker_pick_payload ~include_time (date : Dates.t) =
+  let fields = Dates.fields date in
+  let day_int = Dates.journal_day_of date in
+  let iso =
+    if include_time then
+      Printf.sprintf "%04d-%02d-%02dT%02d:%02d"
+        fields.year fields.month fields.day fields.hours fields.minutes
+    else
+      Printf.sprintf "%04d-%02d-%02d" fields.year fields.month fields.day
+  in
+  let base =
+    [ "date", Json.String iso
+    ; "year", Json.Number (float_of_int fields.year)
+    ; "month", Json.Number (float_of_int fields.month)
+    ; "day", Json.Number (float_of_int fields.day)
+    ; "dayInt", Json.Number (float_of_int day_int) ]
+  in
+  let payload =
+    if include_time then
+      base
+      @ [ "hour", Json.Number (float_of_int fields.hours)
+        ; "minute", Json.Number (float_of_int fields.minutes) ]
+    else base
+  in
+  iso, Json.Object payload
+
+let render_date_picker ~value ~include_time ~on_pick ~on_clear =
+  let initial = Option.bind value Dates.parse_local_datetime in
+  Ui_components.calendar
+    ~week_starts_on:(Sdk_config.calendar_week_starts_on ())
+    ~month_label:I18n.calendar_month_label
+    ~day_label:I18n.calendar_day_label
+    ~translate:I18n.t
+    ?initial
+    ~datetime:include_time
+    ?on_clear
+    ~on_pick:(fun date ->
+      let iso, args = date_picker_pick_payload ~include_time date in
+      on_pick iso args)
+    ()
+
 let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
   let open Plugin_ui in
   let render_children children =
@@ -1311,6 +1356,57 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
           fire (function Checkbox checkbox -> Some checkbox.on_toggle | _ -> None)
             (json_bool "checked" checked))
         []
+  | Date_picker { value; include_time; on_clear; _ } ->
+      let pending_picks = ref [] in
+      let mounted_value = ref value in
+      let last_authoritative = ref value in
+      let mount_version = ref 0 in
+      let rec take n = function
+        | [] -> []
+        | _ when n <= 0 -> []
+        | head :: tail -> head :: take (n - 1) tail
+      in
+      let mount_state tree =
+        let authoritative =
+          match at_path tree path with
+          | Some (Date_picker picker) -> picker.value
+          | _ -> value
+        in
+        if authoritative <> !last_authoritative then begin
+          last_authoritative := authoritative;
+          match authoritative with
+          | Some picked -> (
+              match keep_newer_input_echo picked !pending_picks with
+              | Some newer ->
+                  pending_picks := newer;
+                  mounted_value := authoritative
+              | None ->
+                  pending_picks := [];
+                  mounted_value := authoritative;
+                  incr mount_version)
+          | None ->
+              pending_picks := [];
+              mounted_value := None;
+              incr mount_version
+        end;
+        !mount_version, !mounted_value
+      in
+      let render_calendar (_, current_value) =
+        render_date_picker
+          ~value:current_value
+          ~include_time
+          ~on_pick:(fun iso args ->
+            pending_picks := iso :: take 7 !pending_picks;
+            fire (function Date_picker picker -> Some picker.on_pick | _ -> None) args)
+          ~on_clear:(Option.map
+            (fun _ () ->
+              pending_picks := [];
+              fire (function Date_picker picker -> picker.on_clear | _ -> None) Json.Null)
+            on_clear)
+      in
+      scoped (fun ctx ->
+        let state = Logseq_el.own ctx (Signal.map mount_state tree_s) in
+        reactive ~equal:(fun (a, _) (b, _) -> a = b) render_calendar state)
   | Link { label; url_target } when sidebar ->
       Ui_components.with_props [Ui_components.Prop.font_size "0.8125rem";
         Ui_components.Prop.hover_background Ui_navigation.hover;
@@ -1700,6 +1796,12 @@ let render dispatch node =
         Ui_components.checkbox ~label ~checked
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
+    | Date_picker { value; include_time; on_pick; on_clear } ->
+        render_date_picker
+          ~value
+          ~include_time
+          ~on_pick:(fun _ args -> dispatch ~slot:on_pick ~args)
+          ~on_clear:(Option.map (fun slot () -> dispatch ~slot ~args:Json.Null) on_clear)
     | Link { label; url_target } -> link ~url:url_target ~text:label []
     | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
         image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height
