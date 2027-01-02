@@ -3,8 +3,14 @@ module A = Editor_actions
 
 let state = ref Block_drag.empty
 
-let context () = Runtime.repo (), Runtime.route ()
+let context scope = A.block_drag_context ~scope
 let source () = Block_drag.source !state
+
+let current_context () =
+  match source () with
+  | Some (owner : S.drag_owner) -> context owner.S.scope
+  | None -> context "main"
+
 let preview () = Block_drag.preview !state
 
 let ready () =
@@ -27,16 +33,16 @@ let retire next =
 let reset () = retire Block_drag.empty
 let cancel () = retire (Block_drag.cancel !state)
 
-let arm ~source ~x ~y =
+let arm ~(source : S.drag_owner) ~x ~y =
   reset ();
-  state := Block_drag.arm ~context:(context ()) ~source ~x ~y
+  state := Block_drag.arm ~context:(context source.S.scope) ~source ~x ~y
 
 let begin_drag (source : S.drag_owner) =
   A.begin_block_drag ~scope:source.scope source.uuid
 
-let activate source =
+let activate (source : S.drag_owner) =
   reset ();
-  state := Block_drag.activate ~context:(context ()) ~source;
+  state := Block_drag.activate ~context:(context source.S.scope) ~source;
   begin_drag source;
   publish ()
 
@@ -47,7 +53,7 @@ let label (source : S.drag_owner) =
 
 let move ~x ~y ~target =
   let was_active = preview () <> None in
-  state := Block_drag.move ~context:(context ()) ~x ~y ~target !state;
+  state := Block_drag.move ~context:(current_context ()) ~x ~y ~target !state;
   (match preview () with
    | Some (source, _) ->
        if not was_active then begin_drag source;
@@ -59,7 +65,7 @@ let move ~x ~y ~target =
   publish ()
 
 let drop ~alt target =
-  let next, intent = Block_drag.release ~context:(context ()) ~target !state in
+  let next, intent = Block_drag.release ~context:(current_context ()) ~target !state in
   if preview () <> None then Drag_drop.Preview.hide ();
   state := next;
   publish ();

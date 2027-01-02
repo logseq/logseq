@@ -3042,10 +3042,14 @@ let delete_selection_from_block_menu () =
 let find_outliner_block ~scope uuid =
   Option.bind (S.outliner_blocks_in_scope scope) (fun blocks -> S.find_in blocks uuid)
 
+let block_drag_context ~scope =
+  Runtime.repo (),
+  (if S.is_pane_scope scope then None else Some (Runtime.route ()))
+
 type block_drag = {
   source : string;
   scope : string;
-  origin : string * Model.route;
+  origin : string * Model.route option;
   selected : S.String_set.t;
   roots : string list;
 }
@@ -3077,7 +3081,7 @@ let begin_block_drag ~scope src =
       S.String_set.singleton src,
       (if find_outliner_block ~scope src <> None then [S.original_uuid_in_scope ~scope src] else [])
   in
-  let origin = Runtime.repo (), Runtime.route () in
+  let origin = block_drag_context ~scope in
   block_drag := Some { source = src; scope; origin; selected; roots };
   flush_edit ();
   clear_selection ()
@@ -3088,8 +3092,10 @@ let dragged_block_uuids src =
   match !block_drag with
   | Some drag when drag.source = src ->
       (* Refreshes republish the current outline even while its pointer
-         is held. Keep the drag as long as its route and source survive. *)
-      if drag.origin = (Runtime.repo (), Runtime.route ())
+         is held. Keep the drag as long as its owning outliner context
+         and source survive. Pane focus changes the global route without
+         replacing the pane outline. *)
+      if drag.origin = block_drag_context ~scope:drag.scope
          && find_outliner_block ~scope:drag.scope src <> None
       then drag.roots else []
   | _ -> if S.String_set.mem src (S.selected ()) then
