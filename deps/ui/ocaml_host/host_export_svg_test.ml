@@ -150,6 +150,69 @@ let test_semantic_tokens () =
        expect_hex "svg resolves info path stroke" "info" "stroke";
        expect_hex "svg resolves muted circle fill" "muted" "fill";
        expect_hex "svg resolves surface-raised circle stroke" "surface-raised" "stroke");
+  (* Portable theme with translucent raised & elevated surfaces preserves alpha
+     through Theme_vars.color_of and SVG export while keeping HSL channel slash
+     alpha working for callers like scrim and secondary buttons. *)
+  let translucent_doc =
+    Json.Object
+      [ "specVersion", Json.Number 1.
+      ; "appearance", Json.String "adaptive"
+      ; "shared", Json.Object
+          [ "colors", Json.Object
+              [ "surface", Json.Object
+                  [ "canvas", Json.String "#00000000"
+                  ; "raised", Json.String "#22334480"
+                  ; "elevated", Json.String "#11223399"
+                  ]
+              ]
+          ]
+      ]
+  in
+  let validated =
+    match Theme_document.validate translucent_doc with
+    | Ok doc -> doc
+    | Error err -> failwith ("translucent portable theme rejected: " ^ Theme_document.error_name err)
+  in
+  let compiled =
+    match Theme_compile.compile validated with
+    | Ok res -> res
+    | Error err -> failwith ("translucent portable theme compile failed: " ^ Theme_compile.error_name err)
+  in
+  let install_compiled mode (snap : Ui_theme.snapshot) =
+    let palette = Ui_theme.css_palette mode ~accent:"logseq" in
+    let resolved =
+      Ui_theme_vars.resolve_layers ~root:palette.root ~body:palette.body
+        ~application:palette.application ~overrides:(snap.vars @ snap.palette_overrides)
+    in
+    let vars = Hashtbl.fold (fun k v acc -> (k, `String v) :: acc) resolved [] in
+    Theme_vars.install_snapshot
+      (Theme_vars.J.to_string
+         (`Assoc
+           [ "mode", `String (if mode = Ui_theme.Dark then "dark" else "light")
+           ; "vars", `Assoc vars
+           ]));
+    Theme_vars.set_dark (mode = Ui_theme.Dark)
+  in
+  install_compiled Ui_theme.Dark compiled.dark_snapshot;
+  check "portable theme surface keeps raised RGBA alpha"
+    (Theme_vars.color_of "surface" = Some (Lui_scene.color 0x22 0x33 0x44 0x80));
+  check "portable theme secondary keeps raised RGBA alpha"
+    (Theme_vars.color_of "secondary" = Some (Lui_scene.color 0x22 0x33 0x44 0x80));
+  check "portable theme popover keeps elevated RGBA alpha"
+    (Theme_vars.color_of "popover" = Some (Lui_scene.color 0x11 0x22 0x33 0x99));
+  check "portable theme background keeps transparent canvas alpha"
+    (Theme_vars.color_of "background" = Some (Lui_scene.color 0 0 0 0));
+  check "portable theme keeps HSL channels for slash-alpha callers"
+    (match Theme_vars.color_of "hsl(var(--secondary) / 0.7)", Theme_vars.color_of "scrim" with
+     | Some sec, Some scrim -> sec.a > 170 && sec.a < 185 && scrim.a > 220
+     | _ -> false);
+  (match Host_export_svg.render ~width:120. ~height:90. semantic_canvas with
+   | None -> check "translucent semantic canvas serializes" false
+   | Some svg ->
+       check "svg preserves translucent surface fill-opacity"
+         (contains "fill=\"#223344\" fill-opacity=\"0.502\"" svg);
+       check "svg preserves translucent popover fill-opacity"
+         (contains "fill=\"#112233\" fill-opacity=\"0.6\"" svg));
   install_theme Ui_theme.Light "logseq";
   if !failures <> [] then begin
     List.iter (fun failure -> prerr_endline ("FAILED: " ^ failure)) !failures;

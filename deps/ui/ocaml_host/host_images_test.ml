@@ -85,6 +85,7 @@ let () =
       let g = Bytes.get_uint8 pixels (4 * i + 1) in
       let b = Bytes.get_uint8 pixels (4 * i + 2) in
       let a = Bytes.get_uint8 pixels (4 * i + 3) in
+      check (label ^ ": pixel alpha stays within ink alpha") (a <= expected.Lui_scene.a);
       if a > 0 then begin
         visible := true;
         let premul c = (c * a + 127) / 255 in
@@ -95,7 +96,29 @@ let () =
       end else
         check (label ^ ": transparent pixels stay zeroed") (r = 0 && g = 0 && b = 0)
     done;
-    check (label ^ ": rasterized formula has visible ink") !visible
+    if expected.Lui_scene.a = 0 then
+      check (label ^ ": transparent ink leaves every pixel clear") (not !visible)
+    else
+      check (label ^ ": rasterized formula has visible ink") !visible
+  in
+  let check_scaled_coverage label ~alpha ~(opaque : Lui_scene.image) ~(translucent : Lui_scene.image) =
+    check (label ^ ": same bitmap dimensions")
+      (opaque.iw = translucent.iw && opaque.ih = translucent.ih);
+    let scaled_any = ref false in
+    for i = 0 to Bytes.length opaque.ipix / 4 - 1 do
+      let oa = Bytes.get_uint8 opaque.ipix (4 * i + 3) in
+      let ta = Bytes.get_uint8 translucent.ipix (4 * i + 3) in
+      let expected_a = (oa * alpha + 127) / 255 in
+      check (label ^ ": pixel alpha scales opaque coverage") (ta = expected_a);
+      if oa > 0 then begin
+        check (label ^ ": translucent alpha never exceeds opaque") (ta <= oa);
+        if oa >= 2 then begin
+          check (label ^ ": translucent alpha is strictly below opaque") (ta < oa);
+          scaled_any := true
+        end
+      end
+    done;
+    check (label ^ ": compared non-empty coverage") !scaled_any
   in
   let execute, pump = Lui_resource.executor_queued () in
   let images = Host_images.create ~executor:execute ~on_change:ignore () in
@@ -113,7 +136,7 @@ let () =
       install (if initial then Ui_theme.Dark else Ui_theme.Light))
     (fun () ->
       install Ui_theme.Dark;
-      let inks = [ "accent"; "popover-foreground"; "info"; "#112233"; "#112233aa" ] in
+      let inks = [ "accent"; "popover-foreground"; "info"; "#112233"; "#112233aa"; "transparent" ] in
       List.iteri
         (fun index ink ->
           let id = index + 1 in
@@ -129,6 +152,27 @@ let () =
           let expected = Option.get (Theme_vars.color_of ink) in
           check_ink_pixels ("dark math " ^ ink) expected image)
         inks;
+      (* Compare opaque, translucent (#11223380), and transparent on a formula
+         exercising glyphs, a fraction rule, and an SVG radical. *)
+      let rich_tex = "\\frac{x}{2}+\\sqrt{y}" in
+      let mount_formula id ink =
+        let url = Native_katex.resource_url ~ink ~tex:rich_tex ~display:true ~dark:true () in
+        run (add id url);
+        check ("math job queued for rich " ^ ink) (run_worker () = 1);
+        Host.drain ();
+        Option.get (Host_images.image_of images id)
+      in
+      let rich_opaque = mount_formula 20 "#112233" in
+      let rich_half = mount_formula 21 "#11223380" in
+      let rich_clear = mount_formula 22 "transparent" in
+      check_ink_pixels "rich opaque math" (Lui_scene.color 0x11 0x22 0x33 255) rich_opaque;
+      check_ink_pixels "rich translucent math" (Lui_scene.color 0x11 0x22 0x33 0x80) rich_half;
+      check_ink_pixels "rich transparent math" (Lui_scene.color 0 0 0 0) rich_clear;
+      check "transparent math keeps formula dimensions"
+        (rich_clear.iw = rich_opaque.iw && rich_clear.ih = rich_opaque.ih);
+      check_scaled_coverage "translucent #11223380 math"
+        ~alpha:0x80 ~opaque:rich_opaque ~translucent:rich_half;
+      run [ DropNode 20; DropNode 21; DropNode 22 ];
       let dark_accent = Option.get (Host_images.image_of images 1) in
       install Ui_theme.Light;
       Host_images.refresh_math images store;
@@ -144,9 +188,19 @@ let () =
       check "semantic math cache key tracks resolved token color within the same mode"
         (run_worker () = 1);
       Host.drain ();
+      let opaque_info = Option.get (Host_images.image_of images 3) in
       check_ink_pixels "re-themed light math info"
-        (Lui_scene.color 0x12 0xab 0x34 255)
-        (Option.get (Host_images.image_of images 3));
+        (Lui_scene.color 0x12 0xab 0x34 255) opaque_info;
+      Theme_vars.set_var "--lui-info" "#12ab3480";
+      Host_images.refresh_math images store;
+      check "semantic math cache key tracks opacity-only changes"
+        (run_worker () = 1);
+      Host.drain ();
+      let translucent_info = Option.get (Host_images.image_of images 3) in
+      check_ink_pixels "re-themed translucent light math info"
+        (Lui_scene.color 0x12 0xab 0x34 0x80) translucent_info;
+      check_scaled_coverage "opacity-only info theme switch"
+        ~alpha:0x80 ~opaque:opaque_info ~translucent:translucent_info;
       let invalid_url =
         Native_katex.resource_url ~ink:"muted-fg" ~tex:"x^2" ~display:false ~dark:true ()
       in
