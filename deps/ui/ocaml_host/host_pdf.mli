@@ -1,6 +1,6 @@
 val page_count : string -> int
-val needs_password : string -> string option -> bool
-val forget_unlocked : string -> unit
+val prepare_document : string -> string option -> [ `Ready | `Password | `Unavailable ]
+val forget_unlocked : string -> on_release:(unit -> unit) -> unit
 
 type retained
 

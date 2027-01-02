@@ -139,6 +139,7 @@ type pdf_asset =
   ; pdf_block_uuid : string option
   ; pdf_block_db_id : int option
   ; pdf_block_external_url : string option
+  ; pdf_fallback_in_split : bool
   ; pdf_identity : string (* last 15 chars of key — container id suffix *)
   ; pdf_filename : string
   ; pdf_url : string

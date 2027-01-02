@@ -1814,7 +1814,7 @@ let () =
   let asset = Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf" in
   let bounds = { top = 48; width = 420; height = 640 } in
   let finder = { empty_finder with draft = "ridge"; match_case = true } in
-  let view = { asset; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
+  let view = { asset; path = asset.pdf_url; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
     page_request = 0; pager_layout = None; toolbar_layout = None; scale = "auto";
     ref_hl = None; panel = Finder (bounds, finder); command = None; rev = 0 } in
   let pending = search_view view ~previous:false ~toggle_case:false in
