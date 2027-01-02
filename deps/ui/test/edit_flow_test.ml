@@ -7963,6 +7963,110 @@ let test_slash_cancellation_titles (h : host) =
   in
   next [true,""; false,""; true,"prefix "; false,"prefix "]
 
+let test_page_title_reuse (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let popup = Option.get !Popups_state.active in
+  let reads = ref 0 and release = ref None in
+  let title = ref "Notes" and delay = ref false in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name with
+    | "thread-api/q" ->
+        incr reads;
+        let result = W.List [W.Array [W.String !title]] in
+        if !delay then
+          Js.Promise.make (fun ~resolve ~reject:_ ->
+            release := Some (fun () -> resolve result [@u]))
+        else Js.Promise.resolve result
+    | "thread-api/search-blocks" -> Js.Promise.resolve (W.List [])
+    | _ -> worker.invoke_fn name args)};
+  set_editing ~uuid:"b1" ~buffer:"[[]]" ~caret:2 ~base:"";
+  Popups_state.open_ac ~tpos:0 ~autopair:false popup Popups_state.Page_ref;
+  check "Empty page completion skips the full title query" (!reads = 0);
+  Popups_state.close_ac popup;
+  let search () =
+    set_editing ~uuid:"b1" ~buffer:"[[notes]]" ~caret:7 ~base:"";
+    Popups_state.open_ac ~tpos:0 ~autopair:false ~query:"notes" popup Popups_state.Page_ref;
+    h.wait_ms 25 in
+  let current () = Option.get (Popups_state.get popup).ac in
+  let offers_creation () =
+    List.exists (fun (it : Popups_state.ac_item) -> it.ai_key = "new:notes") (current ()).items in
+  let* () = search () in
+  check "Exact page titles suppress duplicate creation" (not (offers_creation ()));
+  Popups_state.close_ac popup;
+  let* () = search () in
+  check "Reopening page completion reuses exact titles" (not (offers_creation ()) && !reads = 1);
+  Popups_state.close_ac popup;
+  delay := true;
+  Render_inline.invalidate_pull_uuids ["changed-page"];
+  let* () = search () in
+  check "Expired names do not suppress creation while titles load" (offers_creation ());
+  Popups_state.ac_update popup (current ()) "note";
+  check "Continued typing shares a pending title lookup" (!reads = 2);
+  delay := false;
+  title := "Renamed";
+  Render_inline.invalidate_pull_uuids ["renamed-page"];
+  Popups_state.ac_update popup (current ()) "notes";
+  let* () = h.wait_ms 25 in
+  (Option.get !release) ();
+  let* () = h.wait_ms 25 in
+  check "The late response before a rename cannot hide creation" (offers_creation () && !reads = 3);
+  Popups_state.ac_update popup (current ()) "note";
+  title := "Notes";
+  Render_inline.invalidate_pull_uuids ["restored-page"];
+  Popups_state.ac_update popup (current ()) "notes";
+  let* () = h.wait_ms 25 in
+  check "A restored page suppresses creation while completion stays open"
+    (not (offers_creation ()));
+  Popups_state.close_ac popup;
+  delay := true;
+  Render_inline.invalidate_pull_uuids ["changed-page"];
+  let* () = search () in
+  let pending_reads = !reads in
+  check "Creation is available until the pending lookup finishes" (offers_creation ());
+  Render_inline.invalidate_pull_uuids ["unrelated-block"];
+  delay := false;
+  (Option.get !release) ();
+  let* () = h.wait_ms 25 in
+  check "An invalidated lookup refreshes the open query without further typing"
+    (not (offers_creation ()) && !reads = pending_reads + 1);
+  Popups_state.close_ac popup;
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_slash_choice_retry (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let popup = Option.get !Popups_state.active in
+  let reads = ref 0 in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-property-closed-values", [_; W.Keyword "logseq.property/priority"] ->
+        incr reads;
+        if !reads = 1 then Js.Promise.reject (Failure "priority read rejected")
+        else Js.Promise.resolve (W.Array [W.Map [W.kw "block/title", W.String "High"]])
+    | _ -> worker.invoke_fn name args)};
+  set_editing ~uuid:"b1" ~buffer:"/" ~caret:1 ~base:"";
+  Popups_state.open_ac ~tpos:0 ~autopair:false popup Popups_state.Slash;
+  let current () = Option.get (Popups_state.get popup).ac in
+  let* () = h.wait_ms 25 in
+  Popups_state.ac_update popup (current ()) "p";
+  let* () = h.wait_ms 25 in
+  Popups_state.ac_update popup (current ()) "pr";
+  let* () = h.wait_ms 25 in
+  check "The next slash input retries a failed read and reuses recovered choices"
+    (!reads = 2 && List.exists (fun (item : Popups_state.ac_item) ->
+       item.ai_key = "priority:High") (current ()).items);
+  Popups_state.close_ac popup;
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_tag_alias_completion (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "" ];
@@ -8301,6 +8405,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_suggestion_selection_commits_pending_save h in
   let* () = test_pending_embed_selection h in
   let* () = test_node_reference_suggestions h in
+  let* () = test_page_title_reuse h in
+  let* () = test_slash_choice_retry h in
   let* () = test_tag_alias_completion h in
   let* () = test_tag_creation_failure h in
   let* () = test_adjacent_tag_completion h in

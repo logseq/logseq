@@ -465,6 +465,17 @@ Set `multiline: true` on `ui.input` for a growing text area. With an
 `onSubmit` handler, Enter submits and Shift+Enter adds a line. Moving
 focus to another control does not submit.
 
+`ui.column` and `ui.row` accept `minWidth`, `minHeight`, `maxHeight`, and
+`flexBasis` (integer logical pixels `0`–`4096`), `grow` (`0`–`16`), and
+`cross: 'start' | 'center' | 'end' | 'stretch'`. `ui.grid` also accepts
+`cross`, `minWidth`, `minHeight`, and `grow`. Explicit `grow`, `minWidth`,
+and `minHeight` take precedence over the host's canvas-ancestor flex fill.
+
+`ui.text` accepts `strikethrough` (boolean), `maxLines` (`1`–`64`),
+`whiteSpace` (`'normal' | 'nowrap' | 'pre-wrap'`), and `ellipsis` (boolean;
+clips overflow to enable single-line or clamped ellipsis). Inline text runs
+in `ui.richText` also accept `strikethrough`.
+
 ### Render a custom sidebar
 
 Pass a view function instead of the section list to replace the entire sidebar
@@ -629,6 +640,10 @@ accent, and custom themes on both Web and Native:
   `secondary-foreground`, `accent`, `accent-foreground`, `destructive`,
   `destructive-foreground`, `success`, `success-foreground`, `warning`,
   `warning-foreground`, `error`, `error-foreground`, `info`, `info-foreground`
+
+For a reactive color, use `logseq.state<UiColor>('popover-foreground')`
+so TypeScript keeps the color constraint. Native formulas use the supplied
+ink color. Web formulas inherit their surrounding text color.
 
 Unknown or misspelled token names (for example `'muted-fg'` or `'text-primary'`)
 fail fast in both the TypeScript SDK and the host decoder.

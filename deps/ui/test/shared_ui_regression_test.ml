@@ -2007,8 +2007,22 @@ let mounted_property_value_refresh ~profile =
       Properties_state.refresh_affected [Wire.Array [Wire.kw "page-lookup"; target]];
       drain_timers ();
       !fetches - initial in
+    Properties_state.refresh_affected [Wire.Array [Wire.kw "attr"; Wire.kw "block/order"]];
+    check "An isolated block/order attribute key does not queue a property refresh" (Queue.is_empty timers);
+    drain_timers ();
     check "Unrelated UUID lookups preserve mounted property areas"
       (lookup (Wire.Uuid "00000000-0000-4000-8000-000000000034") = 0);
+    let batch keys =
+      let initial = !fetches in
+      Properties_state.refresh_affected keys;
+      drain_timers ();
+      !fetches - initial in
+    let key name uuid = Wire.Array [Wire.kw name; Wire.Uuid uuid] in
+    check "Owner-specific changes do not match displayed values"
+      (batch [key "display-properties" value_uuid; key "bidirectional" value_uuid] = 0);
+    check "A mixed update refreshes each matching area once"
+      (batch [key "entity" value_uuid; key "children" value_uuid; key "bidirectional" owner] = 3);
+    check "An unknown change still refreshes all mounted areas" (batch [] = 3);
     check "Owner UUID changes refresh each property area" (lookup (Wire.Uuid owner) = 3);
     check "Displayed UUID changes refresh each property area" (lookup (Wire.Uuid value_uuid) = 3);
     check "Page renames can change references by name" (lookup (Wire.String "page") = 3);
@@ -2028,8 +2042,8 @@ let mounted_property_value_refresh ~profile =
     List.iter (fun title ->
       source := rows title;
       let changed uuid = [Wire.Array [Wire.kw "entity"; Wire.Uuid uuid]] in
-      Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
       Properties_state.refresh_affected (changed value_uuid);
+      Properties_state.refresh_affected (changed "00000000-0000-4000-8000-000000000034");
       drain_timers ();
       check "Mounted property areas refresh when a displayed value block changes"
         (titles () = [[title]; [title]; [title]]))
@@ -3585,7 +3599,7 @@ let run_views ~registry ~profile ~finish =
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false)); o_export=(fun _ -> ());
        o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
-       o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
+       o_load_more=(fun _ -> ()); o_full_action_rows=(fun ?current:_ _ reply -> reply (Error "Full action rows are not installed"))};
     let rec next = function
       | [] ->
           Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
@@ -8019,7 +8033,7 @@ let run_views ~registry ~profile ~finish =
          o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false));
          o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
-         o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
+         o_full_action_rows=(fun ?current:_ _ reply -> reply (Error "Full action rows are not installed"))};
       Views_head.sorting_popup inst (popup_anchor ());
       Lui_elements.mount context ?parent (Lui_elements.column
         [Views_table.foldable inst ~key:"tab-fixture"

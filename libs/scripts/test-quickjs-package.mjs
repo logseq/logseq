@@ -79,7 +79,12 @@ test('packed starters compile and activate without a repo path mapping', async t
       ui.text({ content: 'ok', color: 'popover-foreground' }),
       ui.circle({ diameter: 12, fill: hexSample, stroke: transparentSample }),
       ui.math({ tex: 'x', color: 'info' }),
-      ui.richText([{ kind: 'text', text: 'hi', background: 'muted' }]),
+      ui.richText([
+        { kind: 'text', text: logseq.state('live'), background: logseq.state<UiColor>('muted'),
+          strikethrough: logseq.state(false), bold: logseq.state(true) },
+        { kind: 'link', text: 'Open', target: { kind: 'page', name: logseq.state('Home') } },
+        { kind: 'image', url: logseq.state('asset:logo'), width: logseq.state(24) },
+      ]),
     ])
     // @ts-expect-error Invalid text color is rejected at compile time.
     const badText = ui.text({ content: 'no', color: 'surface-elevated' })
