@@ -137,7 +137,7 @@ let () =
   let popup_cell = Plugin_host.Popup_visible.get_or_init scheduler None in
   let scope = Signal.scope "popup-chrome-test" in
   let ctx = Lui_ui.context application scope in
-  let overlay_root = Lui_elements.mount ctx (Plugin_popup_view.overlay ctx) in
+  let overlay_root = Lui_elements.mount ctx (Lui_elements.box [Plugin_popup_view.overlay ctx]) in
   let sidebar_widgets_root =
     Lui_elements.mount ctx
       (Plugin_popup_view.widgets Plugin_protocol.Sidebar_widget)

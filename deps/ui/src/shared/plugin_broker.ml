@@ -128,6 +128,8 @@ let surface_visibility_hook : (Plugin_protocol.plugin_id -> string -> bool -> un
   ref (fun _ _ _ -> ())
 let surface_anchor_hook : (Plugin_protocol.plugin_id -> string -> Plugin_protocol.popup_anchor option -> unit) ref =
   ref (fun _ _ _ -> ())
+let context_menu_hook : (Plugin_protocol.plugin_id -> Plugin_protocol.context_menu_request -> (unit, Plugin_protocol.error) result) ref =
+  ref (fun _ _ -> Error Plugin_protocol.Unsupported)
 let macro_change_hook = ref (fun () -> ())
 
 (* Native-only raster export of the live canvas inside a declarative
@@ -385,7 +387,7 @@ let required_capabilities = function
   | Get_host_info -> []
   | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _ -> [Assets]
   | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _ -> [Network { network_domains = []; network_private = false }]
-  | Write_clipboard_text _ | Show_toast _ -> [Editor_command]
+  | Write_clipboard_text _ | Show_toast _ | Show_context_menu _ -> [Editor_command]
 
 (* shared write path for plugin settings — used both by the runtime
    dispatch and by host-side settings UI editing *)
@@ -1484,6 +1486,10 @@ let service t invocation request =
       | Some actions ->
           map (actions.show_toast message severity) (fun key ->
             Query_result (Json.Object ["key", Json.String key])))
+  | Show_context_menu menu ->
+      Ui_task.resolve
+        (Result.map (fun () -> Context_menu_shown)
+           (!context_menu_hook invocation.session.plugin menu))
   | Network_cancel_stream stream_id -> (
       match !network_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
@@ -1536,7 +1542,7 @@ let service t invocation request =
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
           | Channel_open _ | Terminal_open _ | Service_call _ | Channel_exec _ | Channel_write _ | Channel_close _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
-          | Write_clipboard_text _ | Show_toast _
+          | Write_clipboard_text _ | Show_toast _ | Show_context_menu _
            | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false
 
 let capability_covers granted required =

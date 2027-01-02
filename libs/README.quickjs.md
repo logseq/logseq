@@ -482,6 +482,41 @@ Set `multiline: true` on `ui.input` for a growing text area. With an
 `onSubmit` handler, Enter submits and Shift+Enter adds a line. Moving
 focus to another control does not submit.
 
+`ui.column` and `ui.row` accept optional `onPress` and `onContextMenu`
+callbacks directly. Clicking an interactive child inside a pressable
+container keeps the child action instead of activating the enclosing
+container. `onContextMenu` receives `{ x, y, button, ctrl, shift, meta, alt }`
+in host viewport coordinates, which can be passed straight to
+`logseq.UI.showContextMenu`:
+
+```ts
+ui.column({
+  padding: 8,
+  onPress: () => selectCard(card.id),
+  onContextMenu: ({ x, y }) => {
+    void logseq.UI.showContextMenu({
+      x,
+      y,
+      items: [
+        { id: 'open', label: 'Open', icon: 'external-link', shortcut: 'Enter' },
+        { type: 'separator' },
+        { id: 'delete', label: 'Delete', icon: 'trash', tone: 'destructive' },
+      ],
+      onSelect: (id) => handleCardAction(card.id, id),
+      onDismiss: () => {},
+    })
+  },
+}, [ui.text(card.title)])
+```
+
+`logseq.UI.showContextMenu` requires the `editor-command` grant and must be
+called from a live event or command invocation after activation completes (calls
+during `logseq.ready` startup are rejected). It accepts up to 64 items (actions
+with unique non-empty IDs and `{ type: 'separator' }` dividers), resolves
+immediately once the host opens the menu, and invokes `onSelect(id)` or
+`onDismiss()` in a fresh event turn while releasing its temporary callback slot
+automatically. No menu nodes or callback slots exist while the menu is closed.
+
 `ui.column` and `ui.row` accept `minWidth`, `minHeight`, `maxHeight`, and
 `flexBasis` (integer logical pixels `0`–`4096`), `grow` (`0`–`16`), and
 `cross: 'start' | 'center' | 'end' | 'stretch'`. `ui.grid` also accepts

@@ -58,6 +58,7 @@ let test_canvas prefix =
                                 pressed_background = None; pressed_opacity = None; cursor = None;
                                 width = None; min_width = Some 500; max_width = None; height = None; min_height = Some 300; max_height = None;
                                 width_viewport = None; height_viewport = None; grow = None; shrink = None; flex_basis = None;
+                                on_press = None; on_context_menu = None;
                                 children =
                                   [| Keyed { key = "title"; child = text_style (prefix ^ "A&B<node>") "#112233" }
                                    ; text_style ~strikethrough:true "struck" "#112233"
@@ -191,7 +192,7 @@ let test_canvas prefix =
         Column
           { layout = None; gap = 0; padding = 0; padding_horizontal = None; padding_vertical = None;
             main = None; cross = None; background = None; border_color = None;
-            border_width = 0; corner_radius = 0; shadow = false;
+            border_width = 0; corner_radius = 0; shadow = false; on_press = None; on_context_menu = None;
             hover_background = None; hover_border_color = None; hover_opacity = None;
             pressed_background = None; pressed_opacity = None; cursor = None;
             width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None;
@@ -234,7 +235,7 @@ let test_canvas prefix =
           Column
             { layout = None; gap = 0; padding = 0; padding_horizontal = None; padding_vertical = None;
               main = None; cross = None; background = Some "#eeeeee"; border_color = None;
-              border_width = 0; corner_radius = 0; shadow = false;
+              border_width = 0; corner_radius = 0; shadow = false; on_press = None; on_context_menu = None;
               hover_background = None; hover_border_color = None; hover_opacity = None;
               pressed_background = None; pressed_opacity = None; cursor = None;
               width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
@@ -293,7 +294,7 @@ let test_canvas prefix =
                        Column
                          { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
                            main = None; cross = None; background = None; border_color = None;
-                           border_width = 0; corner_radius = 0; shadow = false;
+                           border_width = 0; corner_radius = 0; shadow = false; on_press = None; on_context_menu = None;
                            hover_background = None; hover_border_color = None; hover_opacity = None;
                            pressed_background = None; pressed_opacity = None; cursor = None;
                            width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
@@ -393,7 +394,7 @@ let test_semantic_tokens () =
                      { layout = None; gap = 4; padding = 6; padding_horizontal = None;
                        padding_vertical = None; main = None; cross = None;
                        background = Some "popover"; border_color = Some "border";
-                       border_width = 1; corner_radius = 4; shadow = false;
+                       border_width = 1; corner_radius = 4; shadow = false; on_press = None; on_context_menu = None;
                        hover_background = None; hover_border_color = None; hover_opacity = None;
                        pressed_background = None; pressed_opacity = None; cursor = None;
                        width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; grow = None; flex_basis = None;
@@ -501,7 +502,7 @@ let mk_column ?(gap = 0) ?(padding = 0) ?width ?min_width ?max_width ?height ?mi
     ; pressed_background = None; pressed_opacity = None; cursor = None
     ; width; min_width; max_width; height; min_height
     ; max_height; width_viewport = None; height_viewport = None; grow = None; shrink = None
-    ; flex_basis = None; children }
+    ; flex_basis = None; on_press = None; on_context_menu = None; children }
 
 let mk_row ?(gap = 0) ?(padding = 0) ?width ?min_width ?max_width ?height ?min_height ?max_height
     ?background children =
@@ -513,7 +514,7 @@ let mk_row ?(gap = 0) ?(padding = 0) ?width ?min_width ?max_width ?height ?min_h
     ; pressed_background = None; pressed_opacity = None; cursor = None
     ; width; min_width; max_width; height; min_height
     ; max_height; width_viewport = None; height_viewport = None; grow = None; shrink = None
-    ; flex_basis = None; flex_wrap = false; children }
+    ; flex_basis = None; flex_wrap = false; on_press = None; on_context_menu = None; children }
 
 let label_line ?(size = 14.) ?(line_height = 24.) content =
   Text

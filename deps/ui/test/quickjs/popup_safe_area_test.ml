@@ -202,7 +202,7 @@ let test_mounted_overlay_safe_area () =
         Lui_app.create_with_extensions web_backend registry !model
           (fun _ next -> next)
           (fun _ _ _ ->
-            Lui_elements.scoped (fun ctx -> Plugin_popup_view.overlay ctx))
+            Lui_elements.box [Lui_elements.scoped (fun ctx -> Plugin_popup_view.overlay ctx)])
       in
       Runtime.app_flush := (fun () -> ignore (Lui_app.flush web_app));
       Runtime.schedule_flush := (fun cb -> cb ());

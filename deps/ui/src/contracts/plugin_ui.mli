@@ -147,6 +147,8 @@ type node =
       height : int option; min_height : int option; max_height : int option;
       width_viewport : float option; height_viewport : float option;
       grow : float option; shrink : float option; flex_basis : int option;
+      on_press : callback_ref option;
+      on_context_menu : callback_ref option;
       children : node array;
     }
   | Row of { gap : int; padding : int; padding_horizontal : int option;
@@ -161,7 +163,10 @@ type node =
       height : int option; min_height : int option; max_height : int option;
       width_viewport : float option; height_viewport : float option;
       grow : float option; shrink : float option; flex_basis : int option;
-      flex_wrap : bool; children : node array;
+      flex_wrap : bool;
+      on_press : callback_ref option;
+      on_context_menu : callback_ref option;
+      children : node array;
     }
   | Grid of { columns : int; gap : int; padding : int;
       cross : string option; min_width : int option; min_height : int option;

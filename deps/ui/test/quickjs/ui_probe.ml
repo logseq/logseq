@@ -256,7 +256,7 @@ let popover_probe application scheduler =
     Plugin_ui.Column
       { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
-        border_width = 0; corner_radius = 0; shadow = false;
+        border_width = 0; corner_radius = 0; shadow = false; on_press = None; on_context_menu = None;
         hover_background = None; hover_border_color = None; hover_opacity = None;
         pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
@@ -275,7 +275,7 @@ let popover_probe application scheduler =
     Plugin_ui.Column
       { layout = None; gap = 2; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
-        border_width = 0; corner_radius = 0; shadow = false;
+        border_width = 0; corner_radius = 0; shadow = false; on_press = None; on_context_menu = None;
         hover_background = None; hover_border_color = None; hover_opacity = None;
         pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
@@ -285,7 +285,7 @@ let popover_probe application scheduler =
     Plugin_ui.Row
       { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
         main = None; cross = None; background = None; border_color = None;
-        border_width = 0; corner_radius = 0; shadow = false;
+        border_width = 0; corner_radius = 0; shadow = false; on_press = None; on_context_menu = None;
         hover_background = None; hover_border_color = None; hover_opacity = None;
         pressed_background = None; pressed_opacity = None; cursor = None;
         width = None; min_width = None; max_width = None; height = None; min_height = None; max_height = None; width_viewport = None; height_viewport = None; grow = None; flex_basis = None;
@@ -887,6 +887,8 @@ let math_render_probe application scheduler =
                          ; grow = None
                          ; shrink = None
                          ; flex_basis = None
+                         ; on_press = None
+                         ; on_context_menu = None
                          ; children =
                              [| Plugin_ui.Text { content = " "; style = probe_style }
                               ; Plugin_ui.Math { tex = "E=mc^2"; display = false; color = None; font_size = None }
@@ -925,6 +927,7 @@ let hover_styles_probe application scheduler =
       ; border_width = 1
       ; corner_radius = 6
       ; shadow = false
+      ; on_press = None; on_context_menu = None
       ; hover_background
       ; hover_border_color
       ; hover_opacity
@@ -958,6 +961,7 @@ let hover_styles_probe application scheduler =
       ; border_width = 1
       ; corner_radius = 6
       ; shadow = false
+      ; on_press = None; on_context_menu = None
       ; hover_background
       ; hover_border_color
       ; hover_opacity
@@ -1319,7 +1323,7 @@ let layout_and_typography_probe application scheduler =
       ; pressed_background = None; pressed_opacity = None; cursor = None
       ; width; min_width; max_width; height; min_height
       ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
-      ; children }
+      ; on_press = None; on_context_menu = None; children }
   in
   let base_row ?(cross = None) ?(width = None) ?(min_width = None) ?(max_width = None)
       ?(height = None) ?(min_height = None) ?(max_height = None)
@@ -1332,7 +1336,7 @@ let layout_and_typography_probe application scheduler =
       ; pressed_background = None; pressed_opacity = None; cursor = None
       ; width; min_width; max_width; height; min_height
       ; max_height; width_viewport = None; height_viewport = None; grow; shrink; flex_basis
-      ; flex_wrap = false; children }
+      ; flex_wrap = false; on_press = None; on_context_menu = None; children }
   in
   let base_grid ?(cross = None) ?(min_width = None) ?(min_height = None) ?(grow = None) children =
     Plugin_ui.Grid { columns = 2; gap = 4; padding = 4; cross; min_width; min_height; grow; children }
@@ -1576,7 +1580,7 @@ let probe_column ?(layout = None) ?(padding = 0) children =
     ; border_color = None
     ; border_width = 0
     ; corner_radius = 0
-    ; shadow = false
+    ; shadow = false; on_press = None; on_context_menu = None
     ; hover_background = None; hover_border_color = None; hover_opacity = None
     ; pressed_background = None; pressed_opacity = None; cursor = None
     ; width = None
@@ -1604,7 +1608,7 @@ let probe_row children =
     ; border_color = None
     ; border_width = 0
     ; corner_radius = 0
-    ; shadow = false
+    ; shadow = false; on_press = None; on_context_menu = None
     ; hover_background = None; hover_border_color = None; hover_opacity = None
     ; pressed_background = None; pressed_opacity = None; cursor = None
     ; width = None
@@ -2561,6 +2565,186 @@ let runner_start_cancellation_probe () =
     if live = "runner-start-cancel-probe" then registered := true);
   check "cancelling activation forgets its own runner instance" (not !registered)
 
+let container_events_probe application scheduler =
+  let scope = Signal.scope "container-events-probe" in
+  let context = Lui_ui.context application scope in
+  let mk_col ?layout ?cursor ?hover_background ~on_press ~on_context_menu children =
+    Plugin_ui.Column
+      { layout; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None
+      ; main = None; cross = None; background = None; border_color = None; border_width = 0
+      ; corner_radius = 0; shadow = false; width = None; min_width = None; max_width = None; height = None
+      ; min_height = None; max_height = None; width_viewport = None; height_viewport = None
+      ; grow = None; shrink = None; flex_basis = None
+      ; hover_background; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor
+      ; on_press; on_context_menu; children }
+  in
+  let mk_row ~on_press ~on_context_menu children =
+    Plugin_ui.Row
+      { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None
+      ; main = None; cross = None; background = None; border_color = None; border_width = 0
+      ; corner_radius = 0; shadow = false; width = None; min_width = None; max_width = None; height = None
+      ; min_height = None; max_height = None; width_viewport = None; height_viewport = None
+      ; grow = None; shrink = None; flex_basis = None; flex_wrap = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
+      ; on_press; on_context_menu; children }
+  in
+  let tree1 =
+    mk_col ~layout:"pair" ~on_press:(Some 10) ~on_context_menu:(Some 11)
+      [| mk_row ~on_press:None ~on_context_menu:(Some 12) [| probe_text "row" |] |]
+  in
+  let tree2 =
+    mk_col ~layout:"pair" ~cursor:`text ~hover_background:"accent" ~on_press:(Some 20) ~on_context_menu:(Some 21)
+      [| mk_row ~on_press:None ~on_context_menu:(Some 22) [| probe_text "row" |] |]
+  in
+  let tree3 =
+    mk_col ~on_press:None ~on_context_menu:(Some 21)
+      [| mk_row ~on_press:(Some 23) ~on_context_menu:None [| probe_text "row" |] |]
+  in
+  check "swapping container callback slots preserves fingerprint"
+    (Plugin_surface_view.fingerprint_string tree1 = Plugin_surface_view.fingerprint_string tree2);
+  check "toggling container handler presence changes fingerprint"
+    (Plugin_surface_view.fingerprint_string tree2 <> Plugin_surface_view.fingerprint_string tree3);
+  let state = Signal.state scheduler tree1 in
+  let events = ref [] in
+  let dispatch ~slot ~args = events := (slot, args) :: !events in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree1)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let props_of node = Hashtbl.find application.Lui_runtime.runtime_properties node in
+  let data_attrs_of node =
+    match Lui_protocol.Property_map.find_opt Lui_protocol.DataAttrs (props_of node) with
+    | Some (Lui_protocol.StringValue raw) -> Lui_protocol.data_attrs_decode raw
+    | _ -> []
+  in
+  let row_node = List.hd (Lui_runtime.children application root) in
+  check "pressable column sets PressEnabled, ContextMenuEnabled, pointer cursor, and preserves layout + data-pressable attrs"
+    (Lui_protocol.Property_map.find_opt Lui_protocol.PressEnabled (props_of root) = Some (Lui_protocol.BoolValue true)
+     && Lui_protocol.Property_map.find_opt Lui_protocol.ContextMenuEnabled (props_of root) = Some (Lui_protocol.BoolValue true)
+     && Lui_protocol.Property_map.find_opt Lui_protocol.Cursor (props_of root) = Some (Lui_protocol.StringValue "pointer")
+     && List.assoc_opt "data-pressable" (data_attrs_of root) = Some ""
+     && List.assoc_opt "data-plugin-layout" (data_attrs_of root) = Some "pair");
+  check "context-menu-only row sets ContextMenuEnabled without pointer cursor or data-pressable"
+    (Lui_protocol.Property_map.find_opt Lui_protocol.ContextMenuEnabled (props_of row_node) = Some (Lui_protocol.BoolValue true)
+     && Lui_protocol.Property_map.find_opt Lui_protocol.PressEnabled (props_of row_node) = None
+     && Lui_protocol.Property_map.find_opt Lui_protocol.Cursor (props_of row_node) = None
+     && List.assoc_opt "data-pressable" (data_attrs_of row_node) = None);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press root));
+  ignore (Lui_runtime.dispatch application
+    (Lui_protocol.ContextMenuPress
+       (row_node, { Lui_protocol.x = 123.; y = 456.; modifiers = 1 lor 2 lor 4 lor 16; button = 2; target_class = "" })));
+  ignore (Lui_runtime.flush application);
+  (match List.rev !events with
+   | [ (10, Json.Null)
+     ; (12, Json.Object
+         [ "x", Json.Number 123.; "y", Json.Number 456.; "button", Json.Number 2.
+         ; "ctrl", Json.Bool true; "shift", Json.Bool true; "meta", Json.Bool true; "alt", Json.Bool true ]) ] -> ()
+   | _ -> failwith "container events probe: unexpected initial event payload");
+  (* Slot swap without remount: lazy slot_at must dispatch new slots 20 and 22 *)
+  events := [];
+  Signal.set state tree2;
+  ignore (Lui_runtime.flush application);
+  check "pressable container honors an explicit cursor and semantic hover updates"
+    (Lui_protocol.Property_map.find_opt Lui_protocol.Cursor (props_of root) = Some (Lui_protocol.StringValue "text")
+     && Lui_protocol.Property_map.find_opt Lui_protocol.HoverBackground (props_of root)
+        = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "accent"))));
+  check "slot swap keeps container child mounted" (List.hd (Lui_runtime.children application root) = row_node);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press root));
+  ignore (Lui_runtime.dispatch application
+    (Lui_protocol.ContextMenuPress
+       (row_node, { Lui_protocol.x = 10.; y = 20.; modifiers = 0; button = 2; target_class = "" })));
+  ignore (Lui_runtime.flush application);
+  (match List.rev !events with
+   | [ (20, Json.Null)
+     ; (22, Json.Object
+         [ "x", Json.Number 10.; "y", Json.Number 20.; "button", Json.Number 2.
+         ; "ctrl", Json.Bool false; "shift", Json.Bool false; "meta", Json.Bool false; "alt", Json.Bool false ]) ] -> ()
+   | _ -> failwith "container events probe: lazy slot resolution failed");
+  (* Static renderer parity (inline macro path): data-pressable excludes inner
+     text clicks from block click-to-edit while preserving data-plugin-layout *)
+  events := [];
+  let static_root =
+    Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch tree1)
+  in
+  let static_row_press =
+    Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch tree3)
+  in
+  let static_plain =
+    Lui_elements.mount context
+      (!Plugin_renderer_hooks.render_tree_hook dispatch
+         (mk_col ~on_press:None ~on_context_menu:None [| probe_text "plain" |]))
+  in
+  ignore (Lui_runtime.flush application);
+  let static_row = List.hd (Lui_runtime.children application static_root) in
+  let static_col_text = List.hd (Lui_runtime.children application static_row) in
+  let static_pressable_row = List.hd (Lui_runtime.children application static_row_press) in
+  let static_row_text = List.hd (Lui_runtime.children application static_pressable_row) in
+  let static_plain_text = List.hd (Lui_runtime.children application static_plain) in
+  check "static pressable column preserves layout attr and marks data-pressable"
+    (List.assoc_opt "data-pressable" (data_attrs_of static_root) = Some ""
+     && List.assoc_opt "data-plugin-layout" (data_attrs_of static_root) = Some "pair");
+  check "static pressable row marks data-pressable while non-pressable column does not"
+    (List.assoc_opt "data-pressable" (data_attrs_of static_pressable_row) = Some ""
+     && List.assoc_opt "data-pressable" (data_attrs_of static_row_press) = None
+     && List.assoc_opt "data-pressable" (data_attrs_of static_plain) = None);
+  let snapshot_of node =
+    let shallow id =
+      let tag =
+        match Hashtbl.find_opt application.Lui_runtime.mounted_nodes id with
+        | Some kind -> Lui_wire_schema.node_kind_name kind
+        | None -> "div"
+      in
+      let attrs =
+        Js.Json.JObject
+          (List.map (fun (k, v) -> (k, Js.Json.JString v)) (data_attrs_of id))
+      in
+      Js.Json.JObject
+        [ "tag", Js.Json.JString tag
+        ; "class", Js.Json.JString ""
+        ; "id", Js.Json.JString ""
+        ; "node-id", Js.Json.JNumber (float_of_int id)
+        ; "attrs", attrs ]
+    in
+    let rec ancestors id =
+      match Hashtbl.find_opt application.Lui_runtime.runtime_parents id with
+      | Some parent -> shallow parent :: ancestors parent
+      | None -> []
+    in
+    match shallow node with
+    | Js.Json.JObject kvs ->
+        Js.Json.JObject (("ancestors", Js.Json.JArray (Array.of_list (ancestors node))) :: kvs)
+    | other -> other
+  in
+  check "clicking text inside pressable inline macro column matches block_edit_exclusions"
+    (Dom_ext.closest (snapshot_of static_col_text) Editor_selectors.block_edit_exclusions <> None);
+  check "clicking text inside pressable inline macro row matches block_edit_exclusions"
+    (Dom_ext.closest (snapshot_of static_row_text) Editor_selectors.block_edit_exclusions <> None);
+  check "clicking text inside non-pressable inline macro column still enters block editing"
+    (Dom_ext.closest (snapshot_of static_plain_text) Editor_selectors.block_edit_exclusions = None);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press static_root));
+  ignore (Lui_runtime.dispatch application
+    (Lui_protocol.ContextMenuPress
+       (static_row, { Lui_protocol.x = 5.; y = 6.; modifiers = 16; button = 2; target_class = "" })));
+  ignore (Lui_runtime.flush application);
+  (match List.rev !events with
+   | [ (10, Json.Null)
+     ; (12, Json.Object
+         [ "x", Json.Number 5.; "y", Json.Number 6.; "button", Json.Number 2.
+         ; "ctrl", Json.Bool false; "shift", Json.Bool false; "meta", Json.Bool false; "alt", Json.Bool true ]) ] -> ()
+   | _ -> failwith "container events probe: static render dispatch failed");
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  Lui_runtime.drop_subtree application static_root;
+  Lui_runtime.drop_subtree application static_row_press;
+  Lui_runtime.drop_subtree application static_plain;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
+
 let date_picker_probe application scheduler =
   let find_by_a11y_id root target =
     let rec walk node =
@@ -3031,6 +3215,7 @@ let date_picker_probe application scheduler =
 
 let run path =
   let scheduler, application = start_graph () in
+  container_events_probe application scheduler;
   canvas_reconcile_probe application scheduler;
   keyed_container_reconcile_probe application scheduler;
   canvas_paint_layer_probe application scheduler;
@@ -3129,14 +3314,14 @@ let run path =
      "return Promise.resolve([]);"; "while (true) {}"];
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "six surfaces registered" (List.length surfaces = 6);
+  check "seven surfaces registered" (List.length surfaces = 7);
   check "only panes are workspace destinations"
     (Plugin_popup_view.destinations () = ["ui-probe/study", "Study"]);
   check "surface registration order"
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth"; "churn"; "study"; "late-popup"; "reading" ]);
+     = [ "main"; "growth"; "churn"; "study"; "late-popup"; "reading"; "context-menu" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)
@@ -3596,6 +3781,211 @@ let run path =
   check "obsolete layout slots reclaimed"
     (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
 
+  (* End-to-end clickable/context-menu container + lazy host context menu overlay *)
+  let cm_scope = Signal.scope "plugin-context-menu-probe" in
+  let cm_ctx = Lui_ui.context application cm_scope in
+  let cm_model = Signal.state scheduler !model in
+  let cm_overlay_root =
+    Lui_elements.mount cm_ctx
+      (Lui_elements.box
+         [ Popups_view.render (Signal.value cm_model)
+         ; Plugin_popup_view.context_menu_overlay cm_ctx ])
+  in
+  Signal.mount cm_scope;
+  ignore (Lui_runtime.flush application);
+  let rec collect_nodes node acc =
+    let acc = node :: acc in
+    List.fold_left (fun acc child -> collect_nodes child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let nodes_of_kind kind =
+    List.filter (fun node ->
+      Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some kind)
+      (collect_nodes cm_overlay_root [])
+  in
+  check "closed plugin context menu mounts zero dropdown nodes"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []);
+  let focus_restores = ref 0 in
+  let prepare_calls = ref 0 in
+  Plugin_host.install_context_menu_hooks
+    ~prepare:(fun () ->
+      incr prepare_calls;
+      Popups_state.prepare_context_menu ())
+    ~restore_focus:(fun () -> incr focus_restores);
+  let cm_tree () =
+    match (surface_of "context-menu").Plugin_host.surface_tree with
+    | Some node -> node
+    | None -> failwith "context-menu surface has no tree"
+  in
+  let cm_col_slots () =
+    match cm_tree () with
+    | Plugin_ui.Column c -> (Option.get c.on_press, Option.get c.on_context_menu)
+    | _ -> failwith "context-menu root is not a column"
+  in
+  let cm_row_press_slot () =
+    match cm_tree () with
+    | Plugin_ui.Column c -> (
+        match c.children.(0) with
+        | Plugin_ui.Row r -> Option.get r.on_press
+        | _ -> failwith "context-menu child is not a row")
+    | _ -> failwith "context-menu root is not a column"
+  in
+  let cm_baseline_callbacks = Plugin_runner.callback_count runner.Plugin_host.runner in
+  let col_press_slot, _ = cm_col_slots () in
+  fire ~key:"context-menu" col_press_slot Json.Null;
+  check "column onPress updates state"
+    (find_text (cm_tree ()) = Some "col-pressed");
+  fire ~key:"context-menu" (cm_row_press_slot ()) Json.Null;
+  check "row onPress updates state"
+    (find_text (cm_tree ()) = Some "row-pressed");
+  check "container onPress leaks zero callback slots"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks);
+  let open_menu x y =
+    let _, cm_slot = cm_col_slots () in
+    fire ~key:"context-menu" cm_slot
+      (Json.Object
+         [ "x", Json.Number x; "y", Json.Number y; "button", Json.Number 2.
+         ; "ctrl", Json.Bool false; "shift", Json.Bool true; "meta", Json.Bool false; "alt", Json.Bool true ]);
+    spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+    ignore (Lui_runtime.flush application)
+  in
+  open_menu 150. 260.;
+  check "column onContextMenu received pointer event detail"
+    (find_text (cm_tree ()) = Some "menu:150,260,2,false,true,false,true");
+  check "prepare_context_menu ran on open" (!prepare_calls = 1);
+  let dropdown =
+    match nodes_of_kind Lui_protocol.DropdownMenu with
+    | [ node ] -> node
+    | nodes -> failwith ("expected 1 DropdownMenu, got " ^ string_of_int (List.length nodes))
+  in
+  let dd_props = Hashtbl.find application.Lui_runtime.runtime_properties dropdown in
+  check "dropdown menu positioned at Menu_at (150, 260)"
+    (Lui_protocol.Property_map.find_opt Lui_protocol.PopupX dd_props = Some (Lui_protocol.FloatValue 150.)
+     && Lui_protocol.Property_map.find_opt Lui_protocol.PopupY dd_props = Some (Lui_protocol.FloatValue 260.));
+  let menu_items = List.rev (nodes_of_kind Lui_protocol.MenuItem) in
+  let dividers = nodes_of_kind Lui_protocol.Divider in
+  check "context menu mounts 3 items and 1 divider"
+    (List.length menu_items = 3 && List.length dividers = 1);
+  let open_item = List.nth menu_items 0 in
+  let disabled_item = List.nth menu_items 1 in
+  let delete_item = List.nth menu_items 2 in
+  let prop_of node p =
+    Lui_protocol.Property_map.find_opt p (Hashtbl.find application.Lui_runtime.runtime_properties node)
+  in
+  check "context menu renders icon, shortcut, disabled, and destructive variant"
+    (prop_of open_item Lui_protocol.InlineIconName = Some (Lui_protocol.StringValue "app:external-link")
+     && prop_of open_item Lui_protocol.TooltipKeys = Some (Lui_protocol.StringValue "Enter")
+     && prop_of disabled_item Lui_protocol.Enabled = Some (Lui_protocol.BoolValue false)
+     && prop_of delete_item Lui_protocol.InlineIconName = Some (Lui_protocol.StringValue "app:trash")
+     && prop_of delete_item Lui_protocol.VariantValue = Some (Lui_protocol.StringValue "destructive"));
+  (* Simulate real LUI click on a menu item: Press followed immediately by Dismiss *)
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Press delete_item));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Dismiss dropdown));
+  ignore (Lui_runtime.flush application);
+  spin (fun () -> find_text (cm_tree ()) = Some "selected:delete");
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  check "selecting item closes menu, restores focus once, and fires only onSelect"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && !focus_restores = 1
+     && find_text (cm_tree ()) = Some "selected:delete");
+  check "selecting item releases one-shot callback slot"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks);
+  (* Open again and dismiss via outside click / Escape *)
+  open_menu 80. 90.;
+  let dropdown2 = List.hd (nodes_of_kind Lui_protocol.DropdownMenu) in
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Dismiss dropdown2));
+  ignore (Lui_runtime.flush application);
+  spin (fun () -> find_text (cm_tree ()) = Some "dismissed");
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  check "dismissing menu closes menu, restores focus, and fires onDismiss"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && !focus_restores = 2
+     && find_text (cm_tree ()) = Some "dismissed");
+  check "dismissing menu releases one-shot callback slot"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks);
+  (* Replacing an open plugin menu dismisses the prior menu, reclaims its slot, and mounts the new one *)
+  open_menu 40. 50.;
+  open_menu 110. 120.;
+  spin (fun () -> find_text (cm_tree ()) = Some "dismissed");
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  let replaced_dropdown =
+    match nodes_of_kind Lui_protocol.DropdownMenu with
+    | [ node ] -> node
+    | nodes -> failwith ("expected 1 replacement DropdownMenu, got " ^ string_of_int (List.length nodes))
+  in
+  check "replacing open plugin menu mounts new coordinates and reclaims prior slot"
+    (prop_of replaced_dropdown Lui_protocol.PopupX = Some (Lui_protocol.FloatValue 110.)
+     && prop_of replaced_dropdown Lui_protocol.PopupY = Some (Lui_protocol.FloatValue 120.)
+     && Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks + 1);
+  (* Built-in Popups_state.prepare_context_menu dismisses open plugin menu *)
+  Popups_state.prepare_context_menu ();
+  ignore (Lui_runtime.flush application);
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  check "host prepare_context_menu closes plugin menu and releases slot"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks);
+  open_menu 80. 90.;
+  let restores_before_nav = !focus_restores in
+  Platform_native.set_location_hash "#/page/context-menu-navigation";
+  ignore (Lui_runtime.flush application);
+  spin (fun () -> find_text (cm_tree ()) = Some "dismissed");
+  spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
+  check "navigation closes the plugin menu without restoring focus to the old page"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && !focus_restores = restores_before_nav
+     && Plugin_runner.callback_count runner.Plugin_host.runner = cm_baseline_callbacks);
+  (* Startup showContextMenu rejection & zero slot leak regression:
+     menus opened before activation publishes the runner must fail closed so
+     replaced startup menus never lose onDismiss and failed activations never
+     leave an orphan menu visible. *)
+  let startup_rejected_id = success (plugin_id "startup-cm-reject") in
+  let startup_rejected_source =
+    {|export async function run(host) {
+        let rejected = 0;
+        for (const x of [10, 20]) {
+          const { slot } = await host.allocateCallback(() => {});
+          try {
+            await host.showContextMenu({
+              x, y: 20,
+              items: [{ id: "a", label: "A" }],
+              onSelect: slot, onDismiss: slot
+            });
+          } catch (error) {
+            await host.releaseCallbacks([slot]);
+            if (String(error).includes("Invalid_request")) rejected++;
+          }
+        }
+        if (rejected !== 2) throw new Error("expected 2 Invalid_request rejections, got " + rejected);
+        return [];
+      }|} in
+  let startup_plugin =
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:startup_rejected_id
+      ~grants:[Editor_command] ~source:startup_rejected_source)
+    |> success in
+  ignore (Lui_runtime.flush application);
+  check "startup showContextMenu is rejected without mounting a menu or leaking slots"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && Plugin_runner.callback_count startup_plugin.Plugin_host.runner = 0);
+  Plugin_host.unload_command_plugin startup_plugin;
+
+  let startup_fail_id = success (plugin_id "startup-cm-fail") in
+  let startup_fail_source =
+    {|export async function run(host) {
+        const { slot } = await host.allocateCallback(() => {});
+        await host.showContextMenu({
+          x: 10, y: 20,
+          items: [{ id: "a", label: "A" }],
+          onSelect: slot, onDismiss: slot
+        });
+        return [];
+      }|} in
+  let startup_failed =
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:startup_fail_id
+      ~grants:[Editor_command] ~source:startup_fail_source) in
+  ignore (Lui_runtime.flush application);
+  check "uncaught startup showContextMenu fails activation cleanly without orphan menu"
+    (Result.is_error startup_failed && nodes_of_kind Lui_protocol.DropdownMenu = []);
+
   Plugin_host.unload_command_plugin runner;
   after_unload ();
   check "unloading restores all built-in projections"
@@ -3606,10 +3996,48 @@ let run path =
   let popup = Plugin_host.Popup_visible.get_or_init scheduler None in
   let selection = Some ("ui-probe", "late-popup", None) in
   Runtime.signal_set popup selection;
+  (* Open a context menu owned by the replacement generation, then confirm
+     stale unload of the older runner preserves it while unloading the owner
+     closes it and restores focus. *)
+  let replacement_cm_slot =
+    match (surface_of "context-menu").Plugin_host.surface_tree with
+    | Some (Plugin_ui.Column c) -> Option.get c.on_context_menu
+    | _ -> failwith "replacement context-menu root is not a column"
+  in
+  let replacement_descriptor = (surface_of "context-menu").Plugin_host.surface_descriptor in
+  let rep_slot, rep_args =
+    Plugin_protocol.surface_event replacement_descriptor ~slot:replacement_cm_slot
+      ~args:(Json.Object
+        [ "x", Json.Number 90.; "y", Json.Number 100.; "button", Json.Number 2.
+        ; "ctrl", Json.Bool false; "shift", Json.Bool false; "meta", Json.Bool false; "alt", Json.Bool false ])
+  in
+  ignore (task (Plugin_host.invoke_surface_event ~writes ~id:"ui-probe" ~slot:rep_slot ~args:rep_args services reads) |> success);
+  spin (fun () -> not (Plugin_runner.invoking replacement.Plugin_host.runner));
+  ignore (Lui_runtime.flush application);
+  check "replacement plugin opened its own context menu"
+    (List.length (nodes_of_kind Lui_protocol.DropdownMenu) = 1);
+  let restores_before_stale = !focus_restores in
   Plugin_host.unload_command_plugin runner;
+  ignore (Lui_runtime.flush application);
   check "stale unload preserves the replacement popup" (Runtime.signal_get popup = selection);
+  check "stale unload preserves the replacement context menu"
+    (List.length (nodes_of_kind Lui_protocol.DropdownMenu) = 1
+     && !focus_restores = restores_before_stale);
+  Plugin_runner.close replacement.Plugin_host.runner;
+  ignore (Lui_runtime.flush application);
+  check "runner shutdown removes its menu and restores focus before unload"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && !focus_restores = restores_before_stale + 1);
   Plugin_host.unload_command_plugin replacement;
+  ignore (Lui_runtime.flush application);
   check "current unload closes its popup" (Runtime.signal_get popup = None);
+  check "current unload closes its context menu and restores focus"
+    (nodes_of_kind Lui_protocol.DropdownMenu = []
+     && !focus_restores = restores_before_stale + 1);
+  Signal.dispose_scope cm_scope;
+  Signal.dispose_signal (Signal.value cm_model);
+  Lui_runtime.drop_subtree application cm_overlay_root;
+  ignore (Lui_runtime.flush application);
   runner_shutdown_probe ();
   runner_start_cancellation_probe ();
 

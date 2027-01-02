@@ -265,6 +265,8 @@ type node =
       grow : float option;
       shrink : float option;
       flex_basis : int option;
+      on_press : callback_ref option;
+      on_context_menu : callback_ref option;
       children : node array;
     }
   | Row of {
@@ -297,6 +299,8 @@ type node =
       shrink : float option;
       flex_basis : int option;
       flex_wrap : bool;
+      on_press : callback_ref option;
+      on_context_menu : callback_ref option;
       children : node array;
     }
   | Grid of {
@@ -1385,7 +1389,8 @@ and decode_kind budget depth kind obj =
           "hoverBackground"; "hoverBorderColor"; "hoverOpacity";
           "pressedBackground"; "pressedOpacity"; "cursor";
           "width"; "minWidth"; "maxWidth"; "height"; "minHeight"; "maxHeight";
-          "widthViewport"; "heightViewport"; "grow"; "shrink"; "flexBasis"; "children" ]
+          "widthViewport"; "heightViewport"; "grow"; "shrink"; "flexBasis";
+          "onPress"; "onContextMenu"; "children" ]
         @ if kind = "row" then [ "flexWrap" ] else [ "layout" ]
       in
       finish allowed
@@ -1461,6 +1466,8 @@ and decode_kind budget depth kind obj =
            | Some (Json.String color) -> Error (Invalid_color color)
            | Some _ -> Error (Invalid_field "borderColor")
          in
+         let* on_press = get_callback "onPress" obj in
+         let* on_context_menu = get_callback "onContextMenu" obj in
          let* hover_background = optional_color "hoverBackground" in
          let* hover_border_color = optional_color "hoverBorderColor" in
          let* hover_opacity = optional_opacity "hoverOpacity" in
@@ -1479,14 +1486,14 @@ and decode_kind budget depth kind obj =
                         hover_background; hover_border_color; hover_opacity;
                         pressed_background; pressed_opacity; cursor;
                         width; min_width; max_width; height; min_height; max_height;
-                        width_viewport; height_viewport; grow; shrink; flex_basis; children })
+                        width_viewport; height_viewport; grow; shrink; flex_basis; on_press; on_context_menu; children })
          else
            Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
                      border_color; border_width; corner_radius; shadow;
                      hover_background; hover_border_color; hover_opacity;
                      pressed_background; pressed_opacity; cursor;
                      width; min_width; max_width; height; min_height; max_height;
-                     width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children }))
+                     width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; on_press; on_context_menu; children }))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]
@@ -1856,8 +1863,14 @@ let rec callbacks node =
       popover.on_dismiss :: (callbacks popover.trigger @ callbacks popover.content)
   | Split split ->
       option_callbacks split.on_resize @ callbacks split.first @ callbacks split.second
-  | Column column -> List.concat_map callbacks (Array.to_list column.children)
-  | Row row -> List.concat_map callbacks (Array.to_list row.children)
+  | Column column ->
+      option_callbacks column.on_press
+      @ option_callbacks column.on_context_menu
+      @ List.concat_map callbacks (Array.to_list column.children)
+  | Row row ->
+      option_callbacks row.on_press
+      @ option_callbacks row.on_context_menu
+      @ List.concat_map callbacks (Array.to_list row.children)
   | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)
   | Overlay overlay -> List.concat_map callbacks (Array.to_list overlay.children)
   | Aligned aligned -> callbacks aligned.child

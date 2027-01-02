@@ -163,6 +163,20 @@ end)
 
 let popup_visible_value owner = Signal.value (Popup_visible.get_or_init owner None)
 let close_popup () = ()
+type active_context_menu = {
+  menu_epoch : int;
+  menu_plugin_id : string;
+  menu_request : Plugin_protocol.context_menu_request;
+}
+module Context_menu = State_cell.Make (struct
+  type t = active_context_menu option
+  let name = "plugin context menu"
+end)
+let context_menu_value owner = Signal.value (Context_menu.get_or_init owner None)
+let select_context_menu ~epoch:_ ~id:_ = ()
+let dismiss_context_menu ~epoch:_ = ()
+let dismiss_context_menu_without_focus () = ()
+let install_context_menu_hooks ~prepare:_ ~restore_focus:_ = ()
 let bullet_threading_value owner =
   Signal.constant owner
     { Plugin_protocol.threading_enabled = false; threading_width = None; threading_color = None }

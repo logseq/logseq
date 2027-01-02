@@ -312,4 +312,36 @@ void logseq.ready(async () => {
       ui.text(text.value),
     ])
   )
+
+  const menuState = logseq.state('idle')
+  await logseq.UI.popup({ key: 'context-menu', title: 'Context menu probe' }, () =>
+    ui.column({
+      gap: 4,
+      onPress: () => { menuState.value = 'col-pressed' },
+      onContextMenu: (event) => {
+        menuState.value = `menu:${event.x},${event.y},${event.button},${event.ctrl},${event.shift},${event.meta},${event.alt}`
+        void logseq.UI.showContextMenu({
+          x: event.x,
+          y: event.y,
+          items: [
+            { id: 'open', label: 'Open', icon: 'external-link', shortcut: 'Enter' },
+            { id: 'disabled-item', label: 'Disabled', disabled: true },
+            { type: 'separator' },
+            { id: 'delete', label: 'Delete', icon: 'trash', tone: 'destructive' },
+          ],
+          onSelect: (id) => {
+            menuState.value = `selected:${id}`
+          },
+          onDismiss: () => {
+            menuState.value = 'dismissed'
+          },
+        })
+      },
+    }, [
+      ui.row({
+        gap: 4,
+        onPress: () => { menuState.value = 'row-pressed' },
+      }, [ui.text(menuState.value)]),
+    ])
+  )
 })

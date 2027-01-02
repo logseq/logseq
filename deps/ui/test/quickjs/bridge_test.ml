@@ -214,6 +214,29 @@ let cases = [
         for(let i=0;i<96;i++) chain=chain.then(()=>{completed++});
         return [];
       }|} (Ok []);
+  case ~grants:[Editor_read] "context menu requires command authority"
+    {|export async function run(host) {
+      const {slot} = await host.allocateCallback(() => []);
+      await host.showContextMenu({x:10,y:20,items:[{id:"a",label:"A"}],onSelect:slot});
+      return [];
+    }|} (Error Permission_denied);
+  case "context menu rejects unallocated select slot"
+    {|export async function run(host) {
+      await host.showContextMenu({x:10,y:20,items:[{id:"a",label:"A"}],onSelect:17});
+      return [];
+    }|} (Error Invalid_request);
+  case "context menu rejects unallocated dismiss slot"
+    {|export async function run(host) {
+      const {slot} = await host.allocateCallback(() => []);
+      await host.showContextMenu({x:10,y:20,items:[{id:"a",label:"A"}],onSelect:slot,onDismiss:19});
+      return [];
+    }|} (Error Invalid_request);
+  case "context menu fails closed when host hook is absent"
+    {|export async function run(host) {
+      const {slot} = await host.allocateCallback(() => []);
+      await host.showContextMenu({x:10,y:20,items:[{id:"a",label:"A"}],onSelect:slot});
+      return [];
+    }|} (Error Unsupported);
   case "successful infinite job chain retires under budget"
     {|export function run(){
       function loop(){Promise.resolve().then(loop)} loop(); return [];
@@ -931,6 +954,95 @@ let settings_upgrade_probe () =
   B.close_session broker session;
   print_endline "PASS settings upgrades retain compatible values and use declared defaults"
 
+let context_menu_protocol_probe () =
+  let op = host_method_operation "showContextMenu" in
+  let decode descriptor = decode_request ~operation:op (Json.Array [| descriptor |]) in
+  let action ?icon ?shortcut ?tone ?disabled id label =
+    Json.Object
+      ([ "id", Json.String id; "label", Json.String label ]
+       @ Option.fold ~none:[] ~some:(fun v -> [ "icon", Json.String v ]) icon
+       @ Option.fold ~none:[] ~some:(fun v -> [ "shortcut", Json.String v ]) shortcut
+       @ Option.fold ~none:[] ~some:(fun v -> [ "tone", Json.String v ]) tone
+       @ Option.fold ~none:[] ~some:(fun v -> [ "disabled", Json.Bool v ]) disabled)
+  in
+  let sep = Json.Object [ "type", Json.String "separator" ] in
+  let menu ?(x = 120.5) ?(y = 240.) ?on_dismiss items =
+    Json.Object
+      ([ "x", Json.Number x; "y", Json.Number y
+       ; "items", Json.Array (Array.of_list items)
+       ; "onSelect", Json.Number 3. ]
+       @ Option.fold ~none:[] ~some:(fun s -> [ "onDismiss", Json.Number s ]) on_dismiss)
+  in
+  (match decode (menu ~on_dismiss:4.
+       [ action ~icon:"edit" ~shortcut:"Cmd+E" "edit" "Edit"
+       ; sep
+       ; action ~icon:"trash" ~tone:"destructive" ~disabled:true "delete" "Delete" ]) with
+   | Ok (Show_context_menu req) ->
+       if req.menu_x <> 120.5 || req.menu_y <> 240.
+          || req.menu_on_select <> 3 || req.menu_on_dismiss <> Some 4
+          || List.length req.menu_items <> 3 then
+         failwith "context menu decoded fields mismatch"
+   | Ok _ -> failwith "unexpected request variant"
+   | Error err -> failwith ("valid context menu rejected: " ^ error_name err));
+  (match decode (menu [ action "only" "Only" ]) with
+   | Ok (Show_context_menu req) when req.menu_on_dismiss = None -> ()
+   | _ -> failwith "context menu without onDismiss rejected");
+  let expect_err name expected descriptor =
+    if decode descriptor <> Error expected then
+      failwith ("context menu " ^ name ^ " did not fail with " ^ error_name expected)
+  in
+  expect_err "empty items" Invalid_request (menu []);
+  expect_err "separator-only items" Invalid_request (menu [ sep ]);
+  expect_err "too many items" Resource_limit
+    (menu (List.init (max_context_menu_items + 1) (fun i -> action ("id-" ^ string_of_int i) "Item")));
+  expect_err "duplicate ids" Invalid_request (menu [ action "dup" "One"; action "dup" "Two" ]);
+  expect_err "invalid icon" Invalid_request (menu [ action ~icon:"BAD_ICON!" "a" "A" ]);
+  expect_err "invalid tone" Invalid_request (menu [ action ~tone:"danger" "a" "A" ]);
+  expect_err "negative x" Invalid_request (menu ~x:(-1.) [ action "a" "A" ]);
+  expect_err "out-of-range y" Invalid_request (menu ~y:50000. [ action "a" "A" ]);
+  expect_err "nan coord" Invalid_request (menu ~x:Float.nan [ action "a" "A" ]);
+  expect_err "infinity coord" Invalid_request (menu ~y:Float.infinity [ action "a" "A" ]);
+  expect_err "separator with extra field" Invalid_request
+    (menu [ action "a" "A"; Json.Object [ "type", Json.String "separator"; "id", Json.String "s" ] ]);
+  expect_err "unknown top-level key" Invalid_request
+    (Json.Object [ "x", Json.Number 10.; "y", Json.Number 20.; "items", Json.Array [| action "a" "A" |];
+                   "onSelect", Json.Number 1.; "extra", Json.Bool true ]);
+  expect_err "control char in label" Invalid_request (menu [ action "a" "Bad\nLabel" ]);
+  (* End-to-end QuickJS -> broker hook dispatch with live callback slot *)
+  let received = ref None in
+  let previous_hook = !Plugin_broker.context_menu_hook in
+  Plugin_broker.context_menu_hook := (fun plugin req ->
+    received := Some (plugin_id_value plugin, req);
+    Ok ());
+  Fun.protect ~finally:(fun () -> Plugin_broker.context_menu_hook := previous_hook) (fun () ->
+    let result =
+      execute
+        (case "context menu host hook dispatch"
+           {|export async function run(host) {
+             const {slot} = await host.allocateCallback(() => []);
+             await host.showContextMenu({
+               x: 42, y: 84,
+               items: [
+                 { id: "open", label: "Open", icon: "external-link", shortcut: "Enter" },
+                 { type: "separator" },
+                 { id: "delete", label: "Delete", tone: "destructive", disabled: false }
+               ],
+               onSelect: slot,
+               onDismiss: slot
+             });
+             return [];
+           }|} (Ok []))
+    in
+    if result <> Ok [] then failwith "context menu QuickJS dispatch failed";
+    match !received with
+    | Some ("bridge-test", req)
+      when req.menu_x = 42. && req.menu_y = 84.
+           && req.menu_on_select >= 1 && req.menu_on_dismiss = Some req.menu_on_select
+           && List.length req.menu_items = 3 -> ()
+    | _ -> failwith "context menu hook did not receive expected request");
+  print_endline "PASS context menu protocol and bridge probe"
+
+
 let plugin_info_workspace_operations_probe () =
   let module B = Plugin_broker in
   let previous = !B.workspace_hook in
@@ -1337,6 +1449,7 @@ let ui_tree_budget_probe () =
 let () =
   plugin_info_workspace_operations_probe ();
   settings_upgrade_probe ();
+  context_menu_protocol_probe ();
   invocation_survival_probe ();
   callback_slot_probe ();
   host_method_probe ();

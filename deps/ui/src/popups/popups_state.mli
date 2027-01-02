@@ -158,6 +158,7 @@ val ac_attached : unit -> bool
 val set : t -> view -> unit
 val set_ac : t -> ac option -> unit
 val set_pv : t -> pv option -> unit
+val prepare_context_menu : unit -> unit
 val restore_cm_focus : unit -> unit
 val invalidate_ac : t -> unit
 val close_ac : t -> unit

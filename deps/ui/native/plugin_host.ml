@@ -158,6 +158,42 @@ let close_popup () =
        | Some _ -> Runtime.signal_set cell None; bump ()
        | None -> ())
 
+type active_context_menu = {
+  menu_epoch : int;
+  menu_plugin_id : string;
+  menu_request : Plugin_protocol.context_menu_request;
+}
+
+module Context_menu = State_cell.Make (struct
+  type t = active_context_menu option
+  let name = "plugin context menu"
+end)
+
+type owned_context_menu = {
+  menu : active_context_menu;
+  owner_runner : Plugin_runner.t;
+}
+
+let active_context_menu_ref : owned_context_menu option ref = ref None
+let context_menu_epoch = ref 0
+let prepare_context_menu_hook : (unit -> unit) ref = ref (fun () -> ())
+let restore_context_menu_focus_hook : (unit -> unit) ref = ref (fun () -> ())
+
+let install_context_menu_hooks ~prepare ~restore_focus =
+  prepare_context_menu_hook := prepare;
+  restore_context_menu_focus_hook := restore_focus
+
+let context_menu_value owner =
+  Signal.value
+    (Context_menu.get_or_init owner
+       (Option.map (fun owned -> owned.menu) !active_context_menu_ref))
+
+let set_context_menu next =
+  active_context_menu_ref := next;
+  let value = Option.map (fun owned -> owned.menu) next in
+  Option.iter (fun cell -> Runtime.signal_set cell value) !(Context_menu.st);
+  bump ()
+
 
 let default_threading_config : Plugin_protocol.bullet_threading_config =
   { threading_enabled = false; threading_width = None; threading_color = None }
@@ -498,6 +534,8 @@ let json_bool_field event key =
   | None -> false
 
 let popup_keydown event =
+  if Option.is_some !active_context_menu_ref then ()
+  else
   match !(Popup_visible.st) with
   | None -> ()
   | Some cell -> (
@@ -767,7 +805,11 @@ let cancel_plugin_io runner =
 let () =
   Plugin_runner.close_hook_ref := (fun runner ->
     cancel_plugin_io runner;
-    bump ())
+    match !active_context_menu_ref with
+    | Some owned when owned.owner_runner == runner ->
+        set_context_menu None;
+        !restore_context_menu_focus_hook ()
+    | Some _ | None -> bump ())
 let () = Runtime.graph_changed_hook := fire_graph_changed
 
 let portable_commands () =
@@ -1122,20 +1164,22 @@ let surface_instance id =
       | Some _ | None -> None)
   | None -> None
 
+let invoke_plugin_event ?writes plugin ~slot ~args services reads =
+  let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
+  Ui_task.create ~cancel:(fun () ->
+    Ui_task.cancel invocation;
+    if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
+    (fun ~resolve ~reject ->
+      ignore (Ui_task.catch
+        (Ui_task.bind invocation (fun result ->
+          if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
+          resolve result; Ui_task.resolve ()))
+        (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
+
 let invoke_surface_event ?writes ~id ~slot ~args services reads =
   match surface_instance id with
   | None -> Ui_task.resolve (Error Plugin_protocol.Cancelled)
-  | Some plugin ->
-      let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
-      Ui_task.create ~cancel:(fun () ->
-        Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
-        (fun ~resolve ~reject ->
-          ignore (Ui_task.catch
-            (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
-              resolve result; Ui_task.resolve ()))
-            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
+  | Some plugin -> invoke_plugin_event ?writes plugin ~slot ~args services reads
 
 let send_pane_event plugin (slot, key, event) =
   (* Failed creations have no instance to suspend or resume. Only Retry
@@ -1202,3 +1246,64 @@ let () =
     let id = Plugin_protocol.plugin_id_value plugin in
     let services, reads, writes = Plugin_read_services.capture_editor ~id:plugin in
     ignore (invoke_surface_event ~writes ~id ~slot ~args services reads))
+
+let dispatch_context_menu_event owned ~slot ~args =
+  let id = owned.menu.menu_plugin_id in
+  match Plugin_protocol.plugin_id id, surface_instance id with
+  | Ok pid, Some plugin when plugin.runner == owned.owner_runner ->
+      let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+      ignore (invoke_plugin_event ~writes plugin ~slot ~args services reads)
+  | _ -> ()
+
+let dismiss_context_menu_without_focus () =
+  match !active_context_menu_ref with
+  | Some owned ->
+      set_context_menu None;
+      Option.iter (fun slot ->
+        dispatch_context_menu_event owned
+          ~slot ~args:Json.Null)
+        owned.menu.menu_request.Plugin_protocol.menu_on_dismiss
+  | None -> ()
+
+let select_context_menu ~epoch ~id =
+  match !active_context_menu_ref with
+  | Some owned when owned.menu.menu_epoch = epoch ->
+      set_context_menu None;
+      !restore_context_menu_focus_hook ();
+      dispatch_context_menu_event owned
+        ~slot:owned.menu.menu_request.Plugin_protocol.menu_on_select
+        ~args:(Json.Object [ "id", Json.String id ])
+  | Some _ | None -> ()
+
+let dismiss_context_menu ~epoch =
+  match !active_context_menu_ref with
+  | Some owned when owned.menu.menu_epoch = epoch ->
+      set_context_menu None;
+      !restore_context_menu_focus_hook ();
+      Option.iter (fun slot ->
+        dispatch_context_menu_event owned
+          ~slot ~args:Json.Null)
+        owned.menu.menu_request.Plugin_protocol.menu_on_dismiss
+  | Some _ | None -> ()
+
+let () =
+  Plugin_broker.context_menu_hook := (fun plugin request ->
+    let id = Plugin_protocol.plugin_id_value plugin in
+    (* Context menus are transient interaction overlays tied to a live,
+       published runner. Reject requests issued during activation before the
+       runner is ready so startup menus can never drop onDismiss or outlive
+       a failed/cancelled load. *)
+    match surface_instance id with
+    | None -> Error Plugin_protocol.Invalid_request
+    | Some owner ->
+        !prepare_context_menu_hook ();
+        dismiss_context_menu_without_focus ();
+        incr context_menu_epoch;
+        set_context_menu
+          (Some
+             { owner_runner = owner.runner
+             ; menu =
+                 { menu_epoch = !context_menu_epoch
+                 ; menu_plugin_id = id
+                 ; menu_request = request } });
+        Ok ())

@@ -57,6 +57,18 @@ val popup_visible_value :
 val popup_anchor_rect :
   string -> string -> Plugin_protocol.popup_anchor option
 val close_popup : unit -> unit
+type active_context_menu = {
+  menu_epoch : int;
+  menu_plugin_id : string;
+  menu_request : Plugin_protocol.context_menu_request;
+}
+val context_menu_value :
+  Signal.scheduler -> active_context_menu option Signal.signal
+val select_context_menu : epoch:int -> id:string -> unit
+val dismiss_context_menu : epoch:int -> unit
+val dismiss_context_menu_without_focus : unit -> unit
+val install_context_menu_hooks :
+  prepare:(unit -> unit) -> restore_focus:(unit -> unit) -> unit
 val bullet_threading_value :
   Signal.scheduler -> Plugin_protocol.bullet_threading_config Signal.signal
 val marketplace_pkgs :

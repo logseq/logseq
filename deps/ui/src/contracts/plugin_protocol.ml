@@ -133,6 +133,26 @@ type popup_anchor = {
   anchor_width : float;
   anchor_height : float;
 }
+type context_menu_tone =
+  | Context_menu_default
+  | Context_menu_destructive
+type context_menu_item =
+  | Context_menu_action of {
+      id : string;
+      label : string;
+      icon : string option;
+      shortcut : string option;
+      tone : context_menu_tone;
+      disabled : bool;
+    }
+  | Context_menu_separator
+type context_menu_request = {
+  menu_x : float;
+  menu_y : float;
+  menu_items : context_menu_item list;
+  menu_on_select : int;
+  menu_on_dismiss : int option;
+}
 type event_kind = Event_query_changed | Event_workspace_changed | Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_channel | Event_link_hover | Event_macro_render | Event_db_changed | Event_external_model
 
 type bullet_threading_config =
@@ -205,6 +225,7 @@ type request =
   | Set_surface_anchor of string * popup_anchor option
   | Write_clipboard_text of string
   | Show_toast of string * string
+  | Show_context_menu of context_menu_request
 type reply =
   | Editing_context of editing_context
   | Plugin_info of {
@@ -247,6 +268,7 @@ type reply =
   | Asset_deleted
   | Network_response of network_response
   | Network_stream_started of int
+  | Context_menu_shown
 type error =
   | Invalid_request
   | Unsupported
@@ -283,6 +305,7 @@ let max_activation_calls = 256
 (* Must match MAX_CALLBACKS in quickjs_stub.c; the C side exports its value
    and the bridge asserts agreement at module initialization. *)
 let max_callback_slots = 1024
+let max_context_menu_items = 64
 
 (* Single declaration of the JavaScript host surface: method name, wire
    operation, argument count, callback argument position (-1 when none) and
@@ -383,6 +406,7 @@ let host_methods = [
   host_method "graphSchema" 63 1;
   host_method "releaseCallbacks" 64 1;
   host_method ~callback_argument:2 ~entry_only:true "registerWorkspaceProvider" 65 3;
+  host_method "showContextMenu" 79 1;
 ]
 
 let host_method_operation name =
@@ -1499,6 +1523,108 @@ let decode_popup_anchor = function
        | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let valid_context_menu_coord value =
+  Float.is_finite value && value >= 0. && value <= 32768.
+
+let valid_context_menu_slot value =
+  Float.is_integer value && value >= 1. && value <= float_of_int max_callback_slots
+
+let valid_context_menu_text limit text =
+  text <> "" && fits_bytes limit text
+  && not (String.exists (fun c -> Char.code c < 32 || Char.code c = 127) text)
+
+let decode_context_menu_item seen = function
+  | Json.Object fields -> (
+      match List.assoc_opt "type" fields with
+      | Some (Json.String "separator") ->
+          if List.length fields = 1 then Ok Context_menu_separator
+          else Error Invalid_request
+      | Some _ -> Error Invalid_request
+      | None ->
+          let allowed = [ "id"; "label"; "icon"; "shortcut"; "tone"; "disabled" ] in
+          if not (List.for_all (fun (key, _) -> List.mem key allowed) fields) then
+            Error Invalid_request
+          else
+            let* id = match List.assoc_opt "id" fields with
+              | Some (Json.String id) when valid_context_menu_text 256 id && not (Hashtbl.mem seen id) ->
+                  Ok id
+              | _ -> Error Invalid_request
+            in
+            let* label = match List.assoc_opt "label" fields with
+              | Some (Json.String label) when valid_context_menu_text 256 label -> Ok label
+              | _ -> Error Invalid_request
+            in
+            let* icon = match List.assoc_opt "icon" fields with
+              | None -> Ok None
+              | Some (Json.String name) when valid_icon name -> Ok (Some name)
+              | Some _ -> Error Invalid_request
+            in
+            let* shortcut = match List.assoc_opt "shortcut" fields with
+              | None -> Ok None
+              | Some (Json.String text) when valid_context_menu_text 32 text -> Ok (Some text)
+              | Some _ -> Error Invalid_request
+            in
+            let* tone = match List.assoc_opt "tone" fields with
+              | None | Some (Json.String "default") -> Ok Context_menu_default
+              | Some (Json.String "destructive") -> Ok Context_menu_destructive
+              | Some _ -> Error Invalid_request
+            in
+            let* disabled = match List.assoc_opt "disabled" fields with
+              | None -> Ok false
+              | Some (Json.Bool flag) -> Ok flag
+              | Some _ -> Error Invalid_request
+            in
+            Hashtbl.add seen id ();
+            Ok (Context_menu_action { id; label; icon; shortcut; tone; disabled }))
+  | _ -> Error Invalid_request
+
+let decode_context_menu_request = function
+  | Json.Object fields ->
+      let allowed = [ "x"; "y"; "items"; "onSelect"; "onDismiss" ] in
+      if not (List.for_all (fun (key, _) -> List.mem key allowed) fields) then
+        Error Invalid_request
+      else
+        let* menu_x = match List.assoc_opt "x" fields with
+          | Some (Json.Number x) when valid_context_menu_coord x -> Ok x
+          | _ -> Error Invalid_request
+        in
+        let* menu_y = match List.assoc_opt "y" fields with
+          | Some (Json.Number y) when valid_context_menu_coord y -> Ok y
+          | _ -> Error Invalid_request
+        in
+        let* menu_on_select = match List.assoc_opt "onSelect" fields with
+          | Some (Json.Number slot) when valid_context_menu_slot slot -> Ok (int_of_float slot)
+          | _ -> Error Invalid_request
+        in
+        let* menu_on_dismiss = match List.assoc_opt "onDismiss" fields with
+          | None -> Ok None
+          | Some (Json.Number slot) when valid_context_menu_slot slot -> Ok (Some (int_of_float slot))
+          | Some _ -> Error Invalid_request
+        in
+        (match List.assoc_opt "items" fields with
+         | Some (Json.Array items) ->
+             let count = Array.length items in
+             if count = 0 then Error Invalid_request
+             else if count > max_context_menu_items then Error Resource_limit
+             else
+               let seen = Hashtbl.create count in
+               let rec loop index has_action acc =
+                 if index = count then
+                   if has_action then
+                     Ok { menu_x; menu_y; menu_items = List.rev acc; menu_on_select; menu_on_dismiss }
+                   else Error Invalid_request
+                 else
+                   let* item = decode_context_menu_item seen items.(index) in
+                   let has_action =
+                     has_action
+                     || match item with Context_menu_action _ -> true | Context_menu_separator -> false
+                   in
+                   loop (index + 1) has_action (item :: acc)
+               in
+               loop 0 false []
+         | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
 let decode_property_schema fields =
   let rec parse schema = function
     | [] -> Ok schema
@@ -1813,6 +1939,8 @@ let decode_request ~operation value =
   | 62, Json.Array [|Json.String message; Json.String severity|]
     when (match severity with "success" | "warning" | "error" -> true | _ -> false) ->
       Ok (Show_toast (message, severity))
+  | 79, Json.Array [|descriptor|] ->
+      Result.map (fun menu -> Show_context_menu menu) (decode_context_menu_request descriptor)
   | 59, Json.Array [|Json.Number stream_id|]
     when Float.is_integer stream_id && stream_id >= 0. && stream_id <= 2147483647. ->
       Ok (Network_cancel_stream (int_of_float stream_id))
@@ -1861,7 +1989,7 @@ let decode_request ~operation value =
       Ok (Navigate target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75), _ -> Error Invalid_request
+     | 36 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75 | 79), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function
@@ -1879,7 +2007,7 @@ let reply_value = function
   | Plugin_info { info_plugin = id; info_capabilities = capabilities; workspace_open_pane } ->
       let normalized_capabilities = List.sort_uniq Stdlib.compare capabilities in
       let operations =
-        [ "UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "UI.registerLayout"
+        [ "UI.pane"; "UI.paneFactory"; "UI.paneFactory.v2"; "UI.paneFactory.v3"; "UI.surfaceActions"; "UI.registerLayout"; "UI.showContextMenu"
         ; "Workspace.snapshot"; "Workspace.onChanged"
         ; "Workspace.activateTab"; "Workspace.closeTab"; "Workspace.moveTab"; "Workspace.focusPane"
         ; "Workspace.closePane"; "Workspace.newTab"; "Workspace.split"; "Workspace.addSidebarWidget"
@@ -1901,7 +2029,7 @@ let reply_value = function
       Json.Array (Array.of_list (List.map (fun (page, blocks) ->
         Json.Array [|page; Json.Array (Array.of_list blocks)|]) groups))
   | Editing_state None | Block None | Page None | Logged | Editor_command_registered
-  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Workspace_registered | Event_subscribed -> Json.Null
+  | Surface_registered | Ui_tree_updated | Surface_exported | Settings_schema_registered | Setting_updated | Navigation_accepted | Chrome_registered | Workspace_registered | Event_subscribed | Context_menu_shown -> Json.Null
   | Settings value -> value
   | Callback_allocated slot -> Json.Object ["slot", Json.Number (float_of_int slot)]
   | Current_page value | Query_result value | Properties value | Host_info value
