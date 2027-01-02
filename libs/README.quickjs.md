@@ -504,6 +504,28 @@ defaults to `1` and must be in `(0, 64]`. Panning, zooming and updating
 SVG export emits native `<circle>`, `<rect>`, `<line>` and `<path>`
 elements. The entire tree must still fit the host’s `setUiTree` wire budget.
 
+### Select menus, anchored popovers and split panes
+
+- `ui.select({ value?, placeholder?, label?, disabled?, options, onChange })`
+  renders the host select trigger and anchored option menu. Pass up to 256
+  options with unique nonempty `value` strings (at most 256 UTF-8 bytes),
+  nonempty `label` strings, optional lowercase app `icon` names and optional
+  `disabled` flags. Selecting an option calls `onChange({ value })`; changing
+  `value`, `placeholder` or `disabled` updates the mounted control in place.
+- `ui.popover({ open, side?, align?, offset?, trigger, content, onDismiss })`
+  anchors a pane-local floating card to `trigger` (`side`: `'above' | 'below' |
+  'left' | 'right'`, default `'below'`; `align`: `'start' | 'center' | 'end'`,
+  default `'start'`; `offset`: `0..64`, default `4`). Outside press and Escape
+  call `onDismiss()`. Toggling `open` or updating `content` reconciles inside
+  the popover without remounting `trigger` or the enclosing pane.
+- `ui.split({ fraction? | firstWidth?, gap?, label?, first, second, onResize? })`
+  renders a resizable two-pane split container. `fraction` (`0.05..0.95`,
+  default `0.5`) and `firstWidth` (integer `40..4096` px) are mutually
+  exclusive. `gap` is an integer in `0..64` (default `4`). When supplied,
+  `onResize` receives `{ fraction }` in fraction mode (clamped to `0.05..0.95`)
+  or `{ firstWidth }` in pixel mode (rounded and clamped to `40..4096`), and
+  updating the sizing value keeps both panes mounted.
+
 ### Render a custom sidebar
 
 Pass a view function instead of the section list to replace the entire sidebar

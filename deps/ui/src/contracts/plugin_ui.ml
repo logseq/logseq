@@ -119,6 +119,17 @@ type navigation = {
   on_reorder : callback_ref option;
 }
 
+type select_option = {
+  opt_value : string;
+  opt_label : string;
+  opt_icon : string option;
+  opt_disabled : bool;
+}
+
+type popover_side = Popover_above | Popover_below | Popover_left | Popover_right
+type popover_align = Popover_start | Popover_center | Popover_end
+type split_sizing = Split_fraction of float | Split_first_width of int
+
 type node =
   | Text of { content : string; style : text_style }
   | Navigation of navigation
@@ -140,6 +151,31 @@ type node =
       on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref }
+  | Select of {
+      value : string option;
+      placeholder : string;
+      label : string option;
+      disabled : bool;
+      options : select_option array;
+      on_change : callback_ref;
+    }
+  | Popover of {
+      open_ : bool;
+      side : popover_side;
+      align : popover_align;
+      offset : float;
+      trigger : node;
+      content : node;
+      on_dismiss : callback_ref;
+    }
+  | Split of {
+      sizing : split_sizing;
+      gap : int;
+      label : string option;
+      first : node;
+      second : node;
+      on_resize : callback_ref option;
+    }
   | Link of { label : string; url_target : string }
   | Image of {
       image_source : string;
@@ -358,6 +394,7 @@ let max_depth = 64
 let max_nodes = 4096
 let max_string = Plugin_protocol.ui_max_string_bytes
 let max_children = 512
+let max_select_options = 256
 let max_path_commands = 256
 let max_layer_shapes = 2048
 let max_paint_shapes = 8192
@@ -681,6 +718,45 @@ let decode_paint_shapes budget json =
 let navigation_icon name =
   name <> "" && String.length name <= 64 &&
   String.for_all (function 'a' .. 'z' | '0' .. '9' | '-' -> true | _ -> false) name
+
+let decode_select_options budget obj =
+  match List.assoc_opt "options" obj with
+  | Some (Json.Array items) ->
+      let n = Array.length items in
+      if n > max_select_options || n > !budget then Error Resource_limit
+      else begin
+        budget := !budget - n;
+        let seen = Hashtbl.create n in
+        let rec loop index acc =
+          if index = n then Ok (Array.of_list (List.rev acc))
+          else
+            match items.(index) with
+            | Json.Object fields -> (
+                match unknown_keys [ "value"; "label"; "icon"; "disabled" ] fields with
+                | (_ :: _ as extra) -> Error (Unknown_keys extra)
+                | [] -> (
+                    let ( let* ) = Result.bind in
+                    let* opt_disabled = get_bool "disabled" false fields in
+                    let* opt_icon =
+                      match List.assoc_opt "icon" fields with
+                      | None -> Ok None
+                      | Some (Json.String name) when navigation_icon name -> Ok (Some name)
+                      | Some _ -> Error (Invalid_field "icon")
+                    in
+                    match get_string "value" fields, get_string "label" fields with
+                    | Some opt_value, Some opt_label
+                      when opt_value <> "" && opt_label <> ""
+                           && Plugin_protocol.fits_bytes 256 opt_value
+                           && not (Hashtbl.mem seen opt_value) ->
+                        Hashtbl.add seen opt_value ();
+                        loop (index + 1)
+                          ({ opt_value; opt_label; opt_icon; opt_disabled } :: acc)
+                    | _ -> Error (Invalid_field "options")))
+            | _ -> Error (Invalid_field "options")
+        in
+        loop 0 []
+      end
+  | _ -> Error (Invalid_field "options")
 
 let decode_navigation budget kind obj =
   let ( let* ) = Result.bind in
@@ -1311,6 +1387,113 @@ and decode_kind budget depth kind obj =
          | Some _, Ok None -> Error (Invalid_field "onToggle")
          | Some _, Error error -> Error error
          | None, _ -> Error (Invalid_field "label"))
+  | "select" ->
+      finish [ "value"; "placeholder"; "label"; "disabled"; "options"; "onChange" ]
+        (let ( let* ) = Result.bind in
+         let* on_change = get_callback "onChange" obj in
+         let* on_change = Option.to_result ~none:(Invalid_field "onChange") on_change in
+         let* value =
+           match List.assoc_opt "value" obj with
+           | None | Some Json.Null -> Ok None
+           | Some (Json.String s) when Plugin_protocol.fits_bytes max_string s -> Ok (Some s)
+           | Some _ -> Error (Invalid_field "value")
+         in
+         let* placeholder =
+           match List.assoc_opt "placeholder" obj with
+           | None -> Ok ""
+           | Some (Json.String s) when Plugin_protocol.fits_bytes max_string s -> Ok s
+           | Some _ -> Error (Invalid_field "placeholder")
+         in
+         let* label =
+           match List.assoc_opt "label" obj with
+           | None | Some Json.Null -> Ok None
+           | Some (Json.String s) when Plugin_protocol.fits_bytes max_string s -> Ok (Some s)
+           | Some _ -> Error (Invalid_field "label")
+         in
+         let* disabled = get_bool "disabled" false obj in
+         let* options = decode_select_options budget obj in
+         Ok (Select { value; placeholder; label; disabled; options; on_change }))
+  | "popover" ->
+      finish [ "open"; "side"; "align"; "offset"; "trigger"; "content"; "onDismiss" ]
+        (let ( let* ) = Result.bind in
+         let* open_ =
+           match List.assoc_opt "open" obj with
+           | Some (Json.Bool value) -> Ok value
+           | _ -> Error (Invalid_field "open")
+         in
+         let* side =
+           match List.assoc_opt "side" obj with
+           | None -> Ok Popover_below
+           | Some (Json.String "above") -> Ok Popover_above
+           | Some (Json.String "below") -> Ok Popover_below
+           | Some (Json.String "left") -> Ok Popover_left
+           | Some (Json.String "right") -> Ok Popover_right
+           | Some _ -> Error (Invalid_field "side")
+         in
+         let* align =
+           match List.assoc_opt "align" obj with
+           | None -> Ok Popover_start
+           | Some (Json.String "start") -> Ok Popover_start
+           | Some (Json.String "center") -> Ok Popover_center
+           | Some (Json.String "end") -> Ok Popover_end
+           | Some _ -> Error (Invalid_field "align")
+         in
+         let* offset =
+           match List.assoc_opt "offset" obj with
+           | None -> Ok 4.
+           | Some (Json.Number value)
+             when Float.is_finite value && value >= 0. && value <= 64. -> Ok value
+           | Some _ -> Error (Invalid_field "offset")
+         in
+         let* on_dismiss = get_callback "onDismiss" obj in
+         let* on_dismiss = Option.to_result ~none:(Invalid_field "onDismiss") on_dismiss in
+         let* trigger =
+           match List.assoc_opt "trigger" obj with
+           | Some trigger_json -> decode_node budget (depth + 1) trigger_json
+           | None -> Error (Invalid_field "trigger")
+         in
+         let* content =
+           match List.assoc_opt "content" obj with
+           | Some content_json -> decode_node budget (depth + 1) content_json
+           | None -> Error (Invalid_field "content")
+         in
+         Ok (Popover { open_; side; align; offset; trigger; content; on_dismiss }))
+  | "split" ->
+      finish [ "fraction"; "firstWidth"; "gap"; "label"; "first"; "second"; "onResize" ]
+        (let ( let* ) = Result.bind in
+         let* sizing =
+           match List.assoc_opt "fraction" obj, List.assoc_opt "firstWidth" obj with
+           | Some _, Some _ -> Error (Invalid_field "fraction")
+           | Some (Json.Number value), None
+             when Float.is_finite value && value >= 0.05 && value <= 0.95 ->
+               Ok (Split_fraction value)
+           | Some _, None -> Error (Invalid_field "fraction")
+           | None, Some (Json.Number value)
+             when Float.is_finite value && Float.floor value = value
+                  && value >= 40. && value <= 4096. ->
+               Ok (Split_first_width (int_of_float value))
+           | None, Some _ -> Error (Invalid_field "firstWidth")
+           | None, None -> Ok (Split_fraction 0.5)
+         in
+         let* gap = bounded_int "gap" 64 4 in
+         let* label =
+           match List.assoc_opt "label" obj with
+           | None | Some Json.Null -> Ok None
+           | Some (Json.String s) when Plugin_protocol.fits_bytes max_string s -> Ok (Some s)
+           | Some _ -> Error (Invalid_field "label")
+         in
+         let* on_resize = get_callback "onResize" obj in
+         let* first =
+           match List.assoc_opt "first" obj with
+           | Some first_json -> decode_node budget (depth + 1) first_json
+           | None -> Error (Invalid_field "first")
+         in
+         let* second =
+           match List.assoc_opt "second" obj with
+           | Some second_json -> decode_node budget (depth + 1) second_json
+           | None -> Error (Invalid_field "second")
+         in
+         Ok (Split { sizing; gap; label; first; second; on_resize }))
   | "link" ->
       finish [ "label"; "url" ]
         (match get_string "label" obj, get_string "url" obj with
@@ -1499,6 +1682,11 @@ let rec callbacks node =
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
   | Checkbox checkbox -> [ checkbox.on_toggle ]
+  | Select select -> [ select.on_change ]
+  | Popover popover ->
+      popover.on_dismiss :: (callbacks popover.trigger @ callbacks popover.content)
+  | Split split ->
+      option_callbacks split.on_resize @ callbacks split.first @ callbacks split.second
   | Column column -> List.concat_map callbacks (Array.to_list column.children)
   | Row row -> List.concat_map callbacks (Array.to_list row.children)
   | Grid grid -> List.concat_map callbacks (Array.to_list grid.children)
