@@ -239,11 +239,7 @@ let uses_wide_order_gutter ~library b =
 let bullet_size ~library (b : Model.block) =
   if b.block_order_list = Some "number" then
     number_width b + (if node_icon ~library b = None then 0 else list_icon_width)
-  else if node_icon ~library b = None then 16
-  else match block_heading_lvl b with
-    | Some 1 -> 28 | Some 2 -> 24 | Some 3 -> 20
-    | Some 4 -> 16 | Some 5 -> 13 | Some 6 -> 12
-    | _ -> 16
+  else 16
 
 let bullet_height ~library (b : Model.block) =
   if b.block_order_list = Some "number" then 24 else bullet_size ~library b

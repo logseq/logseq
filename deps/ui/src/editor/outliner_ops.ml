@@ -1012,16 +1012,10 @@ let title_ref_tokens (title : string) : string list =
   scan 0;
   List.rev !toks
 
-(* one get-blocks batch resolving every [[ref]] target in a list of titles —
+(* one get-blocks batch resolving the supplied names and UUIDs —
    primes the pull caches so anchors mount on hits instead of paying a
    thread-api/pull each (the N+1 pull storm the nav profile shows) *)
-let prefetch_title_refs ~current repo (titles : string list) :
-    unit Js.Promise.t =
-  let toks =
-    List.fold_left
-      (fun acc title -> List.rev_append (title_ref_tokens title) acc)
-      [] titles
-  in
+let prefetch_ref_tokens ~current repo toks =
   let names, uuids =
     List.fold_left
       (fun (ns, us) tok ->
@@ -1070,6 +1064,15 @@ let prefetch_title_refs ~current repo (titles : string list) :
        check_loader_result w;
        if current () then Render_inline.prime_pull_caches ~generation repo w;
        Js.Promise.resolve ())
+
+let prefetch_title_refs ~current repo (titles : string list) :
+    unit Js.Promise.t =
+  let toks =
+    List.fold_left
+      (fun acc title -> List.rev_append (title_ref_tokens title) acc)
+      [] titles
+  in
+  prefetch_ref_tokens ~current repo toks
 
 let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
     unit Js.Promise.t =

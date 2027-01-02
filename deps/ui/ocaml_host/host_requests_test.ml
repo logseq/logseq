@@ -540,7 +540,10 @@ let () =
            InsertChild (7, 8, 0); InsertChild (6, 7, 1)];
   let next = Text_engine.text_flow engine 7 160. in
   check "A new styled sibling participates in flow layout on its first frame"
-    (Option.is_some next && next = Text_engine.text_flow (create ()) 7 160.)
+    (Option.is_some next && next = Text_engine.text_flow (create ()) 7 160.);
+  apply 10 [CreateNode (9, Column); RemoveChild (6, 7); InsertChild (9, 7, 0); DetachSubtree 6];
+  check "A retained property preview keeps its inline layout when the old table is dropped"
+    (Text_engine.text_flow engine 7 160. = next)
 
 let () =
   let verify label patch =

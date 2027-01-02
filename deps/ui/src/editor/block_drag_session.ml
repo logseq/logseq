@@ -51,7 +51,7 @@ let move ~x ~y ~target =
   (match preview () with
    | Some (source, _) ->
        if not was_active then begin_drag source;
-       Drag_drop.Preview.show ~label:(label source) ~x ~y
+       Drag_drop.Preview.show ~max_width:320 ~x ~y (label source)
    | None when was_active ->
        A.end_block_drag ();
        Drag_drop.Preview.hide ()

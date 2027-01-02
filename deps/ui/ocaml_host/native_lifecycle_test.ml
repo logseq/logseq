@@ -929,8 +929,8 @@ let () = Native_embed.with_entry_lock (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
     let preview = Option.get (Lui_store.find_identifier store "drag-preview") in
-    let show label x =
-      Drag_drop.Preview.show ~label ~x ~y:80.;
+    let show ?max_width label x =
+      Drag_drop.Preview.show ?max_width ~x ~y:80. label;
       ignore (Lui_app.flush app);
       Option.get (Lui_store.int_prop store preview "width") in
     check "Short drag labels fit without excess space" (show "short" 50. = 71);
@@ -942,6 +942,10 @@ let () = Native_embed.with_entry_lock (fun () ->
       (show "long" viewport = 418 && left () = Some (viewport -. 430.));
     check "Oversized labels stay within the window"
       (show "oversized" viewport = int_of_float viewport - 12 && left () = Some 0.);
+    check "The capped preview can follow the pointer to the right edge"
+      (show ~max_width:320 "oversized" viewport = 320 && left () = Some (viewport -. 332.));
+    check "The preview cap leaves short labels at their natural width"
+      (show ~max_width:320 "short" 50. = 71);
     check "Measure a single visible line" (show "A  \n\t B" 50. = 46);
     check "Without measurement the preview stays near the pointer"
       (show "unmeasured" 50. = 200 && left () = Some 64.);
@@ -1197,7 +1201,8 @@ let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embe
 let () = test_table_column_fit ~file:true (Views_state.KTagPage "assets")
 let () = test_table_column_fit ~windowed:true (Views_state.KTagPage "tag")
 let () = List.iter (fun kind -> test_table_column_fit kind)
-  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag"]
+  [Views_state.KQuery {block_uuid="query"}; Views_state.KTagPage "tag";
+   Views_state.KPropertyPage "property"]
 
 let () = Native_embed.with_entry_lock (fun () ->
   let defaults lang =
