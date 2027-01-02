@@ -264,7 +264,7 @@ type t =
   ; cm_space_epoch : int option ref
   ; cache_repo : string option ref
   ; mutable slash_values : [ `Idle | `Loading | `Ready of (Wire.t list * Wire.t list) ]
-  ; mutable page_titles_state : [ `Idle | `Loading of int * int | `Ready of int * int ]
+  ; mutable page_titles_state : [ `Idle | `Loading of int * int * int | `Ready of int * int ]
   ; page_exact_titles : (string, unit) Hashtbl.t (* parentless internal pages/journals *)
   ; tag_titles : tag_choice list ref
   ; tag_page_class : tag_choice list ref
@@ -1332,13 +1332,13 @@ let run_node_search t ac =
 ;;
 
 (* Reuse the exact-title index only while the renderer still trusts page names. *)
-let load_page_titles t ~first =
+let rec load_page_titles t =
   let session = !(t.session) and graph = repo () in
   let generation = !Render_inline.name_generation in
-  let pending = `Loading (session, generation) in
-  let ready = `Ready (generation, (Runtime.model ()).Model.context_revision) in
+  let revision = (Runtime.model ()).Model.context_revision in
+  let pending = `Loading (session, generation, revision) in
+  let ready = `Ready (generation, revision) in
   match t.page_titles_state with
-  | `Ready _ when not first -> ()
   | state when state = ready || state = pending -> ()
   | _ ->
     t.page_titles_state <- pending;
@@ -1350,7 +1350,13 @@ let load_page_titles t ~first =
               [ Wire.String
                   "[:find ?title :where (or [?page :block/tags :logseq.class/Page] [?page :block/tags :logseq.class/Journal]) [?page :block/title ?title] (not [?page :block/parent])]" ])
        in
-       if session = !(t.session) && graph = repo () && t.page_titles_state = pending then (
+       if session <> !(t.session) || graph <> repo () || t.page_titles_state <> pending then ()
+       else if generation <> !Render_inline.name_generation
+               || revision <> (Runtime.model ()).Model.context_revision then (
+         match (get t).ac with
+         | Some { kind = Page_ref; query; _ } when String.trim query <> "" -> load_page_titles t
+         | _ -> ())
+       else (
          t.page_titles_state <- ready;
          List.iter (fun row ->
            match Wire.elems row with
@@ -1606,7 +1612,7 @@ let ac_update t ac q =
     let previous_results = Some (displayed_results ac) in
     (* Empty queries only list dates. Drop expired names before deciding
        whether to offer creation, even when search finishes first. *)
-    if ac.kind = Page_ref then load_page_titles t ~first:(String.trim ac.query = "");
+    if ac.kind = Page_ref then load_page_titles t;
     let next = refresh_items t { ac with query = q; chosen = 0; previous_results } in
     set_ac t (Some next);
     (* Coalesce continued typing, as in page-search-aux. Invalidate old

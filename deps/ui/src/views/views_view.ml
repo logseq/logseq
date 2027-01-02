@@ -1883,11 +1883,13 @@ let load_more_rows inst =
 
 (* Fetch the unwindowed resource for destructive actions without replacing
    the visible prefix or hydrating the entire graph into the viewport. *)
-let ensure_full_action_rows inst on_done =
+let ensure_full_action_rows ?current inst on_done =
   let context_revision = (Runtime.model ()).Model.context_revision in
   let repo = Db.repo () in
   let route = Runtime.route () in
-  let gen = !(inst.V.data_gen) in
+  let current = match current with
+    | Some check -> check
+    | None -> let gen = !(inst.V.data_gen) in fun () -> V.fetch_fresh inst gen in
   let view_uuid = (V.get inst).V.view_uuid in
   let full_ctx () =
     match V.ctx_of inst with
@@ -1903,7 +1905,7 @@ let ensure_full_action_rows inst on_done =
   let fresh () =
     (Runtime.model ()).Model.context_revision = context_revision
     && Db.repo () = repo && Runtime.route () = route
-    && V.fetch_fresh inst gen
+    && current ()
     && (V.get inst).V.view_uuid = view_uuid
     && full_ctx () = ctx
   in
@@ -2081,7 +2083,7 @@ let install_ops () =
    the same context share their source editor and function macro results. *)
 (* A primed query is not live until it mounts, so it cannot observe database
    changes itself. Its first mount reuses the result only when none arrived. *)
-let view_data_revision = ref 0
+let view_data_revision = V.view_data_revision
 let primed_queries : (int, int) Hashtbl.t = Hashtbl.create 8
 
 let take_primed inst =
