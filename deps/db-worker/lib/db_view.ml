@@ -664,6 +664,7 @@ let unlinked_reference_query db (id : entity_id) =
 (* Expanding the same page again can reuse just its ordered IDs. The search
    index can lag edits and omits hidden blocks, so it cannot supply this list. *)
 let last_unlinked_mentions = ref None
+let clear_unlinked_mentions_cache () = last_unlinked_mentions := None
 
 let get_unlinked_references db (id : entity_id) : entity list =
   let ids =
