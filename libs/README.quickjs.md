@@ -493,6 +493,66 @@ and `minHeight` take precedence over the host's canvas-ancestor flex fill.
 clips overflow to enable single-line or clamped ellipsis). Inline text runs
 in `ui.richText` also accept `strikethrough`.
 
+### Declarative hover and pressed styling
+
+`ui.column` and `ui.row` accept optional host-managed interaction-state props:
+`hoverBackground`, `hoverBorderColor`, `hoverOpacity`, `pressedBackground`,
+`pressedOpacity`, and `cursor` (`'default' | 'pointer' | 'text'`). Colors accept
+semantic tokens or `#rrggbb`/`#rrggbbaa` literals, and opacities lie in `[0, 1]`.
+The host applies these states locally on both native and web without any QuickJS
+round-trip or tree re-render. Reserve `ui.hoverable` for cases that genuinely
+need plugin-side state changes on pointer enter/leave.
+
+### Batch vector shapes on a canvas
+
+Use `ui.paintLayer({ key, shapes, x?, y? })` inside `ui.canvas` to draw
+many vector shapes (`circle`, `rect`, `line`, `path`) in a single host
+paint node instead of mounting one canvas child per node or edge.
+
+```ts
+ui.canvas({ panEnabled: true, zoomEnabled: true }, [
+  ui.paintLayer({
+    key: 'graph',
+    shapes: [
+      { type: 'line', x1: 0, y1: 0, x2: 120, y2: 60, stroke: 'border', strokeWidth: 1.5 },
+      { type: 'circle', cx: 0, cy: 0, r: 10, fill: 'accent', stroke: 'background', strokeWidth: 2 },
+      { type: 'rect', x: 100, y: 44, width: 40, height: 32, radius: 6, fill: 'surface-raised', stroke: 'border' },
+      { type: 'path', commands: [{ type: 'move', x: 20, y: 10 }, { type: 'line', x: 40, y: 20 }, { type: 'close' }], fill: 'accent' },
+    ],
+  }),
+])
+```
+
+Each layer accepts up to 2,048 `UiPaintShape` entries in world coordinates
+(with optional layer origin `x`/`y`, defaulting to `0`). `circle`, `rect`
+and `path` require at least one of `fill` or `stroke`; `strokeWidth`
+defaults to `1` and must be in `(0, 64]`. Panning, zooming and updating
+`shapes` update the mounted paint node in place without remounting, and
+SVG export emits native `<circle>`, `<rect>`, `<line>` and `<path>`
+elements. The entire tree must still fit the host’s `setUiTree` wire budget.
+
+### Select menus, anchored popovers and split panes
+
+- `ui.select({ value?, placeholder?, label?, disabled?, options, onChange })`
+  renders the host select trigger and anchored option menu. Pass up to 256
+  options with unique nonempty `value` strings (at most 256 UTF-8 bytes),
+  nonempty `label` strings, optional lowercase app `icon` names and optional
+  `disabled` flags. Selecting an option calls `onChange({ value })`; changing
+  `value`, `placeholder` or `disabled` updates the mounted control in place.
+- `ui.popover({ open, side?, align?, offset?, trigger, content, onDismiss })`
+  anchors a pane-local floating card to `trigger` (`side`: `'above' | 'below' |
+  'left' | 'right'`, default `'below'`; `align`: `'start' | 'center' | 'end'`,
+  default `'start'`; `offset`: `0..64`, default `4`). Outside press and Escape
+  call `onDismiss()`. Toggling `open` or updating `content` reconciles inside
+  the popover without remounting `trigger` or the enclosing pane.
+- `ui.split({ fraction? | firstWidth?, gap?, label?, first, second, onResize? })`
+  renders a resizable two-pane split container. `fraction` (`0.05..0.95`,
+  default `0.5`) and `firstWidth` (integer `40..4096` px) are mutually
+  exclusive. `gap` is an integer in `0..64` (default `4`). When supplied,
+  `onResize` receives `{ fraction }` in fraction mode (clamped to `0.05..0.95`)
+  or `{ firstWidth }` in pixel mode (rounded and clamped to `40..4096`), and
+  updating the sizing value keeps both panes mounted.
+
 ### Render a custom sidebar
 
 Pass a view function instead of the section list to replace the entire sidebar

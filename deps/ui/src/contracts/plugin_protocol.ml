@@ -260,6 +260,18 @@ let max_message_bytes = 65536
 let max_string_bytes = 32768
 let max_nodes = 4096
 let max_depth = 16
+(* UI tree wire serialization limits for setUiTree. Decoupled from the
+   generic RPC limits above because Plugin_ui allows up to 64 nested UI
+   nodes and 4096 UI nodes: container nodes add 2 JSON nesting levels
+   ({ children: [...] }), canvas nodes add 3 ({ children: [{ child }] }),
+   plus the outer [key, tree] tuple and leaf props ({ slot }, inline runs,
+   path commands), reaching up to ~198 JSON levels and tens of thousands
+   of JSON values. Plugin_ui.decode remains the authoritative validator
+   for UI node depth, node count, and schema. *)
+let ui_max_message_bytes = 1024 * 1024
+let ui_max_string_bytes = 65536
+let ui_max_nodes = 65536
+let ui_max_depth = 256
 let max_calls = 32
 (* Per-activation-round host-request budget for the QuickJS stub,
    deliberately decoupled from the per-request mutation complexity cap
@@ -277,20 +289,24 @@ let max_callback_slots = 1024
    whether it is only callable from the plugin entry slot. The native stub
    builds its host object from this list, so the JS name table and the
    operation numbers cannot drift from the decoder below. *)
+type wire_budget = Rpc_budget | Ui_tree_budget
+
 type host_method = {
   host_method_name : string;
   host_method_operation : int;
   host_method_arguments : int;
   host_method_callback_argument : int;
   host_method_entry_only : bool;
+  host_method_budget : wire_budget;
 }
 
-let host_method ?(callback_argument = -1) ?(entry_only = false) name operation arguments =
+let host_method ?(callback_argument = -1) ?(entry_only = false) ?(budget = Rpc_budget) name operation arguments =
   { host_method_name = name
   ; host_method_operation = operation
   ; host_method_arguments = arguments
   ; host_method_callback_argument = callback_argument
-  ; host_method_entry_only = entry_only }
+  ; host_method_entry_only = entry_only
+  ; host_method_budget = budget }
 
 let host_methods = [
   host_method "getEditingContext" 0 0;
@@ -331,7 +347,7 @@ let host_methods = [
   host_method "insertPageBlock" 34 4;
   host_method ~callback_argument:0 "allocateCallback" 35 1;
   host_method "registerSurface" 36 1;
-  host_method "setUiTree" 37 2;
+  host_method ~budget:Ui_tree_budget "setUiTree" 37 2;
   host_method "useSettingsSchema" 38 1;
   host_method "getSettings" 39 0;
   host_method "updateSetting" 40 2;
@@ -821,7 +837,7 @@ let network_response_value response =
     ; "body", Json.String response.network_response_body
     ]
 
-let validate_value value =
+let validate_value_with ~max_depth ~max_nodes ~max_message_bytes ~max_string_bytes value =
   let nodes = ref 0 and bytes = ref 0 in
   let string text =
     let* size = text_bytes text in
@@ -861,6 +877,17 @@ let validate_value value =
           loop fields
   in
   visit 0 value
+
+let validate_value value =
+  validate_value_with ~max_depth ~max_nodes ~max_message_bytes ~max_string_bytes value
+
+let validate_ui_value value =
+  validate_value_with
+    ~max_depth:ui_max_depth
+    ~max_nodes:ui_max_nodes
+    ~max_message_bytes:ui_max_message_bytes
+    ~max_string_bytes:ui_max_string_bytes
+    value
 
 let plugin_id id =
   if String.length id = 0 || String.length id > 128 then Error Invalid_request
@@ -1617,8 +1644,22 @@ let valid_socket_url url =
 
 let valid_channel_id id = Float.is_integer id && id > 0. && id <= 2147483647.
 
+(* UI tree updates carry declarative trees whose wire size/depth budget is
+   bounded separately from generic 16-level / 64KiB RPC messages. Validate the
+   wire envelope under the UI budget (catching total-bytes DoS, non-finite
+   floats, invalid UTF-8, duplicate keys, and wire depth/node bounds for both
+   QuickJS and webview transports) before Plugin_ui.decode enforces UI schema,
+   UI-node depth, and UI-node count. *)
+let decode_set_ui_tree value =
+  match value with
+  | Json.Array [|Json.String key; tree|] when valid_surface_key key || valid_opening_key key ->
+      let* () = validate_ui_value value in
+      Ok (Set_ui_tree (key, tree))
+  | _ -> Error Invalid_request
+
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
+  else if operation = 37 then decode_set_ui_tree value
   else if operation = 51 || operation = 52 || operation = 53 then decode_asset_request operation value
   else
   let* () = validate_value value in
@@ -1740,8 +1781,6 @@ let decode_request ~operation value =
         | _ -> Error Invalid_request)
   | 36, Json.Array [|descriptor|] ->
       Result.map (fun descriptor -> Register_surface descriptor) (surface_descriptor descriptor)
-  | 37, Json.Array [|Json.String key; tree|] when valid_surface_key key || valid_opening_key key ->
-      Ok (Set_ui_tree (key, tree))
   | 46, Json.Array [|Json.String key; Json.Bool visible|] when valid_surface_key key ->
       Ok (Set_surface_visible (key, visible))
   | 54, Json.Array [|Json.String key; Json.String filename|]
@@ -1822,7 +1861,7 @@ let decode_request ~operation value =
       Ok (Navigate target)
   | (0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 | 11 | 12 | 13 | 14 | 15
      | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34
-     | 36 | 37 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75), _ -> Error Invalid_request
+     | 36 | 38 | 39 | 40 | 41 | 43 | 46 | 47 | 48 | 49 | 54 | 55 | 56 | 57 | 58 | 59 | 61 | 62 | 68 | 69 | 70 | 71 | 72 | 73 | 74 | 75), _ -> Error Invalid_request
   | _ -> Error Unsupported
 
 let capability_name = function

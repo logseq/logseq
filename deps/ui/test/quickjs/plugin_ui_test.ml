@@ -34,6 +34,7 @@ let line x y = obj ["type", str "line"; "x", num x; "y", num y]
 let cubic x1 y1 x2 y2 x y =
   obj ["type", str "cubic"; "x1", num x1; "y1", num y1;
     "x2", num x2; "y2", num y2; "x", num x; "y", num y]
+let close_cmd = obj ["type", str "close"]
 let positioned key x y child =
   obj ["type", str "node"; "key", str key; "x", num x; "y", num y; "child", child]
 let positioned_measure key x y measure child =
@@ -42,6 +43,19 @@ let positioned_measure key x y measure child =
 let canvas_path key commands =
   obj ["type", str "path"; "key", str key; "x", num 0.; "y", num 0.;
     "commands", Json.Array commands; "stroke", str "#334455"; "strokeWidth", num 2.]
+let canvas_layer ?x ?y key shapes =
+  let base = ["type", str "layer"; "key", str key; "shapes", Json.Array shapes] in
+  let base = match x with Some v -> ("x", num v) :: base | None -> base in
+  let base = match y with Some v -> ("y", num v) :: base | None -> base in
+  obj base
+let shape_circle cx cy r extra =
+  obj (["type", str "circle"; "cx", num cx; "cy", num cy; "r", num r] @ extra)
+let shape_rect x y width height extra =
+  obj (["type", str "rect"; "x", num x; "y", num y; "width", num width; "height", num height] @ extra)
+let shape_line x1 y1 x2 y2 extra =
+  obj (["type", str "line"; "x1", num x1; "y1", num y1; "x2", num x2; "y2", num y2] @ extra)
+let shape_path commands extra =
+  obj (["type", str "path"; "commands", Json.Array commands] @ extra)
 
 let () =
   check_decode "simple text"
@@ -215,6 +229,150 @@ let () =
     (obj ["type", str "canvas"; "children", Json.Array [|
        canvas_path "edge" [| move 0. 0.; line 100. 40.; cubic 120. 40. 140. 80. 160. 80. |]
      |]]) true;
+  check_decode "canvas path with close command"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "poly" [| move 0. 0.; line 100. 0.; line 50. 80.; close_cmd |]
+     |]]) true;
+  check_decode "canvas path rejects close with extra keys"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "poly" [| move 0. 0.; obj ["type", str "close"; "x", num 1.] |]
+     |]]) false;
+  check_decode "canvas layer with all four shape kinds"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "graph" [|
+         shape_circle 10. 20. 8. ["fill", str "#112233"; "stroke", str "accent-9"; "strokeWidth", num 2.];
+         shape_circle 40. 20. 5. ["stroke", str "#445566"];
+         shape_rect 0. 0. 80. 40. ["fill", str "surface-raised"];
+         shape_rect 90. 10. 60. 30. ["radius", num 6.; "fill", str "#ffffff"; "stroke", str "#000000"; "strokeWidth", num 1.5];
+         shape_line 10. 20. 90. 10. ["stroke", str "#667788"; "strokeWidth", num 1.25];
+         shape_line 0. 0. 50. 50. ["stroke", str "border"];
+         shape_path [| move 0. 0.; line 20. 10.; cubic 25. 15. 30. 5. 40. 0.; close_cmd |]
+           ["fill", str "#223344"; "stroke", str "#556677"; "strokeWidth", num 2.];
+         shape_path [| move 5. 5.; line 15. 25. |] ["stroke", str "#8899aa"];
+       |]
+     |]]) true;
+  check_decode "canvas layer with explicit origin and empty shapes"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer ~x:(-12.5) ~y:48. "empty" [||]
+     |]]) true;
+  check_decode "canvas layer defaults origin to zero"
+    (match Plugin_ui.decode
+       (obj ["type", str "canvas"; "children", Json.Array [|
+          canvas_layer "default-origin" [| shape_line 0. 0. 10. 10. ["stroke", str "#112233"] |]
+        |]]) with
+     | Ok (Plugin_ui.Canvas { children = [| Plugin_ui.Canvas_layer { key = "default-origin"; x = 0.; y = 0.; shapes } |]; _ })
+       when Array.length shapes = 1 ->
+         obj ["type", str "divider"]
+     | _ -> failwith "canvas layer default origin mismatch") true;
+  check_decode "canvas layer rejects missing fill and stroke on circle"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 10. [] |]
+     |]]) false;
+  check_decode "canvas layer rejects missing fill and stroke on rect"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_rect 0. 0. 20. 10. [] |]
+     |]]) false;
+  check_decode "canvas layer rejects missing fill and stroke on path"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_path [| move 0. 0.; line 10. 10. |] [] |]
+     |]]) false;
+  check_decode "canvas layer rejects zero circle radius"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 0. ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects negative circle radius"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. (-5.) ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects out-of-range coordinates"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 1000001. 0. 5. ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects zero rect width"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_rect 0. 0. 0. 10. ["fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects negative rect radius"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_rect 0. 0. 20. 10. ["radius", num (-1.); "fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects line missing stroke"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_line 0. 0. 10. 10. [] |]
+     |]]) false;
+  check_decode "canvas layer rejects invalid shape color"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 5. ["fill", str "red;evil"] |]
+     |]]) false;
+  check_decode "canvas layer rejects zero stroke width"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_line 0. 0. 10. 10. ["stroke", str "#112233"; "strokeWidth", num 0.] |]
+     |]]) false;
+  check_decode "canvas layer rejects excessive stroke width"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_line 0. 0. 10. 10. ["stroke", str "#112233"; "strokeWidth", num 65.] |]
+     |]]) false;
+  check_decode "canvas layer rejects unknown shape type"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| obj ["type", str "ellipse"; "cx", num 0.; "cy", num 0.; "r", num 5.; "fill", str "#112233"] |]
+     |]]) false;
+  check_decode "canvas layer rejects unknown shape key"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_circle 0. 0. 5. ["fill", str "#112233"; "evil", str "1"] |]
+     |]]) false;
+  check_decode "canvas layer rejects unknown layer key"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       obj ["type", str "layer"; "key", str "bad"; "shapes", Json.Array [||]; "html", str "evil"]
+     |]]) false;
+  check_decode "canvas layer rejects duplicate key with node and path"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       positioned "dup" 0. 0. (obj ["type", str "text"; "content", str "a"]);
+       canvas_layer "dup" [||]
+     |]]) false;
+  check_decode "canvas layer rejects duplicate key with path"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_path "dup" [| move 0. 0.; line 1. 1. |];
+       canvas_layer "dup" [||]
+     |]]) false;
+  check_decode "canvas layer rejects path without initial move"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "bad" [| shape_path [| line 10. 10. |] ["stroke", str "#112233"] |]
+     |]]) false;
+  (* large batched graph: 1,000 circles + 2,000 edges across layers exceeds
+     max_children (512) per layer if treated as UI children, but decodes
+     cleanly under the dedicated paint-layer budget *)
+  check_decode "canvas layer accepts 1000 circles and 2000 edges across layers"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "edges"
+         (Array.init 2000 (fun i ->
+            let f = float_of_int i in
+            shape_line f 0. (f +. 20.) 40. ["stroke", str "#334455"; "strokeWidth", num 1.]));
+       canvas_layer "nodes"
+         (Array.init 1000 (fun i ->
+            let f = float_of_int i in
+            shape_circle f 20. 6. ["fill", str "#445566"]));
+     |]]) true;
+  check_decode "canvas layer rejects more than 2048 shapes in one layer"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "too-many"
+         (Array.init 2049 (fun i ->
+            shape_circle (float_of_int i) 0. 4. ["fill", str "#112233"]))
+     |]]) false;
+  check_decode "canvas layers enforce tree-wide paint shape budget"
+    (obj ["type", str "canvas"; "children",
+      Json.Array
+        (Array.init 5 (fun layer_idx ->
+           canvas_layer ("l" ^ string_of_int layer_idx)
+             (Array.init 2000 (fun i ->
+                shape_circle (float_of_int i) 0. 4. ["fill", str "#112233"]))))]) false;
+  check_decode "canvas layers enforce tree-wide paint command budget"
+    (obj ["type", str "canvas"; "children", Json.Array [|
+       canvas_layer "heavy-paths"
+         (Array.init 200 (fun _ ->
+            shape_path
+              (Array.init 100 (fun j -> if j = 0 then move 0. 0. else line (float_of_int j) 1.))
+              ["stroke", str "#112233"]))
+     |]]) false;
   check_decode "canvas path requires initial move"
     (obj ["type", str "canvas"; "children", Json.Array [|
        canvas_path "edge" [| line 100. 40. |]
@@ -361,6 +519,96 @@ let () =
     (obj ["type", str "row"; "shrink", num 0.; "children", Json.Array [||]]) true;
   check_decode "row shrink negative rejected"
     (obj ["type", str "row"; "shrink", num (-1.); "children", Json.Array [||]]) false;
+  (* Declarative host-managed hover/pressed styling & cursor on column/row *)
+  let check_error name json expected_err =
+    match Plugin_ui.decode json with
+    | Error error when Plugin_ui.error_name error = expected_err ->
+        incr pass_count; Printf.printf "PASS %s (%s)\n%!" name expected_err
+    | Error error ->
+        failwith (name ^ ": expected " ^ expected_err ^ ", got " ^ Plugin_ui.error_name error)
+    | Ok _ -> failwith (name ^ ": decode should have failed with " ^ expected_err)
+  in
+  let stack_with kind extra =
+    obj (("type", str kind) :: ("children", Json.Array [||]) :: extra)
+  in
+  (match Plugin_ui.decode
+     (stack_with "column"
+        [ "hoverBackground", str "accent"
+        ; "hoverBorderColor", str "#112233aa"
+        ; "hoverOpacity", num 0.85
+        ; "pressedBackground", str "#223344"
+        ; "pressedOpacity", num 0.6
+        ; "cursor", str "pointer" ]) with
+   | Ok (Plugin_ui.Column c)
+     when c.hover_background = Some "accent"
+       && c.hover_border_color = Some "#112233aa"
+       && c.hover_opacity = Some 0.85
+       && c.pressed_background = Some "#223344"
+       && c.pressed_opacity = Some 0.6
+       && c.cursor = Some `pointer ->
+       incr pass_count; Printf.printf "PASS column hover/pressed/cursor decoded\n%!"
+   | Ok _ -> failwith "column hover/pressed/cursor decoded: unexpected fields"
+   | Error error -> failwith ("column hover/pressed/cursor decoded: " ^ Plugin_ui.error_name error));
+  (match Plugin_ui.decode
+     (stack_with "row"
+        [ "hoverBackground", str "#abcdef"
+        ; "hoverBorderColor", str "border"
+        ; "hoverOpacity", num 0.
+        ; "pressedBackground", str "secondary"
+        ; "pressedOpacity", num 1.
+        ; "cursor", str "text" ]) with
+   | Ok (Plugin_ui.Row r)
+     when r.hover_background = Some "#abcdef"
+       && r.hover_border_color = Some "border"
+       && r.hover_opacity = Some 0.
+       && r.pressed_background = Some "secondary"
+       && r.pressed_opacity = Some 1.
+       && r.cursor = Some `text ->
+       incr pass_count; Printf.printf "PASS row hover/pressed/cursor decoded\n%!"
+   | Ok _ -> failwith "row hover/pressed/cursor decoded: unexpected fields"
+   | Error error -> failwith ("row hover/pressed/cursor decoded: " ^ Plugin_ui.error_name error));
+  List.iter (fun kind ->
+    List.iter (fun cursor ->
+      check_decode (kind ^ " cursor " ^ cursor)
+        (stack_with kind ["cursor", str cursor]) true)
+      ["default"; "pointer"; "text"];
+    List.iter (fun field ->
+      check_error (kind ^ " " ^ field ^ " rejects bad hex")
+        (stack_with kind [field, str "#fff"]) "ui:invalid-color";
+      check_error (kind ^ " " ^ field ^ " rejects css injection")
+        (stack_with kind [field, str "red;evil"]) "ui:invalid-color";
+      check_error (kind ^ " " ^ field ^ " rejects empty string")
+        (stack_with kind [field, str ""]) "ui:invalid-color";
+      check_error (kind ^ " " ^ field ^ " rejects non-string")
+        (stack_with kind [field, num 1.]) ("ui:invalid-" ^ field))
+      ["hoverBackground"; "hoverBorderColor"; "pressedBackground"];
+    List.iter (fun field ->
+      check_decode (kind ^ " " ^ field ^ " accepts 0")
+        (stack_with kind [field, num 0.]) true;
+      check_decode (kind ^ " " ^ field ^ " accepts 1")
+        (stack_with kind [field, num 1.]) true;
+      check_error (kind ^ " " ^ field ^ " rejects negative")
+        (stack_with kind [field, num (-0.01)]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects above 1")
+        (stack_with kind [field, num 1.01]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects nan")
+        (stack_with kind [field, num nan]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects infinity")
+        (stack_with kind [field, num infinity]) ("ui:invalid-" ^ field);
+      check_error (kind ^ " " ^ field ^ " rejects non-number")
+        (stack_with kind [field, str "0.5"]) ("ui:invalid-" ^ field))
+      ["hoverOpacity"; "pressedOpacity"];
+    List.iter (fun bad ->
+      check_error (kind ^ " cursor rejects " ^ bad)
+        (stack_with kind ["cursor", str bad]) "ui:invalid-cursor")
+      [""; "pencil"; "grab"; "auto"; "POINTER"];
+    check_error (kind ^ " cursor rejects non-string")
+      (stack_with kind ["cursor", num 1.]) "ui:invalid-cursor";
+    check_error (kind ^ " rejects unknown hoverShadow key")
+      (stack_with kind ["hoverShadow", str "0 1px 2px black"]) "ui:unknown-keys";
+    check_error (kind ^ " rejects unknown pressedBorderColor key")
+      (stack_with kind ["pressedBorderColor", str "#112233"]) "ui:unknown-keys")
+    ["column"; "row"];
   check_decode "column flex sizing and cross stretch valid"
     (obj ["type", str "column"; "cross", str "stretch";
        "minWidth", num 0.; "minHeight", num 40.; "maxHeight", num 4096.;
@@ -453,12 +701,37 @@ let () =
     (obj ["type", str "drag-source"; "key", str "item"; "group", str "group";
        "activationDelayMs", num 1001.;
        "child", obj ["type", str "text"; "content", str "x"]]) false;
-  (* depth cap: build nesting deeper than max_depth *)
+  (* depth cap: exact max_depth (64) succeeds while 65 and deeper fail *)
   (let rec nest depth acc =
      if depth = 0 then obj ["type", str "text"; "content", str "leaf"]
      else obj ["type", str "column"; "children", Json.Array [| nest (depth - 1) acc |]]
    in
-   check_decode "depth cap enforced" (nest 100 0) false);
+   let depth_64 = nest 64 0 in
+   check_decode "exact max_depth 64 accepted" depth_64 true;
+   check_decode "depth 65 rejected" (nest 65 0) false;
+   check_decode "depth cap enforced" (nest 100 0) false;
+   (match Plugin_protocol.decode_request ~operation:37 (Json.Array [| str "board"; depth_64 |]) with
+    | Ok (Plugin_protocol.Set_ui_tree ("board", tree)) when Result.is_ok (Plugin_ui.decode tree) ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode passes depth-64 UI tree\n%!"
+    | _ -> failwith "setUiTree protocol decode rejected depth-64 UI tree");
+   (match Plugin_protocol.decode_request ~operation:37 (Json.Array [| str "bad/key"; depth_64 |]) with
+    | Error Plugin_protocol.Invalid_request ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects invalid surface key\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted invalid surface key");
+   (match Plugin_protocol.decode_request ~operation:37 (Json.Array [| str "board"; nest 130 0 |]) with
+    | Error Plugin_protocol.Resource_limit ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects >256 JSON depth\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted >256 JSON depth");
+   (match Plugin_protocol.decode_request ~operation:37
+            (Json.Array [| str "board"; obj ["type", str "text"; "content", str "x"; "size", num Float.nan] |]) with
+    | Error Plugin_protocol.Invalid_request ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects non-finite float\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted non-finite float");
+   (match Plugin_protocol.decode_request ~operation:37
+            (Json.Array [| str "board"; obj ["type", str "text"; "content", str "a"; "content", str "b"] |]) with
+    | Error Plugin_protocol.Invalid_request ->
+        incr pass_count; Printf.printf "PASS setUiTree protocol decode rejects duplicate keys\n%!"
+    | _ -> failwith "setUiTree protocol decode accepted duplicate keys"));
   (* width cap: more children than max_children *)
   check_decode "children cap enforced"
     (obj ["type", str "column"; "children",
@@ -486,4 +759,157 @@ let () =
                  ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
    | Error error ->
        failwith ("drag callbacks enumerated: " ^ Plugin_ui.error_name error));
+  (* select *)
+  let opt ?icon ?disabled value label =
+    obj (["value", str value; "label", str label]
+         @ (match icon with Some i -> ["icon", str i] | None -> [])
+         @ (match disabled with Some d -> ["disabled", Json.Bool d] | None -> []))
+  in
+  let select_node ?value ?placeholder ?label ?disabled options =
+    obj (["type", str "select"; "options", Json.Array options; "onChange", cb 31.]
+         @ (match value with Some v -> ["value", v] | None -> [])
+         @ (match placeholder with Some p -> ["placeholder", p] | None -> [])
+         @ (match label with Some l -> ["label", l] | None -> [])
+         @ (match disabled with Some d -> ["disabled", d] | None -> []))
+  in
+  check_decode "select minimal valid"
+    (select_node [| opt "todo" "Todo"; opt ~icon:"check" ~disabled:true "done" "Done" |]) true;
+  check_decode "select full valid"
+    (select_node ~value:(str "todo") ~placeholder:(str "Pick status")
+       ~label:(str "Status") ~disabled:(Json.Bool false)
+       [| opt "todo" "Todo"; opt "done" "Done" |]) true;
+  check_decode "select null value valid"
+    (select_node ~value:Json.Null ~placeholder:(str "None") [| opt "a" "A" |]) true;
+  check_decode "select empty options valid"
+    (select_node [||]) true;
+  check_decode "select missing onChange rejected"
+    (obj ["type", str "select"; "options", Json.Array [| opt "a" "A" |]]) false;
+  check_decode "select invalid value type rejected"
+    (select_node ~value:(num 1.) [| opt "a" "A" |]) false;
+  check_decode "select invalid disabled type rejected"
+    (select_node ~disabled:(str "yes") [| opt "a" "A" |]) false;
+  check_decode "select duplicate option values rejected"
+    (select_node [| opt "dup" "First"; opt "dup" "Second" |]) false;
+  check_one "select empty option value rejected"
+    (select_node [| opt "" "Empty" |]) false;
+  check_one "select empty option label rejected"
+    (select_node [| opt "a" "" |]) false;
+  check_one "select oversized option value rejected"
+    (select_node [| opt (String.make 257 'x') "Long" |]) false;
+  check_decode "select invalid option icon rejected"
+    (select_node [| opt ~icon:"Bad_Icon!" "a" "A" |]) false;
+  check_one "select empty option icon rejected"
+    (select_node [| opt ~icon:"" "a" "A" |]) false;
+  check_decode "select unknown option key rejected"
+    (select_node [| obj ["value", str "a"; "label", str "A"; "style", str "x"] |]) false;
+  check_decode "select option cap enforced"
+    (select_node (Array.init 257 (fun i -> opt ("v" ^ string_of_int i) "Item"))) false;
+  check_decode "select unknown top-level key rejected"
+    (obj ["type", str "select"; "options", Json.Array [||]; "onChange", cb 31.; "html", str "x"]) false;
+  (match Plugin_ui.decode (select_node [| opt "a" "A" |]) with
+   | Ok tree when Plugin_ui.callbacks tree = [31] ->
+       incr pass_count; Printf.printf "PASS select callbacks enumerated\n%!"
+   | _ -> failwith "select callbacks must be enumerated");
+  (* popover *)
+  let trigger_btn = obj ["type", str "button"; "label", str "Open"; "onPress", cb 41.] in
+  let content_btn = obj ["type", str "button"; "label", str "Action"; "onPress", cb 42.] in
+  let popover_node ?open_ ?side ?align ?offset ?(trigger = trigger_btn) ?(content = content_btn) () =
+    obj (["type", str "popover"; "trigger", trigger; "content", content; "onDismiss", cb 40.]
+         @ (match open_ with Some v -> ["open", v] | None -> [])
+         @ (match side with Some v -> ["side", v] | None -> [])
+         @ (match align with Some v -> ["align", v] | None -> [])
+         @ (match offset with Some v -> ["offset", v] | None -> []))
+  in
+  check_decode "popover defaults valid"
+    (popover_node ~open_:(Json.Bool false) ()) true;
+  List.iter (fun side ->
+    List.iter (fun align ->
+      check_decode ("popover " ^ side ^ "/" ^ align)
+        (popover_node ~open_:(Json.Bool true) ~side:(str side) ~align:(str align) ~offset:(num 12.) ()) true)
+      ["start"; "center"; "end"])
+    ["above"; "below"; "left"; "right"];
+  check_decode "popover offset boundary 0 and 64 valid"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num 0.) ()) true;
+  check_decode "popover offset 64 valid"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num 64.) ()) true;
+  check_decode "popover negative offset rejected"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num (-1.)) ()) false;
+  check_decode "popover oversized offset rejected"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num 64.5) ()) false;
+  check_decode "popover invalid side rejected"
+    (popover_node ~open_:(Json.Bool true) ~side:(str "top") ()) false;
+  check_decode "popover invalid align rejected"
+    (popover_node ~open_:(Json.Bool true) ~align:(str "stretch") ()) false;
+  check_decode "popover missing open rejected" (popover_node ()) false;
+  check_decode "popover non-boolean open rejected"
+    (popover_node ~open_:(num 1.) ()) false;
+  check_decode "popover missing onDismiss rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "trigger", trigger_btn; "content", content_btn]) false;
+  check_decode "popover missing trigger rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "content", content_btn; "onDismiss", cb 40.]) false;
+  check_decode "popover missing content rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "trigger", trigger_btn; "onDismiss", cb 40.]) false;
+  check_decode "popover unknown key rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "trigger", trigger_btn; "content", content_btn;
+          "onDismiss", cb 40.; "modal", Json.Bool true]) false;
+  (match Plugin_ui.decode (popover_node ~open_:(Json.Bool true) ()) with
+   | Ok tree when Plugin_ui.callbacks tree = [40; 41; 42] ->
+       incr pass_count; Printf.printf "PASS popover callbacks enumerated\n%!"
+   | _ -> failwith "popover callbacks must enumerate onDismiss, trigger, and content");
+  (* split *)
+  let first_pane = obj ["type", str "button"; "label", str "Left"; "onPress", cb 51.] in
+  let second_pane = obj ["type", str "button"; "label", str "Right"; "onPress", cb 52.] in
+  let split_node ?fraction ?first_width ?gap ?label ?on_resize () =
+    obj (["type", str "split"; "first", first_pane; "second", second_pane]
+         @ (match fraction with Some v -> ["fraction", v] | None -> [])
+         @ (match first_width with Some v -> ["firstWidth", v] | None -> [])
+         @ (match gap with Some v -> ["gap", v] | None -> [])
+         @ (match label with Some v -> ["label", v] | None -> [])
+         @ (match on_resize with Some v -> ["onResize", v] | None -> []))
+  in
+  check_decode "split defaults valid" (split_node ()) true;
+  (match Plugin_ui.decode (split_node ()) with
+   | Ok (Plugin_ui.Split s) when s.sizing = Split_fraction 0.5 && s.gap = 4 && s.on_resize = None ->
+       incr pass_count; Printf.printf "PASS split default sizing and gap\n%!"
+   | _ -> failwith "split defaults should be Fraction 0.5 and gap 4");
+  check_decode "split fraction valid"
+    (split_node ~fraction:(num 0.35) ~gap:(num 8.) ~label:(str "Editor split") ~on_resize:(cb 50.) ()) true;
+  check_decode "split fraction bounds 0.05 and 0.95 valid"
+    (split_node ~fraction:(num 0.05) ()) true;
+  check_decode "split fraction 0.95 valid"
+    (split_node ~fraction:(num 0.95) ()) true;
+  check_decode "split fraction too small rejected"
+    (split_node ~fraction:(num 0.04) ()) false;
+  check_decode "split fraction too large rejected"
+    (split_node ~fraction:(num 0.96) ()) false;
+  check_decode "split firstWidth valid"
+    (split_node ~first_width:(num 240.) ~gap:(num 0.) ~on_resize:(cb 50.) ()) true;
+  check_decode "split firstWidth bounds 40 and 4096 valid"
+    (split_node ~first_width:(num 40.) ()) true;
+  check_decode "split firstWidth 4096 valid"
+    (split_node ~first_width:(num 4096.) ()) true;
+  check_decode "split firstWidth too small rejected"
+    (split_node ~first_width:(num 39.) ()) false;
+  check_decode "split firstWidth too large rejected"
+    (split_node ~first_width:(num 4097.) ()) false;
+  check_decode "split fractional firstWidth rejected"
+    (split_node ~first_width:(num 240.5) ()) false;
+  check_decode "split fraction and firstWidth mutually exclusive"
+    (split_node ~fraction:(num 0.4) ~first_width:(num 200.) ()) false;
+  check_decode "split gap out of bounds rejected"
+    (split_node ~gap:(num 65.) ()) false;
+  check_decode "split negative gap rejected"
+    (split_node ~gap:(num (-1.)) ()) false;
+  check_decode "split missing first rejected"
+    (obj ["type", str "split"; "second", second_pane]) false;
+  check_decode "split missing second rejected"
+    (obj ["type", str "split"; "first", first_pane]) false;
+  check_decode "split invalid onResize rejected"
+    (split_node ~on_resize:(str "bad") ()) false;
+  check_decode "split unknown key rejected"
+    (obj ["type", str "split"; "first", first_pane; "second", second_pane; "orientation", str "vertical"]) false;
+  (match Plugin_ui.decode (split_node ~fraction:(num 0.5) ~on_resize:(cb 50.) ()) with
+   | Ok tree when Plugin_ui.callbacks tree = [50; 51; 52] ->
+       incr pass_count; Printf.printf "PASS split callbacks enumerated\n%!"
+   | _ -> failwith "split callbacks must enumerate onResize, first, and second");
   Printf.printf "plugin ui contract ok (%d cases)\n%!" !pass_count
