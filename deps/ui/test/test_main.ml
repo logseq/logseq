@@ -2679,6 +2679,183 @@ let test_cmdk_filter_dispatch ~finish =
       Signal.stabilize scheduler;
       finish ()))))) )
 
+let test_cmdk_files_cache_regression ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref in
+  let timers = ref [] and file_queries = ref 0 in
+  let pending, release, _ = Ui_task.pending () in
+  let scheduler = Signal.scheduler () in
+  let ( let* ) schedule f = schedule f in
+  let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let services = { (Cmdk_host.services ()) with
+    repo = (fun () -> Some "cmdk-cache-fixture");
+    set_input_value = (fun _ -> ()); focus_search_input = (fun _ -> ());
+    focus_input_init = (fun _ -> ());
+    set_timeout = (fun f ms -> timers := (ms, f) :: !timers);
+    scroll_row_index = (fun _ -> ());
+    reset_search_scroll = (fun _ -> ());
+    console_error = (fun _ _ -> ());
+    invoke = (fun name args ->
+      match name, args with
+        | "thread-api/q", [ _; Wire.Array [ Wire.String q ] ]
+          when q = "[:find [?path ...] :where [?file :file/path ?path]]" ->
+            incr file_queries;
+            if !file_queries = 1 then pending
+            else if !file_queries = 3 then Ui_task.reject (Failure "file query failed")
+            else Ui_task.resolve (Wire.Array
+              [ Wire.String "assets/alpha.pdf"; Wire.String "pages/alpha.md"; Wire.String "assets/alpine.png" ])
+        | "thread-api/search-blocks", _ ->
+            Ui_task.resolve (wmap ["items", Wire.Array []; "matched-count", Wire.Int 0])
+        | _ -> Ui_task.resolve (Wire.Array [])) } in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let run_debounced q =
+    timers := [];
+    C.on_input st q;
+    List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers) in
+  C.open_palette st;
+  run_debounced "a";
+  let* () = settle in
+  run_debounced "al";
+  let* () = settle in
+  eqi "Cmd+K shares the pending file query across keystrokes" 1 !file_queries;
+  C.close st;
+  C.open_palette st;
+  release (Wire.Array [Wire.String "assets/alpha-old.pdf"]);
+  let* () = settle in
+  run_debounced "alp";
+  let* () = settle in
+  eqi "Cmd+K reopens with a fresh query after a late response" 2 !file_queries;
+  run_debounced "alph";
+  let* () = settle in
+  eqi "Cmd+K reuses the completed file query across keystrokes" 2 !file_queries;
+  check "Cmd+K cached file search keeps non-markdown hits and excludes .md"
+    (List.exists (fun (it : C.item) -> it.act = C.Open_file "assets/alpha.pdf") (C.get st).files
+     && not (List.exists (fun (it : C.item) -> it.act = C.Open_file "pages/alpha.md") (C.get st).files));
+  C.close st;
+  C.open_palette st;
+  run_debounced "alp";
+  let* () = settle in
+  eqi "Cmd+K invalidates :file/path cache on close/reopen"
+    3 !file_queries;
+  run_debounced "alph";
+  let* () = settle in
+  eqi "Cmd+K retries a failed file query" 4 !file_queries;
+  C.close st;
+  C.open_palette ~move:true st;
+  run_debounced "alp";
+  let* () = settle in
+  eqi "Cmd+K move_mode never queries :file/path"
+    4 !file_queries;
+  C.services_ref := previous_services;
+  Signal.stabilize scheduler;
+  finish ()
+
+let make_patch_app init reducer view =
+  let patches = ref [] in
+  let backend =
+    { Lui_protocol.backend_profile = Logseq_el.web_profile
+    ; apply_batch = (fun batch ->
+        patches := List.rev_append batch.Lui_protocol.ops !patches;
+        true)
+    }
+  in
+  let app = Lui_app.create_with_extensions backend (Views_drive.registry ()) init reducer view in
+  ignore (Lui_app.start app);
+  let flush () =
+    ignore (Lui_app.flush app);
+    let ops = List.rev !patches in
+    patches := [];
+    ops
+  in
+  app, flush
+
+let test_views_table_patch_perf_regression () =
+  let module V = Views_state in
+  let cols =
+    [ Views_table.select_column ()
+    ; Views_table.title_column ()
+    ; Views_table.created_column ()
+    ; Views_table.updated_column ()
+    ; Views_table.tags_column ()
+    ]
+  in
+  let uuids = List.init 20 (fun i -> Printf.sprintf "perf-row-%d" i) in
+  let inst_ref = ref None in
+  let view ctx _ms _send =
+    let sched = ctx.Lui_ui.ui_scheduler in
+    let base = V.make ~sched ~kind:V.KAllPages ~feature:"all-pages" ~owner:Wire.Nil in
+    let s0 = { (V.empty_vstate ()) with
+      V.loading = false; items_count = 20; columns = cols;
+      data = Views_wire.VFlat { rows = uuids; count = 20; previews = Hashtbl.create 0; qprops = [] } } in
+    List.iter (fun u ->
+      Hashtbl.replace s0.V.blocks u
+        (wmap [ "block/uuid", Wire.Uuid u; "block/title", Wire.String ("Row " ^ u)
+              ; "block/created-at", Wire.Int64 1775300400000L
+              ; "block/updated-at", Wire.Int64 1775300400000L ])) uuids;
+    let inst = { base with V.st = Signal.state sched s0 } in
+    inst_ref := Some inst;
+    Views_table.row_stream inst cols uuids
+  in
+  let app, flush = make_patch_app () (fun () () -> ()) view in
+  let open Lui_protocol in
+  let initial = flush () in
+  let inst = Option.get !inst_ref in
+  let title_cell row =
+    let name = Printf.sprintf "table-%d-cell-perf-row-%d-block/title" inst.V.id row in
+    List.find_map (function
+      | SetProp (id, AccessibilityIdentifier, StringValue ident) when ident = name -> Some id
+      | _ -> None) initial |> Option.get
+  in
+  let style row value = SetProp (title_cell row, StyleClass, StringValue value) in
+  V.update inst (fun s -> { s with V.items_count = 21; search_open = true });
+  check "Views_table unrelated vstate update emits no patches" (flush () = []);
+  V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-0", "block/title") });
+  check "Views_table focus only selects the first title cell"
+    (flush () = [ style 0 "ls-table-cell selected" ]);
+  V.update inst (fun s -> { s with V.table_cell_focus = Some (None, "perf-row-1", "block/title") });
+  check "Views_table moving focus only deselects the old cell and selects the new one"
+    (List.sort compare (flush ()) =
+     List.sort compare [ style 0 "ls-table-cell"; style 1 "ls-table-cell selected" ]);
+  ignore (Lui_app.dispose app)
+
+let test_journal_section_patch_perf_regression () =
+  let journals =
+    List.init 5 (fun i ->
+      { (Test_check.page []) with
+        Model.page_uuid = Some (Printf.sprintf "journal-perf-%d" i)
+      ; page_title = Printf.sprintf "2026-04-%02d" (10 + i)
+      ; page_journal_day = Some (20260410 + i)
+      ; page_outline_pending = false
+      })
+  in
+  let init =
+    { Model.initial with
+      Model.phase = Model.Ready
+    ; repo = Some "perf-journals-repo"
+    ; route = Model.Journals
+    ; journals
+    ; journals_status = Model.Journal_loaded
+    }
+  in
+  let reducer (m : Model.t) (f : Model.t -> Model.t) = f m in
+  let previous_editor = !Editor_state.st
+  and previous_fields = !Editor_state.field_sigs_opt
+  and previous_settings = !Settings_state.st in
+  Fun.protect ~finally:(fun () ->
+    Editor_state.st := previous_editor;
+    Editor_state.field_sigs_opt := previous_fields;
+    Settings_state.st := previous_settings) (fun () ->
+    Editor_state.st := None;
+    Editor_state.field_sigs_opt := None;
+    Settings_state.st := None;
+    let view _ctx ms _send = Page.journals_view_ms ms in
+    let app, flush = make_patch_app init reducer view in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (flush ());
+      ignore (Lui_app.send app (fun m -> { m with Model.left_sidebar_open = not m.left_sidebar_open; appearance = not m.appearance; toast_next = m.toast_next + 1 }));
+      check "Page.journals_view_ms unrelated Model.t update emits no patches" (flush () = [])))
+
 let test_cmdk_search_completion ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref and previous_model = !Runtime.read_model in
@@ -8983,6 +9160,7 @@ let () =
     ; test_transfer_operation_mutex
     ; test_sdk_search_page_filter
     ; test_cmdk_filter_dispatch
+    ; test_cmdk_files_cache_regression
     ; test_cmdk_search_completion
     ; test_cmdk_enter_pending
     ; test_cmdk_block_reveal
@@ -8993,4 +9171,6 @@ let () =
     ; Bug_report_drive.run
     ; Handbook_drive.run
     ; (fun ~finish -> Views_drive.run ~session:(Test_drive.s ()) ~finish)
+    ; (fun ~finish -> test_views_table_patch_perf_regression (); finish ())
+    ; (fun ~finish -> test_journal_section_patch_perf_regression (); finish ())
     ]

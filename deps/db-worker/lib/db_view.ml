@@ -2590,10 +2590,50 @@ let page_window db match_page get =
    this prefix once; subsequent windows inside it don't repeat the AVET walk. *)
 let all_pages_rank_memo = ref None
 let all_pages_sorted_memo = ref None
-let class_objects_sorted_memo
-  : (db * (entity_id * bool * sorting_item list * entity_id array) list) option ref =
-  ref None
-let class_objects_sorted_memo_cap = 8
+type sorted_objects_cache =
+  (int * (entity_id * bool * sorting_item list * entity_id array) list) option
+
+let class_objects_sorted_memo : sorted_objects_cache ref = ref None
+let property_objects_sorted_memo : sorted_objects_cache ref = ref None
+let sorted_objects_memo_cap = 8
+
+let sorted_objects_window memo db key ~require_uuid sorting row_limit row_offset
+    fetch_eids =
+  let slice arr =
+    let count = Array.length arr in
+    let offset = min count (max 0 (Option.value ~default:0 row_offset)) in
+    let length = min (count - offset) (Option.value ~default:count row_limit) in
+    count, List.init length (fun i -> arr.(offset + i))
+  in
+  let entries =
+    match !memo with
+    | Some (uid, entries) when uid = db.db_uid -> entries
+    | _ -> []
+  in
+  let cached =
+    List.find_map
+      (fun (cached_key, cached_req, cached_sorting, arr) ->
+        if cached_key = key && cached_req = require_uuid && cached_sorting = sorting
+        then Some arr
+        else None)
+      entries
+  in
+  match cached with
+  | Some arr -> slice arr
+  | None ->
+      let eids = fetch_eids () in
+      let eids = if require_uuid then filter_eids_with_uuid db eids else eids in
+      let count = List.length eids in
+      if count <= unlimited_eid_sort_max then begin
+        let arr = Array.of_list (sort_eids_by_sorting db eids sorting) in
+        let next =
+          (key, require_uuid, sorting, arr)
+          :: list_take (sorted_objects_memo_cap - 1) entries
+        in
+        memo := Some (db.db_uid, next);
+        slice arr
+      end else
+        count, take_sorted_eids db eids sorting row_limit row_offset
 
 let indexed_page_window db match_page (_, eids) =
   let ranks = Dynarray.create () and pending = ref eids in
@@ -2673,72 +2713,21 @@ let first_window_feature_row_data ?(require_uuid = false) ?pin db (feat_type : s
                 window pin offset length in
       Some (count, data)
   | "class-objects" ->
-      (match class_id with
-       | Some cid ->
-           let slice arr =
-             let count = Array.length arr in
-             let offset = min count (max 0 (Option.value ~default:0 row_offset)) in
-             let length = min (count - offset) (Option.value ~default:count row_limit) in
-             count, List.init length (fun i -> arr.(offset + i))
-           in
-           let cached =
-             match !class_objects_sorted_memo with
-             | Some (cached_db, entries) when cached_db == db ->
-                 List.find_map
-                   (fun (cached_cid, cached_req, cached_sorting, arr) ->
-                     if cached_cid = cid && cached_req = require_uuid
-                        && cached_sorting = sorting
-                     then Some arr
-                     else None)
-                   entries
-             | _ -> None
-           in
-           (match cached with
-            | Some arr -> Some (slice arr)
-            | None ->
-                let tag_eids = Db_class.class_object_eids db cid in
-                let tag_eids =
-                  if require_uuid then filter_eids_with_uuid db tag_eids else tag_eids
-                in
-                let count = List.length tag_eids in
-                if count <= unlimited_eid_sort_max then begin
-                  let arr = Array.of_list (sort_eids_by_sorting db tag_eids sorting) in
-                  let prev =
-                    match !class_objects_sorted_memo with
-                    | Some (cached_db, entries) when cached_db == db -> entries
-                    | _ -> []
-                  in
-                  let rec take n = function
-                    | _ when n <= 0 -> []
-                    | [] -> []
-                    | x :: xs -> x :: take (n - 1) xs
-                  in
-                  let next =
-                    (cid, require_uuid, sorting, arr)
-                    :: take (class_objects_sorted_memo_cap - 1) prev
-                  in
-                  class_objects_sorted_memo := Some (db, next);
-                  Some (slice arr)
-                end else
-                  Some (count, take_sorted_eids db tag_eids sorting row_limit row_offset))
-       | None -> None)
+      Option.map
+        (fun cid ->
+           sorted_objects_window class_objects_sorted_memo db cid ~require_uuid
+             sorting row_limit row_offset (fun () ->
+               Db_class.class_object_eids db cid))
+        class_id
   | "property-objects" ->
-      (match class_id with
-       | Some pid -> (
-           match Option.bind (Ldb.ent_of_id db pid) Ldb.ident_of with
-           | Some prop_ident ->
-               let prop_eids =
+      Option.bind class_id (fun pid ->
+        Option.map
+          (fun prop_ident ->
+             sorted_objects_window property_objects_sorted_memo db pid
+               ~require_uuid sorting row_limit row_offset (fun () ->
                  Db_class.property_object_eids db prop_ident
-                 |> Db_class.filter_visible_property_object_ids db
-               in
-               let prop_eids =
-                 if require_uuid then filter_eids_with_uuid db prop_eids else prop_eids
-               in
-               Some
-                 ( List.length prop_eids,
-                   take_sorted_eids db prop_eids sorting row_limit row_offset )
-           | None -> None)
-       | None -> None)
+                 |> Db_class.filter_visible_property_object_ids db))
+          (Option.bind (Ldb.ent_of_id db pid) Ldb.ident_of))
   | _ -> None
 
 (* view/empty-attr-values? *)

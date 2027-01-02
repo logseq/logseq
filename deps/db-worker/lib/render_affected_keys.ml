@@ -192,9 +192,9 @@ let children_keys db_before db_after datoms : Wire.t list =
     entity_ids
   |> List.filter_map (fun u -> Option.map (fun u -> kv "children" (Wire.Uuid u)) u)
 
-let route_candidate (e : entity) : bool =
-  Ldb.value e "logseq.property/heading" <> None
-  && (match Ldb.value e "block/title" with
+let route_candidate_at (db : db) (entity_id : entity_id) : bool =
+  first_value_at db entity_id "logseq.property/heading" <> None
+  && (match first_value_at db entity_id "block/title" with
       | Some (String _) -> true
       | _ -> false)
 
@@ -207,7 +207,8 @@ let route_page_keys db_before db_after datoms : Wire.t list =
     |> List.filter_map (fun (d : datom) ->
            if
              in_attrs d.a route_candidate_attrs
-             && entity_before_or_after route_candidate db_before db_after d.e
+             && (route_candidate_at db_before d.e
+                 || route_candidate_at db_after d.e)
            then Some d.e
            else None)
     |> Sync_state.distinct_by Fun.id
@@ -332,9 +333,7 @@ let task_time_keys db_before db_after entity_ids : Wire.t list =
   |> List.filter_map (Option.map (fun u -> kv "task-time" (Wire.Uuid u)))
 
 let status_property (db : db) (entity_id : entity_id) : bool =
-  match entity_at db entity_id with
-  | Some e -> Ldb.ident_of e = Some "logseq.property/status"
-  | None -> false
+  first_value_at db entity_id "db/ident" = Some (Keyword "logseq.property/status")
 
 let status_indexed (db : db) : bool =
   match
@@ -344,107 +343,120 @@ let status_indexed (db : db) : bool =
   | Some sa -> sa.indexed
   | None -> false
 
-let status_value (db : db) (entity_id : entity_id) : bool =
-  (if status_indexed db then
-     not
-       (Seq.is_empty
-          (Datascript.datoms db Datascript.Avet ~a:"logseq.property/status"
-             ~v:(Ref entity_id) ()))
-   else
-     match
-       Ds_timed.q_string ~caller:__FUNCTION__ db
-         "[:find ?owner . :in $ ?status :where \
-          [?owner :logseq.property/status ?status]]"
-         ~inputs:[ Arg_scalar (Result_entity entity_id) ]
-     with
-     | [ [ Result_entity _ ] ] -> true
-     | _ -> false)
-  || (match entity db (Ident "logseq.property/status") with
-      | Some status_e -> (
-          match Ldb.ref_ent status_e "logseq.property/default-value" with
-          | Some dv -> dv.id = entity_id
-          | None -> false)
-      | None -> false)
-
-let class_has_status_property (db : db) (class_id : entity_id) : bool =
+let make_status_lookup (db : db) =
   let status_property_id =
-    match entity db (Ident "logseq.property/status") with
-    | Some e -> Some e.id
-    | None -> None
+    lazy (Datascript.entid db "db/ident" (Keyword "logseq.property/status"))
   in
-  let rec loop classes seen =
-    match classes with
-    | [] -> false
-    | class_ :: rest ->
-        if List.mem class_.id seen then loop rest seen
-        else
-          let props =
-            List.exists
-              (fun id -> Some id = status_property_id)
-              (entity_ref_ids class_ "logseq.property.class/properties")
-          in
-          if props then true
-          else
-            loop
-              (rest
-               @ List.filter_map
-                   (fun id -> entity_at db id)
-                   (entity_ref_ids class_
-                      "logseq.property.class/extends"))
-              (class_.id :: seen)
+  let default_value_id =
+    lazy
+      (match Lazy.force status_property_id with
+       | Some sid ->
+           Option.bind (first_value_at db sid "logseq.property/default-value") value_id
+       | None -> None)
   in
-  (match entity_at db class_id with
-   | Some class_ -> loop [ class_ ] []
-   | None -> false)
+  let indexed = lazy (status_indexed db) in
+  let class_cache : (entity_id, bool) Hashtbl.t = Hashtbl.create 16 in
+  let status_value (entity_id : entity_id) : bool =
+    (if Lazy.force indexed then
+       not
+         (Seq.is_empty
+            (Datascript.datoms db Datascript.Avet ~a:"logseq.property/status"
+               ~v:(Ref entity_id) ()))
+     else
+       Seq.exists
+         (fun (d : datom) -> value_id d.v = Some entity_id)
+         (Datascript.datoms db Datascript.Aevt ~a:"logseq.property/status" ()))
+    || Lazy.force default_value_id = Some entity_id
+  in
+  let class_has_status_property (class_id : entity_id) : bool =
+    match Hashtbl.find_opt class_cache class_id with
+    | Some result -> result
+    | None ->
+        let sid = Lazy.force status_property_id in
+        let rec loop classes seen =
+          match classes with
+          | [] -> false
+          | cid :: rest ->
+              if List.mem cid seen then loop rest seen
+              else
+                match Hashtbl.find_opt class_cache cid with
+                | Some true -> true
+                | Some false -> loop rest (cid :: seen)
+                | None ->
+                    let has_prop =
+                      List.exists
+                        (fun id -> Some id = sid)
+                        (ref_ids_at db cid "logseq.property.class/properties")
+                    in
+                    if has_prop then true
+                    else
+                      loop
+                        (rest @ ref_ids_at db cid "logseq.property.class/extends")
+                        (cid :: seen)
+        in
+        let result = loop [ class_id ] [] in
+        Hashtbl.replace class_cache class_id result;
+        result
+  in
+  let task_entity (entity_id : entity_id) : bool =
+    not
+      (Seq.is_empty
+         (Datascript.datoms db Datascript.Eavt ~e:entity_id
+            ~a:"logseq.property/status" ()))
+    || List.exists class_has_status_property (ref_ids_at db entity_id "block/tags")
+  in
+  (status_property_id, status_value, class_has_status_property, task_entity)
 
-let task_query_changed db_before db_after datoms : bool =
-  let class_has_status db v =
-    match entity_at_value db v with
-    | Some e -> class_has_status_property db e.id
-    | None -> false
+let task_query_changed db_before db_after before_lookup after_lookup datoms : bool =
+  let status_id_before, status_value_before, class_has_before, _ = before_lookup in
+  let status_id_after, status_value_after, class_has_after, _ = after_lookup in
+  let class_has_status db class_has v =
+    match value_id v with
+    | Some id -> class_has id
+    | None -> (
+        match v with
+        | Keyword s -> (
+            match Datascript.entid db "db/ident" (Keyword s) with
+            | Some id -> class_has id
+            | None -> false)
+        | _ -> false)
   in
-  let status_prop_v db v =
-    match entity_at_value db v with
-    | Some e -> Ldb.ident_of e = Some "logseq.property/status"
-    | None -> false
+  let status_prop_v db status_id v =
+    match value_id v with
+    | Some id -> Lazy.force status_id = Some id
+    | None -> (
+        match v with
+        | Keyword s -> s = "logseq.property/status" && Option.is_some (Datascript.entid db "db/ident" (Keyword s))
+        | _ -> false)
   in
   List.exists
     (fun (d : datom) ->
        d.a = "logseq.property/status"
        || (d.a = "block/tags"
-           && (class_has_status db_before d.v
-               || class_has_status db_after d.v))
+           && (class_has_status db_before class_has_before d.v
+               || class_has_status db_after class_has_after d.v))
        || (d.a = "logseq.property.class/extends"
-           && (class_has_status db_before (Ref d.e)
-               || class_has_status db_after (Ref d.e)
-               || class_has_status db_before d.v
-               || class_has_status db_after d.v))
+           && (class_has_before d.e
+               || class_has_after d.e
+               || class_has_status db_before class_has_before d.v
+               || class_has_status db_after class_has_after d.v))
        || (d.a = "logseq.property.class/properties"
-           && (status_prop_v db_before d.v || status_prop_v db_after d.v))
+           && (status_prop_v db_before status_id_before d.v
+               || status_prop_v db_after status_id_after d.v))
        || (in_attrs d.a
              [ "db/ident"; "logseq.property/default-value"
              ; "logseq.property/public?" ]
            && (status_property db_before d.e
                || status_property db_after d.e
-               || status_prop_v db_before d.v
-               || status_prop_v db_after d.v))
+               || status_prop_v db_before status_id_before d.v
+               || status_prop_v db_after status_id_after d.v))
        || (in_attrs d.a [ "block/title"; "logseq.property/value" ]
-           && (status_value db_before d.e || status_value db_after d.e)))
+           && (status_value_before d.e || status_value_after d.e)))
     datoms
 
-let task_entity (db : db) (entity_id : entity_id) : bool =
-  not
-    (Seq.is_empty
-       (Datascript.datoms db Datascript.Eavt ~e:entity_id
-          ~a:"logseq.property/status" ()))
-  || (match entity_at db entity_id with
-      | Some e ->
-          List.exists
-            (fun tag_id -> class_has_status_property db tag_id)
-            (entity_ref_ids e "block/tags")
-      | None -> false)
-
-let task_attribute_keys db_before db_after datoms : Wire.t list =
+let task_attribute_keys before_lookup after_lookup datoms : Wire.t list =
+  let _, _, _, task_entity_before = before_lookup in
+  let _, _, _, task_entity_after = after_lookup in
   let groups : (entity_id, datom list) Hashtbl.t =
     Hashtbl.create (List.length datoms)
   in
@@ -458,8 +470,8 @@ let task_attribute_keys db_before db_after datoms : Wire.t list =
   |> List.concat_map
        (fun (entity_id, ds) ->
           if
-            task_entity db_before entity_id
-            || task_entity db_after entity_id
+            task_entity_before entity_id
+            || task_entity_after entity_id
           then List.map (fun (d : datom) -> kv "task-attr" (Wire.keyword d.a)) ds
           else [])
 
@@ -783,6 +795,8 @@ let affected_keys (tx_report : tx_report) : Wire.t list =
     class_tree_changed
     || List.exists (fun (d : datom) -> d.a = "block/alias") datoms
   in
+  let before_status_lookup = make_status_lookup db_before
+  and after_status_lookup = make_status_lookup db_after in
   entity_keys db_before db_after changed_entity_ids
   @ attribute_keys datoms
   @ children_keys db_before db_after datoms
@@ -794,9 +808,9 @@ let affected_keys (tx_report : tx_report) : Wire.t list =
   @ reaction_keys db_before db_after touched_entity_ids
   @ comments_keys db_before db_after datoms
   @ task_time_keys db_before db_after touched_entity_ids
-  @ (if task_query_changed db_before db_after datoms then [ k "tasks" ]
+  @ (if task_query_changed db_before db_after before_status_lookup after_status_lookup datoms then [ k "tasks" ]
      else [])
-  @ task_attribute_keys db_before db_after datoms
+  @ task_attribute_keys before_status_lookup after_status_lookup datoms
   @ display_property_keys db_before db_after datoms
   @ (if property_config_changed db_before db_after datoms then
        [ k "property-config" ]

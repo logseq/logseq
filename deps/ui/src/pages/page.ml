@@ -1142,7 +1142,7 @@ let page_wrap_cls (m : Model.t) (page : Model.page) : string =
 
 (* Section chrome is ordinary row content. Every displayed block, including
    descendants, is supplied separately by the one main outline projection. *)
-let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
+let journal_section ?spacing ?body_spacing ~editing_title ms ~footer ~source : t =
  Lui_elements.scoped (fun ctx ->
   let section = Signal.get source in
   let p0 = section.Outliner_projection.page in
@@ -1163,7 +1163,7 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
     && a.page_db_collapsable = b.page_db_collapsable && a.page_uuid = b.page_uuid
   in
   let title_source = Signal.own_signal ctx.Lui_ui.ui_scope
-      (Signal.map2 (fun page (model : Model.t) -> page, model.editing_title) ps ms) in
+      (Signal.map2 (fun page editing -> page, editing) ps editing_title) in
   let chrome =
     if not footer then
       Ui_components.with_props [Ui_components.Prop.padding_bottom 48]
@@ -1232,7 +1232,7 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
 
 (* Only interactive rows mount this branch. A fling crossing a date
    renders its preview directly, without starting any body requests. *)
-let journal_row ?spacing ?body_spacing ms ~footer ~source =
+let journal_row ?spacing ?body_spacing ~editing_title ms ~footer ~source =
   let same_content a b =
     let a = a.Outliner_projection.page and b = b.Outliner_projection.page in
     a == b || (not a.page_outline_pending && not b.page_outline_pending && a.page_uuid = b.page_uuid)
@@ -1240,7 +1240,7 @@ let journal_row ?spacing ?body_spacing ms ~footer ~source =
   reactive ~equal:same_content
     (fun (section : Outliner_projection.section) ->
       if not section.page.page_outline_pending then
-        journal_section ?spacing ?body_spacing ms ~footer ~source
+        journal_section ?spacing ?body_spacing ~editing_title ms ~footer ~source
       else if not footer then
         Flat_outliner.journal_preview ~library:false (Outliner_projection.Header section)
           Outliner_projection.estimated_heading_height
@@ -1258,6 +1258,11 @@ let journals_view_ms ?outline (ms : Model.t Signal.signal) : t =
   let outline = match outline with
     | Some state -> state
     | None -> Outline_viewport_state.ensure ctx ms in
+  let editing_title =
+    Logseq_el.own ctx
+      (Signal.cutoff (=)
+        (Signal.map (fun (model : Model.t) -> model.Model.editing_title) ms))
+  in
   (column ~key:"journals" ~accessibility_identifier:"journals"
     ~grow:1. ~min_width:0 ~style_class:"content"
     [ if_ ~test:(reactive (fun count model ->
@@ -1277,9 +1282,9 @@ let journals_view_ms ?outline (ms : Model.t Signal.signal) : t =
         ~section_minimum_height:Outliner_projection.journal_min_height
         ~section_body_minimum_height:(60. -. 28.)
         ~header:(fun ~source ->
-          journal_row ms ~footer:false ?spacing:None ?body_spacing:None ~source)
+          journal_row ~editing_title ms ~footer:false ?spacing:None ?body_spacing:None ~source)
         ~footer:(fun ~source ~body_spacing ~spacing ->
-          journal_row ms ~footer:true ?spacing ?body_spacing ~source)
+          journal_row ~editing_title ms ~footer:true ?spacing ?body_spacing ~source)
         ~on_end:(fun () -> ignore (!Runtime.journals_load_more ())) () ]))
 
 let not_found_view name : t =
