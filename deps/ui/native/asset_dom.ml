@@ -1934,8 +1934,11 @@ let asset_view ~image_mode uuid (b : Model.block) : Lui_elements.t =
   in
   with_asset_file uuid b ~pending content
 
-let block_view = asset_view ~image_mode:`Editable
-let content_view = asset_view ~image_mode:`Read_only
+let block_view ?(editable = true) uuid b =
+  asset_view ~image_mode:(if editable then `Editable else `Read_only) uuid b
+let content_view ?(editable = true) uuid b =
+  let _ = editable in
+  asset_view ~image_mode:`Read_only uuid b
 
 let reference_view kind uuid (b : Model.block) =
   let preview = asset_view ~image_mode:(`Reference kind) uuid b in

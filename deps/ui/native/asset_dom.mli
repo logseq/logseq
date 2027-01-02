@@ -77,8 +77,8 @@ val open_table_file : uuid:string -> ext:string -> label:string -> shift:bool ->
 val gallery_cover :
   ?captioned:bool -> ?preview_image:bool -> width:int -> height:int -> W.t -> Lui_elements.t
 val image_png : (int -> (unit -> string) option) ref
-val block_view : string -> Model.block -> Lui_elements.t
-val content_view : string -> Model.block -> Lui_elements.t
+val block_view : ?editable:bool -> string -> Model.block -> Lui_elements.t
+val content_view : ?editable:bool -> string -> Model.block -> Lui_elements.t
 val install : unit -> unit
 val delete_asset : String.t -> unit
 val local_media_source : string -> bool

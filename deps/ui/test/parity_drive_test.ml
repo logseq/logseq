@@ -1375,9 +1375,9 @@ let test_cm_entries st =
           && List.mem P.Ci_sep cm.P.entries)
    | None -> check "edit context menu opens" false);
   P.close_cm st;
-  (* block-tag popup: private classes drop Remove tag *)
+  (* block-tag popup: private classes and read-only tags drop Remove tag *)
   P.open_cm_tag ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1"
-    ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:false;
+    ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:false ();
   (match cm_of st with
    | Some cm ->
        check "tag menu carries the tag context"
@@ -1386,10 +1386,20 @@ let test_cm_entries st =
    | None -> check "tag menu opens" false);
   P.close_cm st;
   P.open_cm_tag ~scope:"main" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1"
-    ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:true;
+    ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:true ();
   check "private tag menu drops remove-tag"
     (match cm_of st with
      | Some cm -> List.length cm.P.entries = 2 && cm.P.link_target = Some "tu"
+     | None -> false);
+  P.close_cm st;
+  P.open_cm_tag ~scope:"history" st ~ax:10. ~atop:10. ~abot:10. ~block_id:"b1"
+    ~tag_uuid:"tu" ~tag_id:9 ~tag_title:"T" ~priv:false ~read_only:true ();
+  check "read-only historical tag menu drops remove-tag"
+    (match cm_of st with
+     | Some cm ->
+         List.length cm.P.entries = 2
+         && cm.P.tag = Some ("tu", 9, true)
+         && cm.P.link_target = Some "tu"
      | None -> false);
   P.close_cm st
 
@@ -1960,6 +1970,8 @@ let test_page_menu () =
             (List.mem (I18n.t "export/page") (menu_texts ()));
           check "normal page menu offers publish"
             (List.mem (I18n.t "publish/dialog-title") (menu_texts ()));
+          check "page menu offers page history once"
+            (List.filter (( = ) (I18n.t "page/history")) (menu_texts ()) = [I18n.t "page/history"]);
           check "non-internal page has no convert-to-tag"
             (not (List.mem (I18n.t "page/convert-to-tag") (menu_texts ()))));
       (* built-in page: delete + convert hidden *)
@@ -2183,7 +2195,8 @@ let prop_ctx : Properties_value.ctx =
   ; block_id = None
   ; refresh = (fun () -> ())
   ; is_page = false
-  ; class_schema = false }
+  ; class_schema = false
+  ; read_only = false }
 
 let prop_row ~ident ~ty ?(many = false) ?(value = W.Nil) () : W.t =
   let property =

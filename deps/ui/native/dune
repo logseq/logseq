@@ -36,6 +36,10 @@
 (rule
  (copy ../src/pages/page_menu.ml page_menu.ml))
 (rule
+ (copy ../src/pages/history_view.ml history_view.ml))
+(rule
+ (copy ../src/pages/history_blocks.ml history_blocks.ml))
+(rule
  (copy ../src/pages/page_menu.mli page_menu.mli))
 (rule
  (copy ../subs/decode.ml decode.ml))
@@ -215,6 +219,8 @@
  (copy ../src/editor/block_parse.mli block_parse.mli))
 (rule
  (copy ../src/editor/block_selection.ml block_selection.ml))
+(rule
+ (copy ../src/editor/history_selection.ml history_selection.ml))
 (rule
  (copy ../src/editor/block_selection.mli block_selection.mli))
 (rule

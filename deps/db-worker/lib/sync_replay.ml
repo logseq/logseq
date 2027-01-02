@@ -2761,10 +2761,7 @@ let fact_reflected_on_display ?(exact_only = false) (display_db : db) (item : Wi
       match subject_eid_of_item display_db e with
       | Some eid ->
           let datoms =
-            Seq.filter
-              (fun (d : datom) -> d.a = a)
-              (Datascript.datoms display_db Eavt ~e:eid ())
-            |> List.of_seq
+            List.of_seq (Datascript.datoms display_db Eavt ~e:eid ~a ())
           in
           let key = asserted_key_of_item display_db e a v in
           let exact =
@@ -2996,7 +2993,9 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
            else [])
       in
       let remote_tx_results = ref [] in
+      let phase = ref "start" in
       try
+        phase := "snapshot";
         let display_before = Conn.db display_conn in
         let confirmed_before = Conn.db conn in
         Sync_state.set_rebase_base_db repo display_before;
@@ -3017,6 +3016,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
         (* The pending overlay can already hide a block that the server
            only deletes in this echo. Keep its confirmed parent in that
            case so a later pending insert can still climb the chain. *)
+        phase := "scan-remote-deleted-parents";
         List.iter
           (fun remote_tx ->
              match Wire.get "tx-data" remote_tx with
@@ -3047,6 +3047,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
                  transact_remote_txs ~repo c graph_rows ())
             ()
         in
+        phase := "apply-graph-rows";
         let tx_report =
           match journal with
           | None -> apply_graph_rows ()
@@ -3075,15 +3076,19 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
             Sync_client_op.acknowledged_upload_fragments ?through repo) in
         (* Conflict detection and replay use the same covered fragments.
            Detect before settlement removes the IDs of our fragment echoes. *)
+        phase := "remote-sync-conflicts";
         let conflicts = remote_sync_conflicts receipts ~confirmed_ids display_before local_txs remote_txs in
         if conflicts <> [] then begin
           Sync_client_op.add_sync_conflicts repo conflicts;
           broadcast_sync_conflicts repo conflicts
         end;
-        if Sync_state.has_client_ops_conn repo then
-          invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts local_txs remote_txs;
+        if Sync_state.has_client_ops_conn repo then begin
+          phase := "invalidate-foreign-history";
+          invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts local_txs remote_txs
+        end;
         (* A journal echo is durable confirmation even when the upload
            response was lost. Remove its overlay before replaying the tail. *)
+        phase := "mark-confirmed-pending";
         ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo (Sync_state.SSet.elements confirmed_ids));
         let jump_tx_data =
           match tx_report with
@@ -3092,16 +3097,19 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
         in
         (match Sync_state.server_conn repo with
          | Some server_conn
-           when verbatim_confirm_batch ~server_db:(Conn.db server_conn)
-                  ~display_db:(Conn.db display_conn) ~local_txs ~pending_ids
-                  remote_txs ->
+           when (phase := "verify-verbatim-confirm-batch";
+                 verbatim_confirm_batch ~server_db:(Conn.db server_conn)
+                   ~display_db:(Conn.db display_conn) ~local_txs ~pending_ids
+                   remote_txs) ->
              (* every journaled row is a verbatim own echo: the display
                 already holds server-state ⊕ pending-overlay — rebuilding
                 would emit an empty delta after an O(pending) replay per
                 echo (quadratic under typing bursts). Skip the replay;
                 the dup-order fix pass still runs on the display conn. *)
+             phase := "fix-verbatim-display";
              fix_tx repo display_conn ~jump_tx_data (sync_fix_tx_meta ())
          | _ ->
+             phase := "rebuild-display";
              let removed_items = Sync_state.SSet.fold
                  (fun id acc ->
                     match Sync_client_op.get_local_tx_entry repo id with
@@ -3121,7 +3129,7 @@ let apply_remote_txs_once ?journal ~prune_receipts repo
         !remote_tx_results, recovered
       with e ->
         Worker_log.error "db-sync/apply-remote-txs-inner-error"
-          [ "repo", repo; "error", Printexc.to_string e ];
+          [ "repo", repo; "phase", !phase; "error", Printexc.to_string e ];
         History_stack.clear_history repo;
         raise e)
 

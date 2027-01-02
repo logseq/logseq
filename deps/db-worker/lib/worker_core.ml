@@ -89,6 +89,7 @@ let init () =
     Endpoint_lifecycle.init ();
     wire_endpoint_capabilities ();
     Endpoint_sync.init ();
+    Endpoint_history.init ();
     Endpoint_query.init ();
     Endpoint_transaction.init ();
     Endpoint_flashcard.init ();

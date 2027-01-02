@@ -4182,7 +4182,13 @@ let client_ops_snapshot repo =
       Sqlite.query db
         ~sql:"select key, value from sync_meta order by key"
         ~bind:[||]
-      |> List.map (fun row -> "meta:" ^ sql_text row.(0) ^ "=" ^ sql_text row.(1))
+      |> List.map (fun row ->
+           let key = sql_text row.(0) and value = sql_text row.(1) in
+           (* Each import starts its own local history window. *)
+           if key = History_store.window_start_key then begin
+             check "history window starts at a valid timestamp" (Int64.of_string value > 0L);
+             "meta:" ^ key ^ "=<time>"
+           end else "meta:" ^ key ^ "=" ^ value)
     in
     let ops =
       Sqlite.query db

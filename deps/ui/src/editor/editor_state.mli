@@ -213,6 +213,7 @@ type field_sigs = {
   editing_target_sig : (string * string) option Signal.signal;
   selected_sig : String_set.t Signal.signal;
   selection_sig : (string * String_set.t) Signal.signal;
+  history_selection : (string * String_set.t) Signal.state;
   anchor_sig : string option Signal.signal;
   action_bar_sig : bool Signal.signal;
   collapse_sig : collapse_view Signal.signal;
@@ -225,6 +226,9 @@ val editing_sig : unit -> editing option Signal.signal
 val editing_target_sig : unit -> (string * string) option Signal.signal
 val selected_sig : unit -> String_set.t Signal.signal
 val selection_sig : unit -> (string * String_set.t) Signal.signal
+val row_selection_sig : scope:string -> (string * String_set.t) Signal.signal
+val history_selected : unit -> String_set.t
+val set_history_selected : String_set.t -> unit
 val anchor_sig : unit -> string option Signal.signal
 val action_bar_sig : unit -> bool Signal.signal
 val collapse_sig : unit -> collapse_view Signal.signal

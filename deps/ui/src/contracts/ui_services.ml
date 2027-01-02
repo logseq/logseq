@@ -464,6 +464,9 @@ type dom = {
   (* Keep [row] visible inside [scroller] (autocomplete menus). *)
   scroll_table_cell_into_view : el -> unit;
   (* Reveal an unpinned cell reached by directional table navigation. *)
+  select_contents : el -> unit;
+  (* Select an element's rendered text without focusing it, enabling the
+     platform copy shortcut for custom non-editable selection surfaces. *)
   ensure_fixups : unit -> unit;
   (* Register DOM content fixups (hidden delimiters, internal attrs) —
      a no-op on hosts that render source directly. *)
@@ -677,6 +680,7 @@ let dom_scroll_row_into_view ~scroller ~row =
   (get ()).dom.scroll_row_into_view ~scroller ~row
 let dom_scroll_table_cell_into_view cell =
   (get ()).dom.scroll_table_cell_into_view cell
+let dom_select_contents el = (get ()).dom.select_contents el
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
 
 let after_paint f = (get ()).timers.after_paint f

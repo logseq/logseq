@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Split shared editor cases across independent Chromium profiles.
-page_tests='^shared-.*(survives-restart|page-edn)$'
-reference_tests='^shared-(page-reference-|history-restores-|block-reference-|query-)'
+# Split shared editor cases across independent Chromium profiles and X displays.
+page_tests='^shared-(saved-page-|pasted-image-|exports-|imports-|search-|tagged-block-)'
+reference_tests='^shared-(page-reference-|history-restores-|block-reference-|query-|block-description-|link-form-)'
 tests=_build/default/test/test_node/test
+native_tests=ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
 browser() {
   cd ocaml-e2e
@@ -23,7 +24,12 @@ browser_contracts() {
 
 pages() {
   cd ocaml-e2e
-  node --test --test-name-pattern="$page_tests|$reference_tests" "$tests/test_shared_editor_basic.js"
+  node --test --test-name-pattern="$page_tests" "$tests/test_shared_editor_basic.js"
+}
+
+references() {
+  cd ocaml-e2e
+  node --test --test-name-pattern="$reference_tests" "$tests/test_shared_editor_basic.js"
 }
 
 shared_editor() {
@@ -32,15 +38,22 @@ shared_editor() {
 }
 
 native() {
-  xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
+  xvfb-run -a -s '-screen 0 1440x1000x24' node --test --test-skip-pattern="$page_tests|$reference_tests" "$native_tests"
+}
+
+native_pages() {
+  xvfb-run -a -n 180 -s '-screen 0 1440x1000x24' node --test --test-name-pattern="$page_tests|$reference_tests" "$native_tests"
 }
 
 native_ui() {
   xvfb-run -a -n 140 -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
   xvfb-run -a -n 140 node --test --test-concurrency=1 \
     ocaml-e2e/native/test_sdk_panes.cjs ocaml-e2e/native/test_plugin_navigation.cjs ocaml-e2e/native/test_file_editor.cjs
+}
+
+native_panes() {
   local pane_tests='^(native workspace |native tab history |native split search |focused block navigation |switching between single and split tabs |tool focus |tool-only |native-(workspace-number|core-plugin-toggles-and-search|chats-|search-enter-after-restoring-split|split-(terminal-|search-|selects-in-any-pane)))'
-  xvfb-run -a -n 140 node --test --test-name-pattern="$pane_tests" ocaml-e2e/native/test_cmdk.cjs
+  xvfb-run -a -n 160 node --test --test-name-pattern="$pane_tests" ocaml-e2e/native/test_cmdk.cjs
 }
 
 package_api() {
@@ -59,24 +72,39 @@ package_graph() {
     xvfb-run -a node --test ocaml-e2e/native/test_markdown_mirror.cjs
 }
 
-# Only RTC needs the adapter. Build it alongside the other test suites.
-build_adapter() (
+# Compile on a cache miss while the workflow builds the app.
+if [[ $1 == adapter ]]; then
   cd deps/db-sync
   pnpm install --ignore-workspace --frozen-lockfile
   if [[ ${RTC_ADAPTER_CACHED:-false} != true ]]; then
+    log="$RUNNER_TEMP/db-sync-deps.log"
+    if ! clojure -P -M:cljs 2>&1 | tee "$log"; then
+      grep -q 'status code: 429' "$log" || exit 1
+      echo "Maven Central rate limited. Retrying dependency resolution via Google's Central mirror."
+      clojure -Sforce -P -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' -M:cljs
+    fi
     pnpm build:node-adapter
   fi
   test -s worker/dist/node-adapter.js
-)
+  exit 0
+fi
+
+wait_for_adapter() {
+  local status
+  read -r status < "$RUNNER_TEMP/rtc-status"
+  cat "$RUNNER_TEMP/rtc-build.log"
+  return "$status"
+}
 
 native_rtc() {
-  build_adapter
+  wait_for_adapter
+  node --test scripts/cli-concurrent-edit-stress.test.mjs scripts/cli-sync-stress-workflow.test.mjs
   # Keep the clipboard and display independent of the editor suite.
   xvfb-run -a -n 120 -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
 }
 
 web_rtc() {
-  build_adapter
+  wait_for_adapter
   # These suites each start an adapter on port 8787.
   cd ocaml-e2e
   node parallel-runner.mjs test_rtc_shared_basic --rtc-retries 0 --timeout 180 \
@@ -96,9 +124,10 @@ report() {
   echo "::endgroup::"
 }
 # Report all suites even if one fails.
-case "${1:?Expected web, native or package}" in
-  web) lanes=(browser browser_contracts pages shared_editor web_rtc) ;;
-  native) lanes=(native native_ui native_rtc) ;;
+case "${1:?Expected web, web-editor, native or package}" in
+  web) lanes=(browser browser_contracts web_rtc) ;;
+  web-editor) lanes=(pages references shared_editor) ;;
+  native) lanes=(native native_pages native_ui native_panes native_rtc) ;;
   package) lanes=(package_api package_editor package_graph) ;;
   *) exit 2 ;;
 esac

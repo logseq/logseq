@@ -4,6 +4,9 @@
 (def ^:private route-data
   [["/health" {:methods {"GET" :sync/health}}]
    ["/pull" {:methods {"GET" :sync/pull}}]
+   ["/history/page" {:methods {"GET" :sync/page-history}}]
+   ["/history/page-projection" {:methods {"GET" :sync/page-history-projection}}]
+   ["/history/entity-projection" {:methods {"GET" :sync/entity-history-projection}}]
    ["/checksum/verify" {:methods {"POST" :sync/checksum-verify}}]
    ["/checksum/diagnostics" {:methods {"GET" :sync/checksum-diagnostics}}]
    ["/snapshot/download" {:methods {"GET" :sync/snapshot-download}}]

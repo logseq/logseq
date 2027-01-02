@@ -82,6 +82,53 @@
    [:checksum {:optional true} :string]
    [:txs [:sequential tx-log-entry-schema]]])
 
+(def history-entity-version-row-schema
+  [:map
+   [:version :int]
+   [:eid :int]
+   [:uuid :string]
+   [:deleted {:optional true} :boolean]
+   [:page-uuid [:maybe :string]]
+   [:parent-uuid [:maybe :string]]
+   [:title {:optional true} [:maybe :string]]
+   [:block-order {:optional true} [:maybe :string]]
+   [:outline-excluded {:optional true} [:or :boolean :int]]
+   [:payload [:maybe :string]]])
+
+(def page-history-projection-ok-schema
+  [:map
+   [:type [:= "history/page-projection/ok"]]
+   [:rows [:sequential history-entity-version-row-schema]]
+   [:retention-before :int]
+   [:open-version :int]
+   [:head-version :int]
+   [:next-after {:optional true} :int]
+   [:has-more {:optional true} :boolean]
+   [:page-uuid :string]])
+
+(def entity-history-projection-ok-schema
+  [:map
+   [:type [:= "history/entity-projection/ok"]]
+   [:rows [:sequential history-entity-version-row-schema]]
+   [:retention-before :int]
+   [:open-version :int]
+   [:head-version :int]])
+
+(def history-version-schema
+  [:map
+   [:tx-id {:optional true} :uuid]
+   [:t :int]
+   [:created-at [:maybe :int]]
+   [:outliner-op {:optional true} [:maybe :keyword]]
+   [:username {:optional true} [:maybe :string]]])
+
+(def page-history-ok-schema
+  [:map
+   [:type [:= "history/page/ok"]]
+   [:head-version :int]
+   [:versions [:sequential history-version-schema]]
+   [:baseline-version {:optional true} [:maybe :int]]])
+
 (def tx-batch-ok-schema
   [:map
    [:type [:= "tx/batch/ok"]]
@@ -279,6 +326,9 @@
    :worker/health http-ok-response-schema
    :sync/health http-ok-response-schema
    :sync/pull pull-ok-schema
+   :sync/page-history page-history-ok-schema
+   :sync/page-history-projection page-history-projection-ok-schema
+   :sync/entity-history-projection entity-history-projection-ok-schema
    :sync/tx-batch [:or tx-batch-ok-schema tx-reject-schema http-error-response-schema]
    :sync/tx-receipts [:map
                       [:through :int]

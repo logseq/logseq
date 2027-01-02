@@ -25,6 +25,8 @@
 (def ^:private snapshot-download-batch-bytes (* 1024 1024))
 (def ^:private snapshot-upload-max-frame-bytes 1000000)
 (def ^:private kvs-collection-interval 256)
+(def ^:private kvs-delete-batch-size 256)
+(defonce ^:private index-collections (js/WeakMap.))
 ;; (def ^:private snapshot-cache-control "private, max-age=300")
 (def ^:private snapshot-content-type "application/transit+json")
 (def ^:private snapshot-content-encoding "gzip")
@@ -34,6 +36,10 @@
 (def ^:private snapshot-upload-receipt-key :snapshot-upload-receipt)
 (def ^:private large-tx-min-items 500)
 (def ^:private large-tx-max-chunk-items 500)
+(def ^:private history-default-limit 1024)
+(def ^:private history-max-limit 4096)
+(def ^:private history-projection-default-limit 512)
+(def ^:private history-projection-max-limit 2048)
 ;; 10m
 ;; (def ^:private snapshot-multipart-part-size (* 10 1024 1024))
 
@@ -79,15 +85,19 @@
   (storage/get-checksum (.-sql self)))
 
 (defn- maybe-collect-index-rows! [^js self t]
-  (let [previous-t (or (.-last-kvs-collection-t self) 0)
-        collected-t (if (<= previous-t t) previous-t 0)]
-    ;; Semantic requests may retain a DB across awaits. Snapshot streams retain
-    ;; node addresses until their last batch has been read.
-    (when (and (>= (- t collected-t) kvs-collection-interval)
-               (zero? (or (.-graph-readers self) 0))
-               (snapshot-upload-finished? self))
-      (storage/collect-unused-index-rows! (.-sql self))
-      (set! (.-last-kvs-collection-t self) t))))
+  ;; Addresses are immutable and allocated monotonically within one connection.
+  ;; A replacement snapshot may reuse them, so never carry work across connections.
+  (when-let [conn (.-conn self)]
+    (let [[previous pending] (.get index-collections conn)
+          due? (>= (- t (or previous 0)) kvs-collection-interval)]
+      ;; Semantic reads and snapshot streams may still need old nodes.
+      (when (and (or pending due?) (zero? (or (.-graph-readers self) 0))
+                 (snapshot-upload-finished? self))
+        (let [sql (.-sql self)
+              batches (or pending (storage/unused-index-batches sql kvs-delete-batch-size kvs-collection-interval))]
+          (when-let [batch (first batches)]
+            (storage/delete-index-batch! sql batch))
+          (.set index-collections conn [(if pending previous t) (next batches)]))))))
 
 (defn- retain-graph-reader! [^js self]
   (set! (.-graph-readers self) (inc (or (.-graph-readers self) 0)))
@@ -313,6 +323,7 @@
   (common/sql-exec sql "delete from kvs")
   (common/sql-exec sql "delete from tx_log")
   (common/sql-exec sql "delete from sync_meta")
+  (storage/reset-history! sql)
   (storage/set-t! sql 0))
 
 (defn- graph-id-from-sync-path
@@ -1023,6 +1034,135 @@
           (http/json-response :sync/pull (pull-response self since))
           (http/error-response "graph not ready" 409))))))
 
+(defn- history-query
+  [^js url]
+  (let [params (.-searchParams url)
+        raw-before (.get params "before")
+        raw-limit (.get params "limit")
+        before (when (some? raw-before) (parse-int raw-before))
+        limit (if (some? raw-limit) (parse-int raw-limit) history-default-limit)]
+    (when (and (or (nil? raw-before) (and (number? before) (not (neg? before))))
+               (number? limit) (pos? limit))
+      {:before before
+       :limit (min limit history-max-limit)
+       :min-created-at (- (common/now-ms) storage/history-retention-ms)})))
+
+(defn- <with-history-admission
+  [^js self graph-id f]
+  (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
+    (ensure-schema! self)
+    (cond
+      (not (storage/history-ready? (.-sql self)))
+      (http/error-response "Incomplete page history" 503)
+
+      (not (and ready-for-sync? (snapshot-upload-finished? self)))
+      (http/error-response "graph not ready" 409)
+
+      :else
+      (do
+        (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
+        (f)))))
+
+(defn- handle-page-history
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)
+        page-uuid (.get (.-searchParams url) "page")]
+    (if-let [{:keys [limit min-created-at] :as query}
+             (when (common-util/uuid-string? page-uuid)
+               (history-query url))]
+      (<with-history-admission
+       self graph-id
+       (fn []
+         (let [sql (.-sql self)
+               head (t-now self)
+               before (or (:before query) head)
+               page-uuid (string/lower-case page-uuid)
+               versions (storage/fetch-page-history-versions sql page-uuid before min-created-at limit)
+               ;; A full final batch leaves only the baseline for the next request.
+               oldest (when (< (count versions) limit)
+                        (or (peek versions)
+                            (when (< before head)
+                              (first (storage/fetch-page-history-versions
+                                      sql page-uuid (inc before) min-created-at 1)))))
+               baseline-version (when oldest
+                                  (storage/fetch-page-baseline-version
+                                   sql page-uuid (:t oldest) (storage/history-retention-before sql min-created-at)))]
+           (http/json-response :sync/page-history
+                               (cond-> {:type "history/page/ok"
+                                        :head-version head
+                                        :versions versions}
+                                 (some? baseline-version)
+                                 (assoc :baseline-version baseline-version))))))
+      (http/bad-request "invalid page history query"))))
+
+(defn- handle-page-history-projection
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)
+        params (.-searchParams url)
+        page-uuid (.get params "page")
+        raw-after (.get params "after")
+        raw-limit (.get params "limit")
+        after (if (some? raw-after) (parse-int raw-after) 0)
+        limit (if (some? raw-limit) (parse-int raw-limit) history-projection-default-limit)]
+    (if-not (and (common-util/uuid-string? page-uuid)
+                 (number? after)
+                 (not (neg? after))
+                 (number? limit)
+                 (pos? limit))
+      (http/bad-request "invalid page history projection query")
+      (<with-history-admission
+       self graph-id
+       (fn []
+         (ensure-conn! self)
+         (let [conn (.-conn self)
+               sql (.-sql self)
+               page-uuid (string/lower-case page-uuid)
+               page (d/entity @conn [:block/uuid (uuid page-uuid)])
+               page-eid (:db/id page)
+               head (t-now self)]
+           (if (nil? page-eid)
+             (http/not-found)
+             (let [{:keys [rows has-more next-after]}
+                   (storage/fetch-page-projection-page
+                    sql page-uuid (min after head) head
+                    {:limit (min limit history-projection-max-limit)})]
+               (http/json-response :sync/page-history-projection
+                                   {:type "history/page-projection/ok"
+                                    :rows rows
+                                    :retention-before (storage/history-retention-before
+                                                       sql (- (common/now-ms) storage/history-retention-ms))
+                                    :open-version (storage/open-version sql)
+                                    :head-version head
+                                    :next-after next-after
+                                    :has-more has-more
+                                    :page-uuid page-uuid})))))))))
+
+(defn- handle-entity-history-projection
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)
+        params (.-searchParams url)
+        raw-after (.get params "after")
+        after (if (some? raw-after) (parse-int raw-after) 0)
+        uuids (mapv string/lower-case (array-seq (.getAll params "uuid")))]
+    (if-not (and (number? after)
+                 (not (neg? after))
+                 (<= 1 (count uuids) 128)
+                 (every? common-util/uuid-string? uuids))
+      (http/bad-request "invalid entity history projection query")
+      (<with-history-admission
+       self graph-id
+       (fn []
+         (let [sql (.-sql self)
+               head (t-now self)]
+           (http/json-response :sync/entity-history-projection
+                               {:type "history/entity-projection/ok"
+                                :rows (storage/fetch-entity-projection-rows
+                                       sql (distinct uuids) (min after head))
+                                :retention-before (storage/history-retention-before
+                                                   sql (- (common/now-ms) storage/history-retention-ms))
+                                :open-version (storage/open-version sql)
+                                :head-version head})))))))
+
 (defn- handle-sync-tx-receipts [^js self request ^js url]
   (let [params (.-searchParams url)
         bound (.get params "through")
@@ -1162,6 +1302,7 @@
         (do
           (common/sql-exec (.-sql self) "drop table if exists kvs")
           (common/sql-exec (.-sql self) "drop table if exists tx_log")
+          (storage/drop-history-tables! (.-sql self))
           (common/sql-exec (.-sql self) "drop table if exists sync_meta")
           (storage/init-schema! (.-sql self))
           (set! (.-schema-ready self) true)
@@ -1439,6 +1580,15 @@
 
     :sync/pull
     (handle-sync-pull self request url)
+
+    :sync/page-history
+    (handle-page-history self request url)
+
+    :sync/page-history-projection
+    (handle-page-history-projection self request url)
+
+    :sync/entity-history-projection
+    (handle-entity-history-projection self request url)
 
     :sync/checksum-verify
     (handle-checksum-verify self request)

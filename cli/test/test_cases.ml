@@ -2117,7 +2117,7 @@ let () =
             | "thread-api/pull" when Js.String.includes ~search:"user.property/estimate" body ->
                 {|["^ ","~:db/id",88,"~:db/ident","~:user.property/estimate","~:logseq.property/type","~:number"]|}
             | "thread-api/pull" ->
-                {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111"]|}
+                {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111","~:block/page",["^ ","~:db/id",1]]|}
             | "thread-api/lookup-named" ->
                 ({|[["^ ","~:db/id",201,"~:block/title","Project|} ^ suffix ^ {|","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|})
             | "thread-api/apply-outliner-ops" ->
@@ -2157,7 +2157,7 @@ let () =
             | "thread-api/lookup-named" ->
                 {|[["^ ","~:db/id",75,"~:db/ident","~:logseq.property/status","~:logseq.property/type","~:default"]]|}
             | "thread-api/pull" ->
-                {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111"]|}
+                {|["^ ","~:db/id",42,"~:block/uuid","11111111-1111-1111-1111-111111111111","~:block/page",["^ ","~:db/id",1]]|}
             | "thread-api/apply-outliner-ops" ->
                 let ops =
                   Transit_melange.Transit.Json.(of_string body |> to_edn)
@@ -2178,6 +2178,53 @@ let () =
                  "--update-properties"; {|{"Status" nil}|} |]
           in
           Js.Promise.resolve (expect_cli_exit_zero "clear task status" output)));
+
+  test_promise "upsert block and task reject property-history entities" (fun () ->
+      let applies = ref 0 in
+      let server =
+        invoke_server (fun method_ body ->
+            match method_ with
+            | "thread-api/q" ->
+                "[\"~#list\",[\"~:logseq.property/status.todo\",\"~:logseq.property/status.doing\"]]"
+            | "thread-api/pull" when Js.String.includes ~search:"logseq.class/Task" body ->
+                {|["^ ","~:db/id",77]|}
+            | "thread-api/pull" when Js.String.includes ~search:"logseq.property/priority" body ->
+                {|["^ ","~:db/id",82,"~:db/ident","~:logseq.property/priority","~:logseq.property/type","~:default"]|}
+            | "thread-api/get-property-closed-values" ->
+                {|[["^ ","~:db/id",83,"~:db/ident","~:logseq.property/priority.low","~:block/title","low"]]|}
+            | "thread-api/pull" when Js.String.includes ~search:"198" body ->
+                {|["^ ","~:db/id",198,"~:block/uuid","~u66666666-6666-4666-8666-666666666198","~:logseq.property.history/block",["^ ","~:db/id",194]]|}
+            | "thread-api/apply-outliner-ops" ->
+                incr applies;
+                "[]"
+            | _ ->
+                fail_test ("unexpected request: " ^ body);
+                "")
+      in
+      with_server server (fun base_url ->
+          let env = [| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
+          let* task_output =
+            run_cli_p ~env
+              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "task"; "--id"; "198";
+                 "--status"; "doing"; "--priority"; "low" |]
+          in
+          let* block_output =
+            run_cli_p ~env
+              [| "-g"; "alpha"; "-o"; "json"; "upsert"; "block"; "--id"; "198";
+                 "--content"; "corrupt history" |]
+          in
+          if task_output.code = 0 then
+            fail_test "task update must reject a property-history entity";
+          if block_output.code = 0 then
+            fail_test "block update must reject a property-history entity";
+          ignore
+            (expect_named_contains "task invalid-source" task_output.stdout
+               {|"code":"invalid-source"|});
+          ignore
+            (expect_named_contains "block invalid-source" block_output.stdout
+               {|"code":"invalid-source"|});
+          if !applies = 0 then Js.Promise.resolve pass
+          else fail_promise "property-history entity was mutated"));
 
   List.iter
     (fun (label, args, code) ->
@@ -3824,7 +3871,7 @@ let () =
                \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/owners\",\"~:logseq.property/type\",\"~:node\"]"
             else if method_ = "thread-api/pull" then
               "[\"^ \
-               \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Task\"]"
+               \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Task\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
             else if
               method_ = "thread-api/lookup-named"
               && Js.String.includes ~search:("\"B" ^ suffix ^ "\"") body
@@ -3993,7 +4040,7 @@ let () =
                 && Js.String.includes ~search:"42" body
               then
                 "[\"^ \
-                 \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Item\"]"
+                 \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Item\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
               else if method_ = "thread-api/apply-outliner-ops" then (
                 apply_body := Some body;
                 "[]")
@@ -4411,7 +4458,7 @@ let () =
                     if method_ = "thread-api/pull" then
                       write_transit res 200
                         "[\"^ \
-                         \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\"]"
+                         \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
                     else if method_ = "thread-api/apply-outliner-ops" then
                       write_transit res 500
                         ("[\"^ \",\"~:message\","
@@ -4469,7 +4516,7 @@ let () =
               when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"233" body ->
                 "[\"^ \
-                 \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\"]"
+                 \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
             | 2 when method_ = "thread-api/lookup-named"
               ->
                 ({|[["^ ","~:db/id",200,"~:block/title","Tag A|} ^ suffix ^ {|","~:block/tags",[["^ ","~:db/ident","~:logseq.class/Tag"]]]]|})
@@ -4958,7 +5005,7 @@ let () =
                    && not (Js.String.includes ~search:"reproducible" body) ->
                 "[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Alpha \
-                 block\"]"
+                 block\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
             | 2
               when method_ = "thread-api/lookup-named"
                    && Js.String.includes ~search:"reproducible steps" (String.lowercase_ascii body) ->

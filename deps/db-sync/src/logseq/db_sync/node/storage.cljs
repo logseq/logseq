@@ -14,7 +14,9 @@
   (-> sql string/trim string/lower-case))
 
 (defn- select-sql? [sql]
-  (string/starts-with? (normalize-sql sql) "select"))
+  (let [normalized (normalize-sql sql)]
+    (or (string/starts-with? normalized "select")
+        (string/starts-with? normalized "with"))))
 
 (defn- exec-with-args [^js stmt args]
   (.apply (.-run stmt) stmt (to-array args)))
@@ -25,8 +27,8 @@
 (defn- wrap-db [^js db]
   #js {:exec (fn [sql & args]
                (if (seq args)
-                 (let [stmt (.prepare db sql)]
-                   (if (select-sql? sql)
+                 (let [^js stmt (.prepare db sql)]
+                   (if (.-reader stmt)
                      (all-with-args stmt args)
                      (do
                        (exec-with-args stmt args)

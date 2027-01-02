@@ -314,7 +314,13 @@ val open_cm_tag :
   atop:float ->
   abot:float ->
   block_id:string ->
-  tag_uuid:string -> tag_id:int -> tag_title:string -> priv:bool -> unit
+  tag_uuid:string ->
+  tag_id:int ->
+  tag_title:string ->
+  priv:bool ->
+  ?read_only:bool ->
+  unit ->
+  unit
 val open_cm_property_ref :
   t ->
   scope:string ->

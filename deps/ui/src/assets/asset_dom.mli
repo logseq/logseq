@@ -5,7 +5,7 @@ module A = Asset_store
 type lightbox
 val on_asset_write_finish : repo':string -> asset_id:string -> unit
 val retry_pending : unit -> unit
-val block_view : String.t -> Model.block -> Lui_elements.t
+val block_view : ?editable:bool -> String.t -> Model.block -> Lui_elements.t
 val open_table_file : uuid:string -> ext:string -> label:string -> shift:bool -> new_window:bool -> W.t -> unit
 val gallery_cover :
   ?captioned:bool -> ?preview_image:bool -> width:int -> height:int -> W.t -> Lui_elements.t
@@ -20,7 +20,7 @@ val preview_dimensions : Model.block -> (int * int) option
 val plugin_media_element :
   is_video:bool ->
   source:string -> width:int -> height:int -> Lui_elements.t
-val content_view : ?captioned:bool -> string -> Model.block -> Lui_elements.t
+val content_view : ?captioned:bool -> ?editable:bool -> string -> Model.block -> Lui_elements.t
 val whiteboard_plugin : string -> string option
 val whiteboard_plugin_lookup : (string -> string option) ref
 val upload_files :

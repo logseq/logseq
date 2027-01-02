@@ -92,7 +92,7 @@ let track_mounted_row ~scope (b : Model.block) child =
                   && Settings_state.Recent_blocks.mem uuid preferences.recent_blocks
               then "var(--ls-secondary-background-color, var(--lx-gray-03))"
               else "transparent")
-              (S.selection_sig ()) (Settings_state.signal ())) child)))
+              (S.row_selection_sig ~scope) (Settings_state.signal ())) child)))
   | None -> child
 
 (* -- per-row signals -- *)
@@ -749,7 +749,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                             ~value:(reactive (fun selection ->
                               if S.is_selected_in_view ~scope uuid selection then
                                 "selected bullet"
-                              else "bullet") (S.selection_sig ()))
+                              else "bullet") (S.row_selection_sig ~scope))
                             (Ui_components.block_bullet ~key:("b-" ^ uuid)
                                ~data_attrs:
                                  [ ("data-blockid", uuid) ]
@@ -1085,8 +1085,8 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
                              && not (S.title_too_long uuid b) in
           Ui_components.with_props [Ui_components.Prop.position `relative] @@
           column ~key:("ae-" ^ uuid) ~grow:1.
-            [ (if native_image && not editable then Asset_dom.content_view uuid b
-               else Asset_dom.block_view uuid b)
+            [ (if native_image && not editable then Asset_dom.content_view ~editable:false uuid b
+               else Asset_dom.block_view ~editable uuid b)
             ; asset_transfer ~image_size uuid
             ; if editing && editable then editor_el uuid scope
               else if native_image then
@@ -1147,10 +1147,10 @@ let pending_tag (id, title) =
        ~max_width:160 ~text_overflow:`ellipsis ~overflow:`hidden
        ~foreground:Ui_components.tag_link_foreground []]
 
-let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
+let tag_chip ~key ~editable ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
   let priv = Model.private_tag_ident ident in
   let publishing = Ui_services.env_publishing () in
-  let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
+  let removable = editable && not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
   let hash = tag_hash key in
   let remove _ =
     ignore (Outliner_ops.apply_and_refresh
@@ -1165,10 +1165,11 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
          ~style_class:"block-tag" ~corner_radius:4
          ?on_pointer_enter ?on_pointer_leave ?on_focus_within
          ~data_attrs:
-           [ ("data-tag-uuid", tuuid)
-           ; ("data-tag-id", string_of_int dbid)
-           ; ("data-tag-title", tag)
-           ; ("data-tag-priv", string_of_bool priv) ]
+           ([ ("data-tag-uuid", tuuid)
+            ; ("data-tag-id", string_of_int dbid)
+            ; ("data-tag-title", tag)
+            ; ("data-tag-priv", string_of_bool priv) ]
+            @ if editable then [] else [ ("data-tag-readonly", "true") ])
          [ prefix
          ; Lui_elements.scoped (fun context ->
              let native = Lui_ui.host context = Lui_protocol.GenericHost in
@@ -1179,7 +1180,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
                (link ~key:("ta-" ^ key) ~url:"#"
                   ?target:(if native then None else Some `self_) ~style_class:"tag"
                   ~data_attrs:
-                    [ ("tabindex", "0"); ("draggable", string_of_bool (not publishing))
+                    [ ("tabindex", "0"); ("draggable", string_of_bool (editable && not publishing))
                     ; ("data-uuid", tuuid); ("data-ref", String.lowercase_ascii tag) ]
                   [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
                       ~text_overflow:`ellipsis ~overflow:`hidden
@@ -1218,7 +1219,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
         ~on_pointer_enter:(set_hover true)
         ~on_pointer_leave:(set_hover false) prefix)
 
-let tags_el uuid (b : Model.block) : t =
+let tags_el ?(editable = true) uuid (b : Model.block) : t =
   let quads =
     try List.map2
           (fun (tag, (tuuid, ident)) dbid -> (tag, tuuid, ident, dbid))
@@ -1253,7 +1254,7 @@ let tags_el uuid (b : Model.block) : t =
       row ~key:("tags-" ^ uuid) ~gap:4 ~cross:`center ~flex_wrap:`wrap
         ~min_height:24 ~max_width:256 ~style_class:"block-tags"
         (List.mapi (fun i (tag, tuuid, ident, dbid) ->
-           tag_chip ~key:(uuid ^ "-" ^ string_of_int i)
+           tag_chip ~key:(uuid ^ "-" ^ string_of_int i) ~editable
              ~owner_uuid:uuid ~tag ~tuuid ~ident ~dbid) tags)
 
 let content_wrap key (b : Model.block) children =
@@ -1306,7 +1307,7 @@ let native_row_hover () =
     Some (Signal.state (Signal.signal_owner (S.collapse_sig ())) false)
   else None
 
-let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
+let comments_row ?depth_signal ?(flat = false) ?(read_only = false) ~scope ~depth ~editable ~library
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let block = Signal.get bs in
@@ -1321,13 +1322,13 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
       (Ui_parts.string_prop Lui_protocol.StyleClass
         ~value:(reactive (fun (b : Model.block) selection drag ->
           row_class_str ~scope b (Option.value b.block_uuid ~default:"") selection drag)
-          bs (S.selection_sig ()) (S.drag_sig ()))
+          bs (S.row_selection_sig ~scope) (S.drag_sig ()))
         (column ~key:("ls-" ^ scope ^ "-" ^ key)
           ~accessibility_identifier:("ls-block-" ^ key) ~corner_radius:4
           ~padding_vertical:2
           ~background:(reactive (fun selection ->
               if S.is_selected_in_view ~scope uuid selection then "var(--ls-block-highlight-color)"
-              else "transparent") (S.selection_sig ()))
+              else "transparent") (S.row_selection_sig ~scope))
           ~data_attrs:(reactive (fun (b : Model.block) collapse depth ->
               let attrs = row_attrs_of ~scope ~depth ~editable
                 (Option.value b.block_uuid ~default:"") b collapse in
@@ -1342,7 +1343,7 @@ let comments_row ?depth_signal ?(flat = false) ~scope ~depth ~editable ~library
                 Signal.set hover false;
                 Runtime.flush ()) row_hover)
               [ reactive (control_wrap ?hover:row_hover ~flat ~depth ~scope ~collapse_scope:scope ~library uuid) bs
-              ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope bs] ] ])))))
+              ; column ~grow:1. ~min_width:0 [Comments_view.area_el ~scope ~read_only bs] ] ])))))
 
 let row_drop_indicators ~scope uuid =
   let zone = drag_target_zone ~scope uuid in
@@ -1363,16 +1364,25 @@ let row_drop_indicators ~scope uuid =
               (box ~height:2 ~corner_radius:1 ~background:"var(--ls-link-text-color)" [])))
        (S.drag_sig ()) ]
 
-let positioned_line ctx ~scope ~uuid ~key ~extras b title =
+let positioned_line ?static_area_data ?(include_live_data = true) ?(editable = true) ctx ~scope ~uuid ~key ~extras b title =
   let right_items =
     if Comments.is_comments_area b then
       [ spacer ~key:("tags-" ^ uuid) [] ]
     else if b.Model.block_tags <> [] then
-      [ tags_el uuid b ]
+      [ tags_el ~editable uuid b ]
     else []
   in
-  let right_data = Properties_area.block_right_data_signal ctx uuid in
-  let pending = S.pending_tags_signal ctx uuid in
+  let right_data =
+    match static_area_data with
+    | Some data -> Signal.constant ctx.Lui_ui.ui_scheduler data
+    | None ->
+        if include_live_data then Properties_area.block_right_data_signal ctx uuid
+        else Signal.constant ctx.Lui_ui.ui_scheduler Properties_state.empty_area_data
+  in
+  let pending =
+    if include_live_data then S.pending_tags_signal ctx uuid
+    else Signal.constant ctx.Lui_ui.ui_scheduler []
+  in
   let line_height, line_offset = positioned_properties_line b in
   let right_side =
     [ reactive
@@ -1392,16 +1402,28 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
                  position:relative;\
                  align-self:flex-start" )
                 ]
-              (Properties_area.task_time_button d @ extras
-               @ (Properties_area.block_right_chips ~scope ~uuid :: right_items)))
+              ((if include_live_data then Properties_area.task_time_button d else [])
+               @ extras
+               @ ((match static_area_data with
+                   | Some data -> Properties_area.static_block_right_chips ~scope ~uuid data
+                   | None ->
+                       if include_live_data then Properties_area.block_right_chips ~scope ~uuid
+                       else Logseq_el.fragment []) :: right_items)))
         (Logseq_el.own ctx (Signal.map2 (fun d tags -> d, tags) right_data pending)) ]
   in
   row ~key:("row-" ^ key)
       ~style_class:"block-row"
       ~grow:1. ~gap:4 ~cross:`start
       ~min_width:0
-      ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
-           ~first_line:(Some (line_height, line_offset))
+      ([ (match static_area_data with
+          | Some data ->
+              Properties_area.static_block_left_chips ~scope ~uuid data ~page_title:false
+                ~first_line:(Some (line_height, line_offset))
+          | None ->
+              if include_live_data then
+                Properties_area.block_left_chips ~scope ~uuid ~page_title:false
+                  ~first_line:(Some (line_height, line_offset))
+              else Logseq_el.fragment [])
        ; title
        ]
       @ right_side)
@@ -1421,7 +1443,7 @@ let rec block_row
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
 and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
-    ?(flat = false) ?(depth = 0) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
+    ?(flat = false) ?(depth = 0) ?on_toggle ?static_area_data ?(include_live_data = true) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = S.editing_occurrence ctx ~scope uuid in
@@ -1445,7 +1467,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
   let block_line =
     let extras = match extras with None -> []
       | Some extras -> Option.to_list (extras.right_of_block b) in
-    positioned_line ctx ~scope ~uuid ~key ~extras b
+    positioned_line ?static_area_data ~include_live_data ~editable ctx ~scope ~uuid ~key ~extras b
       (if Comments.is_comments_area b then
             Comments.area_view uuid b
           else
@@ -1480,13 +1502,18 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
           (fun collapse ->
             not (effective_collapsed_cv ~scope uuid b.Model.block_default_collapsed collapse))
           (S.collapse_sig ()))
-        (Properties_area.block_below_pills ~scope ~uuid) ]
+        (match static_area_data with
+         | Some data -> Properties_area.static_block_below_pills ~scope ~uuid data
+         | None ->
+             if include_live_data then Properties_area.block_below_pills ~scope ~uuid
+             else Logseq_el.nothing) ]
   in
-  let reactions = match b.Model.block_db_id with
-    | None ->
+  let reactions = match include_live_data, b.Model.block_db_id with
+    | false, _ -> []
+    | true, None ->
         if uuid <> "" then Hashtbl.replace optimistic_reaction_rows uuid ();
         []
-    | Some _ ->
+    | true, Some _ ->
         let acknowledge_insert = Hashtbl.mem optimistic_reaction_rows uuid in
         if acknowledge_insert then Hashtbl.remove optimistic_reaction_rows uuid;
         [ Comments_view.reactions_el
@@ -1505,7 +1532,7 @@ and row_main ~row_hover ?page_title ?extras ?inherited_query ?(wide_order_gutter
           Signal.set hover false;
           Runtime.flush ()) row_hover)
         ?data_attrs:(heading_attrs b)
-        [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~wide_order_gutter
+        [ control_wrap ?on_toggle ?hover:row_hover ~editing ?threading ?active_chain ~wide_order_gutter
             ~flat ~depth ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
             (content @ reactions)
@@ -1527,7 +1554,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
   track_mounted_row ~scope b
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
-      ~value:(reactive (row_class_str ~scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
+      ~value:(reactive (row_class_str ~scope b uuid) (S.row_selection_sig ~scope) (S.drag_sig ()))
     (Ui_components.with_props [ Ui_components.Prop.position `relative ]
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
@@ -1559,7 +1586,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
    (keyed reconcile needs a node per item) and the content inside it is
    rebuilt only when the row's own block record changes *)
 and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
-    ?(flat = false) ~depth ~editable ~library ~virtualize ?threading ?active_chain scope
+    ?(flat = false) ?on_toggle ?static_area_data ?(include_live_data = true) ~depth ~editable ~library ~virtualize ?threading ?active_chain scope
     (source : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let bs, extras = match setup with
@@ -1600,7 +1627,7 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
     (Ui_parts.string_prop Lui_protocol.StyleClass
       ~value:(reactive (fun (b : Model.block) selection drag ->
         row_class_str ~scope b (Option.value b.block_uuid ~default:"") selection drag)
-        bs (S.selection_sig ()) (S.drag_sig ()))
+        bs (S.row_selection_sig ~scope) (S.drag_sig ()))
     (Ui_components.with_props [ Ui_components.Prop.position `relative ]
     (column ~key:("ls-" ^ scope ^ "-" ^ key)
        ~accessibility_identifier:("ls-block-" ^ key)
@@ -1631,16 +1658,28 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
           a == b && ga = gb && qa = qb && wa = wb && sa = sb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i, inherited_query, wide_order_gutter) _settings ->
           row_main ~row_hover ?page_title ?extras ?inherited_query ~wide_order_gutter
-            ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
+            ~flat ~depth ?on_toggle ?static_area_data ~include_live_data ~editable ~library ?threading ?active_chain scope b)
         row_inputs (S.title_settings_sig ())
-    ; if_
-        ~test:(reactive
-          (fun (b : Model.block) (collapse : Editor_state.collapse_view) ->
-            not (Editor_state.effective_collapsed_in_view ~scope
-              (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
-          bs (Editor_state.collapse_sig ()))
-        (Properties_area.block_area ~scope ~guide:(Logseq_el.fragment [reactive (property_guide ~fold_width:(fold_width_for_scope scope) ~library ~flat) bs])
-          ~uuid:(Option.value b0.Model.block_uuid ~default:""))
+    ; (match include_live_data, static_area_data with
+       | true, _ ->
+           if_
+             ~test:(reactive
+               (fun (b : Model.block) (collapse : Editor_state.collapse_view) ->
+                 not (Editor_state.effective_collapsed_in_view ~scope
+                   (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
+               bs (Editor_state.collapse_sig ()))
+             (Properties_area.block_area ~scope ~guide:(Logseq_el.fragment [reactive (property_guide ~fold_width:(fold_width_for_scope scope) ~library ~flat) bs])
+               ~uuid:(Option.value b0.Model.block_uuid ~default:""))
+       | false, Some data ->
+           if_
+             ~test:(reactive
+               (fun (b : Model.block) (collapse : Editor_state.collapse_view) ->
+                 not (Editor_state.effective_collapsed_in_view ~scope
+                   (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
+               bs (Editor_state.collapse_sig ()))
+             (Properties_area.static_block_area ~scope
+                ~uuid:(Option.value b0.Model.block_uuid ~default:"") data)
+       | false, None -> Logseq_el.nothing)
     ; (* the query/cards shell keys off the live block record — a block
          that becomes a query/cards block after mount (title or property
          edit) republishes bs and mounts the section instead of keeping
@@ -1650,10 +1689,11 @@ and row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter
           (Logseq_el.own ctx
              (Signal.map
                 (fun (b : Model.block) ->
-                  S.has_query_body b
+                  include_live_data
+                  && (S.has_query_body b
                   || (match extras with
                       | Some extras -> Option.is_some (extras.below_block b)
-                      | None -> false))
+                      | None -> false)))
                 bs))
         (reactive (fun (b : Model.block) ->
            column
@@ -1697,7 +1737,7 @@ and row_children ?setup ~inherited_query ~depth ~editable ~library ~virtualize s
 
 and block_row_sig
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
-    ?(virtualize = false) ?depth_signal ?(flat = false) ?page_title ?setup ?inherited_query
+    ?(virtualize = false) ?depth_signal ?(flat = false) ?on_toggle ?static_area_data ?(include_live_data = true) ?page_title ?setup ?inherited_query
     ?threading ?active_chain ?wide_order_gutter
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -1710,9 +1750,12 @@ and block_row_sig
        a.Model.block_is_comments_area = b.Model.block_is_comments_area)
      (fun (b : Model.block) ->
        if b.Model.block_is_comments_area then
-         comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
+         comments_row ?depth_signal ~flat
+           ~read_only:(not editable || not include_live_data)
+           ~scope ~depth ~editable ~library bs
        else
          row_sig ?page_title ?setup ?depth_signal ~inherited_query ?wide_order_gutter ~flat ~depth
+           ?on_toggle ?static_area_data ~include_live_data
            ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize ?threading ?active_chain scope bs)
      bs))
 
@@ -1863,7 +1906,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
   track_mounted_row ~scope:collapse_scope b
     (with_editor_font
     (Ui_parts.string_prop Lui_protocol.StyleClass
-      ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.selection_sig ()) (S.drag_sig ()))
+      ~value:(reactive (row_class_str ~scope:collapse_scope b uuid) (S.row_selection_sig ~scope:collapse_scope) (S.drag_sig ()))
     (column ~key:("rfs-" ^ block_key b)
        ~accessibility_identifier:("ls-block-" ^ key)
        ~padding_vertical:2

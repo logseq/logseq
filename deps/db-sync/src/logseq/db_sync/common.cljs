@@ -1,5 +1,6 @@
 (ns logseq.db-sync.common
-  (:require [clojure.string :as string]
+  (:require [cognitect.transit :as transit]
+            [clojure.string :as string]
             [clojure.walk :as walk]
             [logseq.db-sync.platform.core :as platform]
             [logseq.db.sqlite.util :as sqlite-util]
@@ -95,6 +96,28 @@
 
 (defn write-transit [value]
   (sqlite-util/write-transit-str value))
+
+(defn canonical-uuid
+  "Return the transit canonical UUID value for any UUID/string spelling.
+
+  transit-js accepts arbitrary strings in UUID positions and canonicalizes
+  their bytes on decode. cljs.core/uuid preserves the original spelling, so
+  server-constructed UUIDs must be canonicalized explicitly or a storage or
+  wire round trip can observe a different identity."
+  [value]
+  (when (some? value)
+    (transit/uuid (str value))))
+
+(defn canonicalize-uuid-values
+  "Canonicalize every transit UUID value nested in tx data."
+  [value]
+  (walk/postwalk
+   (fn [x]
+     (if (transit/uuid? x)
+       (let [canonical (canonical-uuid x)]
+         (if (= (str x) (str canonical)) x canonical))
+       x))
+   value))
 
 (defn now-ms []
   (.now js/Date))

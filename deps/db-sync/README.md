@@ -161,6 +161,24 @@ cd deps/db-sync
 pnpm test:node-adapter
 ```
 
+### Page history compatibility
+
+Build the Node adapter, CLI and Node DB worker in both checkouts. The master
+checkout supplies the original server and two unmodified clients. Both
+client versions sync an encrypted graph before and after the server upgrade
+and exchange offline edits. One scenario forces a rollback in history storage.
+The other runs the master server again, writes an edit, then upgrades again.
+Both check that a fresh master client can download the complete graph and
+that all three checksums agree. All services run on
+loopback with a disposable test issuer. To run from `deps/db-sync`, use
+
+```bash
+MASTER_ROOT=/path/to/master node --test worker/history_compat_test.mjs
+```
+
+Set `CURRENT_DIST` to the absolute directory containing the candidate
+`logseq-cli.js` and `db-worker-node.js` if they are built outside `static/`.
+
 ## Environment Variables
 
 | Variable | Purpose |

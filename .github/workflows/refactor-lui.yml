@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [web, native, contracts, sdk, package]
+        suite: [web, web-editor, native, contracts, db, sdk, unicode, package]
     runs-on: ubuntu-24.04
     env:
       SUITE: ${{ matrix.suite }}
@@ -104,7 +104,7 @@ jobs:
           if [[ "$status" != 0 ]]; then exit "$status"; fi
           packages=(pkg-config patchelf libgtk-3-common libglib2.0-bin libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth xclip xdotool x11-utils libwayland-dev wayland-protocols libdecor-0-dev libdecor-0-plugin-1-cairo libasound2-dev libpulse-dev libudev-dev)
           # Cache the large Playwright downloads too. Keep --with-deps for browser upgrades.
-          if [[ "$SUITE" == web ]]; then
+          if [[ "$SUITE" == web* ]]; then
             packages+=(fonts-freefont-ttf fonts-ipafont-gothic fonts-tlwg-loma-otf fonts-unifont
                        fonts-wqy-zenhei xfonts-cyrillic xfonts-scalable libcups2t64 libdbus-1-3)
           fi
@@ -301,7 +301,7 @@ jobs:
       - &js-deps
         name: QuickJS SDK dependencies
         # Native pane tests bundle their fixtures with the public SDK.
-        if: env.SUITE != 'web'
+        if: "!startsWith(env.SUITE, 'web')"
         run: pnpm --dir libs install --ignore-workspace --frozen-lockfile
 
       - name: Identify RTC adapter inputs including local Clojure dependencies
@@ -309,8 +309,9 @@ jobs:
         id: adapter
         shell: bash
         run: |
-          digest=$(git ls-tree HEAD deps/{db-sync,common,db,outliner,graph-parser} resources \
-            package.json pnpm-lock.yaml .github/actions/setup-query-sci | sha256sum | cut -d' ' -f1)
+          digest=$(git ls-files --stage -- deps/{db-sync,common,db,outliner,graph-parser} resources \
+            package.json pnpm-lock.yaml .github/actions/setup-query-sci \
+            ':!deps/db-sync/formal' ':!deps/outliner/formal' | sha256sum | cut -d' ' -f1)
           echo "key=rtc-node-${NODE_VERSION}-$digest" >> "$GITHUB_OUTPUT"
 
       - name: Reuse the RTC adapter across native and browser suites
@@ -333,6 +334,18 @@ jobs:
       - name: Select shared evaluator
         if: steps.sci-cache.outputs.cache-hit == 'true'
         run: echo "LOGSEQ_SHARED_QUERY_SCI=1" >> "$GITHUB_ENV"
+
+      - name: Prepare the RTC adapter alongside the application build
+        if: steps.adapter.outputs.key != ''
+        env:
+          RTC_ADAPTER_CACHED: ${{ steps.adapter-cache.outputs.cache-hit }}
+        run: |
+          mkfifo "$RUNNER_TEMP/rtc-status"
+          (
+            status=0
+            bash .github/scripts/linux-regressions.sh adapter || status=$?
+            echo "$status" > "$RUNNER_TEMP/rtc-status"
+          ) > "$RUNNER_TEMP/rtc-build.log" 2>&1 &
 
       # Dune validates changed inputs on every run. PRs can read the base
       # branch's daily baseline; their own writes stay scoped to the merge ref.
@@ -380,13 +393,12 @@ jobs:
           (cd deps/ui && opam exec -- dune build ocaml_host/logseq_native.exe)
           wait "$worker"
 
-      - name: Build and test UI and worker contracts independently on Node 22
+      - name: Build and test UI and worker contracts
         if: matrix.suite == 'contracts'
         run: |
           (
             cd deps/ui
             opam exec -- dune build
-            node _build/default/test/ui_test/test/test_main.js
             fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
             SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest --force
           ) &
@@ -395,20 +407,26 @@ jobs:
           cd deps/db-worker
           opam exec -- dune build @default test/test_worker_native.exe \
             test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe test/native/test_search_native.exe
-          # Run history-interleavings separately, retaining every history-* group.
+          _build/default/test/test_worker_native.exe
+          _build/default/test/native/test_search_native.exe
+          wait "$ui"
+
+      - name: Run database tests and history sync simulations
+        if: matrix.suite == 'db'
+        working-directory: deps/db-worker
+        run: |
+          opam exec -- dune build test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
+          # Pair the shorter interleavings run with editor and reference tests.
           sync_tests() {
             _build/default/test/native/test_db_sync_sim_native.exe test -o "$(mktemp -d)" "$1"
           }
-          sync_tests 'history-i' &
+          sync_tests 'history-i|^editor-|^merge-node-reference$' &
           interleavings=$!
-          sync_tests 'history-([^i]|$)|^editor-|^merge-node-reference$' &
+          sync_tests 'history-([^i]|$)' &
           sync_sim=$!
-          _build/default/test/test_worker_native.exe
           _build/default/test/native/test_db_native.exe test "^(misc-publish|outliner-core|gp-mldoc|gp-block|markdown-mirror|db-worker|render-resource|undo-redo)$"
-          _build/default/test/native/test_search_native.exe
           wait "$interleavings"
           wait "$sync_sim"
-          wait "$ui"
 
       - &restore-sdk
         name: Restore QuickJS build cache
@@ -464,7 +482,7 @@ jobs:
           key: ${{ steps.sci-cache.outputs.cache-primary-key }}
 
       - name: Build web bundles and install Playwright
-        if: matrix.suite == 'web'
+        if: startsWith(matrix.suite, 'web')
         run: |
           pnpm exec playwright install --with-deps chromium &
           browser_pid=$!
@@ -473,18 +491,17 @@ jobs:
           (cd deps/ui && opam exec -- dune build js_app) &
           ui_pid=$!
           pnpm gulp:build
-          pnpm db-worker:build
-          node --test scripts/test/logseq/db-worker-node-startup.test.mjs &
-          startup_pid=$!
+          opam exec -- pnpm --dir deps/db-worker run build:js
           wait "$ui_pid"
           pnpm ui:build
-          wait "$startup_pid"
           wait "$runner_pid"
           wait "$browser_pid"
 
-      - name: Cache-safe asset contract
+      - name: Worker startup and cache-safe asset contracts
         if: matrix.suite == 'web'
-        run: node deps/ui/scripts/test-cache-safe-assets.mjs
+        run: |
+          node --test scripts/test/logseq/db-worker-node-startup.test.mjs
+          node deps/ui/scripts/test-cache-safe-assets.mjs
 
       - name: Build ocaml-e2e native runner
         if: matrix.suite == 'native'
@@ -492,7 +509,7 @@ jobs:
         run: opam exec -- dune build @native/test_native
 
       - name: Serve app build for shared E2E
-        if: matrix.suite == 'web'
+        if: startsWith(matrix.suite, 'web')
         run: |
           nohup node scripts/serve-static.mjs 3002 > "$RUNNER_TEMP/static-server.log" 2>&1 &
           for _ in {1..30}; do
@@ -503,22 +520,8 @@ jobs:
           cat "$RUNNER_TEMP/static-server.log" >&2
           exit 1
 
-      - name: Resolve db-sync dependencies
-        if: steps.adapter.outputs.key != '' && steps.adapter-cache.outputs.cache-hit != 'true'
-        working-directory: deps/db-sync
-        shell: bash
-        run: |
-          log="$RUNNER_TEMP/db-sync-deps.log"
-          if ! clojure -P -M:cljs 2>&1 | tee "$log"; then
-            grep -q 'status code: 429' "$log" || exit 1
-            echo "Maven Central rate limited. Retrying dependency resolution via Google's Central mirror."
-            clojure -Sforce -P -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' -M:cljs
-          fi
-
       - name: Run ${{ matrix.suite }} regressions
-        if: matrix.suite == 'web' || matrix.suite == 'native'
-        env:
-          RTC_ADAPTER_CACHED: ${{ steps.adapter-cache.outputs.cache-hit }}
+        if: startsWith(matrix.suite, 'web') || matrix.suite == 'native'
         timeout-minutes: 12
         run: bash .github/scripts/linux-regressions.sh "$SUITE"
 
@@ -542,27 +545,31 @@ jobs:
           grep -Fq "$source_url" deps/db-worker/dune-project
           grep -Fq "$source_url" cli/dune-project
 
-      # Share the SDK runner's toolchain. Switch to Node 24 only after QuickJS.
       - name: Check Native and Melange text contracts
-        if: matrix.suite == 'sdk'
+        if: matrix.suite == 'unicode'
         run: opam exec -- python3 scripts/unicode/test.py
 
-      # The worker suite uses navigator.locks. Keep the build and existing
-      # regression lanes on the repository's default Node version.
+      - name: Build the shared UI suite and run it on Node 22
+        if: matrix.suite == 'unicode'
+        working-directory: deps/ui
+        run: |
+          opam exec -- dune build @test/melange
+          node _build/default/test/ui_test/test/test_main.js
+
+      # The worker suite uses navigator.locks. Reuse the UI output on Node 24.
       - name: Set up Node with Web Locks for the worker tests
-        if: matrix.suite == 'sdk'
+        if: matrix.suite == 'unicode'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
       - name: Check Unicode in worker responses and UI updates
-        if: matrix.suite == 'sdk'
+        if: matrix.suite == 'unicode'
         run: |
           (cd deps/db-worker && opam exec -- dune build @test/test_node &&
             node --test _build/default/test/test_node/test/test_worker_melange.js) &
           worker=$!
           (cd deps/ui && opam exec -- dune runtest test/contracts &&
-            opam exec -- dune build @test/melange &&
             opam exec -- node ../../core_plugins/test-web.mjs &&
             node _build/default/test/ui_test/test/test_main.js)
           wait "$worker"
@@ -615,7 +622,7 @@ jobs:
           bash .github/scripts/linux-regressions.sh package
 
       - name: Upload Linux regression logs on failure
-        if: failure() && (matrix.suite == 'web' || matrix.suite == 'native' || matrix.suite == 'package')
+        if: failure() && (startsWith(matrix.suite, 'web') || matrix.suite == 'native' || matrix.suite == 'package')
         uses: actions/upload-artifact@v4
         with:
           name: linux-regression-logs-${{ matrix.suite }}
@@ -623,10 +630,14 @@ jobs:
             ${{ runner.temp }}/browser.log
             ${{ runner.temp }}/browser_contracts.log
             ${{ runner.temp }}/pages.log
+            ${{ runner.temp }}/references.log
             ${{ runner.temp }}/shared_editor.log
             ${{ runner.temp }}/web_rtc.log
+            ${{ runner.temp }}/rtc-build.log
             ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/native_pages.log
             ${{ runner.temp }}/native_ui.log
+            ${{ runner.temp }}/native_panes.log
             ${{ runner.temp }}/native_rtc.log
             ${{ runner.temp }}/package_*.log
             ${{ runner.temp }}/web-shared-rtc

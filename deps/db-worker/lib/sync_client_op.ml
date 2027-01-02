@@ -68,6 +68,64 @@ let sync_conflicts_sql =
 let sync_conflicts_index_sql =
   "create index if not exists idx_sync_conflicts_block_uuid on sync_conflicts(block_uuid, created_at)"
 
+let history_tx_sql =
+  "create table if not exists history_tx ("
+  ^ "source text not null,"
+  ^ "version integer not null,"
+  ^ "created_at integer not null,"
+  ^ "primary key (source, version)"
+  ^ ")"
+
+let history_page_sql =
+  "create table if not exists history_page ("
+  ^ "source text not null,"
+  ^ "page_uuid text not null,"
+  ^ "version integer not null,"
+  ^ "created_at integer not null,"
+  ^ "outliner_op text,"
+  ^ "tx_id text,"
+  ^ "username text,"
+  ^ "primary key (source, page_uuid, version)"
+  ^ ")"
+
+let history_entity_version_sql =
+  "create table if not exists history_entity_version ("
+  ^ "source text not null,"
+  ^ "version integer not null,"
+  ^ "eid integer not null,"
+  ^ "uuid text not null,"
+  ^ "deleted integer not null default 0,"
+  ^ "page_uuid text,"
+  ^ "parent_uuid text,"
+  ^ "title text,"
+  ^ "block_order text,"
+  ^ "outline_excluded integer not null default 0,"
+  ^ "payload text,"
+  ^ "primary key (source, version, uuid)"
+  ^ ")"
+
+let history_entity_asof_index_sql =
+  "create index if not exists idx_history_entity_asof on history_entity_version(source, uuid, version desc)"
+
+let history_page_entity_sql =
+  "create table if not exists history_page_entity ("
+  ^ "source text not null,"
+  ^ "page_uuid text not null,"
+  ^ "uuid text not null,"
+  ^ "primary key (source, page_uuid, uuid)"
+  ^ ") without rowid"
+
+let history_parent_child_sql =
+  "create table if not exists history_parent_child ("
+  ^ "source text not null,"
+  ^ "parent_uuid text not null,"
+  ^ "child_uuid text not null,"
+  ^ "primary key (source, parent_uuid, child_uuid)"
+  ^ ") without rowid"
+
+let history_created_at_index_sql =
+  "create index if not exists idx_history_tx_created_at on history_tx(created_at)"
+
 (* Readiness is per-connection: pooled browser dbs share the relative
    filename "client-ops-/db.sqlite" across repos, and ":memory:" shares
    its filename across dbs, so keying by filename would wrongly mark a
@@ -128,6 +186,29 @@ let ensure_schema (db : Sqlite.db) =
           {|update client_ops set pending = 0, failed = 1, history_blocked = 1, history_id = tx_id
               where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_tx_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_page_sql ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('history_page') where name = 'created_at'"
+             ~bind:[||] = [] then begin
+          Sqlite.exec db ~sql:"alter table history_page rename to old_history_page" ~bind:[||];
+          Sqlite.exec db ~sql:history_page_sql ~bind:[||];
+          Sqlite.exec db ~bind:[||] ~sql:
+            {|insert into history_page
+              select p.source, p.page_uuid, p.version, t.created_at, t.outliner_op, t.tx_id, t.username
+              from old_history_page p join history_tx t using(source, version)|};
+          Sqlite.exec db ~sql:"drop table old_history_page" ~bind:[||]
+        end;
+        Sqlite.exec db ~sql:history_entity_version_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_entity_asof_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_page_entity_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_parent_child_sql ~bind:[||];
+        List.iter (fun table ->
+            if Sqlite.query db ~bind:[||]
+                 ~sql:("select 1 from pragma_table_info('" ^ table ^ "') where name = 'first_version'") <> []
+            then Sqlite.exec db ~bind:[||] ~sql:("alter table " ^ table ^ " drop column first_version"))
+          [ "history_page_entity"; "history_parent_child" ];
+        Sqlite.exec db ~sql:history_created_at_index_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
         Sqlite.exec db ~sql:"drop index if exists idx_client_ops_failed" ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
@@ -390,6 +471,14 @@ let settle_upload_fragment db (id, t) =
     "update sync_upload_fragments set confirmed_at = ? where id = ? and sent_after < ? and confirmed_at is null"
     [ int t; text id; int t ]
 
+let clear_history_tables_txn db =
+  run db "delete from history_tx" [];
+  run db "delete from history_page" [];
+  run db "delete from history_entity_version" [];
+  run db "delete from history_page_entity" [];
+  run db "delete from history_parent_child" [];
+  run db "delete from sync_meta where key like 'history-%'" []
+
 let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum ~repair_receipts =
   let db = store repo in
   (* Keep the successful replacement's outbox reset recoverable. If the
@@ -404,7 +493,7 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
                  run db "delete from history_receipts" [];
                  run db "delete from sync_upload_fragments" [];
                  run db "delete from sync_conflicts" [];
-                drop_conflicts_cache db;
+                 drop_conflicts_cache db;
                  run db "delete from sync_meta" []
              | Some receipts ->
                  if get_meta db "graph-uuid" <> Some graph_id then failwith "Snapshot repair graph changed";
@@ -423,6 +512,7 @@ let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum
                  run db "delete from sync_meta where key like 'db-sync/checksum%'" [];
                  (* A server snapshot contains no local optimistic writes to undo. *)
                  set_meta db "db-sync/pending-unapply-done" "1");
+            clear_history_tables_txn db;
             set_meta db "graph-uuid" graph_id;
             set_meta db "journal-generation" generation;
             set_meta db "local-tx" (string_of_int t);
@@ -435,7 +525,8 @@ let reset_local_tx_state db generation =
      replacement journal, even when the graph keeps its UUID. *)
   set_meta db "journal-generation" generation;
   set_meta db "local-tx" "0";
-  run db "delete from sync_upload_fragments" []
+  run db "delete from sync_upload_fragments" [];
+  clear_history_tables_txn db
 
 let reset_local_tx repo =
   let db = store repo in
@@ -451,7 +542,9 @@ let reset_detached_graph_state repo =
       List.iter
         (fun table -> run db ("delete from " ^ table) [])
         [ "client_ops"; "history_dependencies"; "history_receipts"
-        ; "sync_upload_fragments"; "sync_conflicts"; "sync_meta" ]);
+        ; "sync_upload_fragments"; "sync_conflicts"
+        ; "history_tx"; "history_page"; "history_entity_version"
+        ; "history_page_entity"; "history_parent_child"; "sync_meta" ]);
   drop_conflicts_cache db;
   Worker_state.drop_pending_local_tx_count repo
 

@@ -195,6 +195,18 @@ let select_all_text : unit -> unit = [%mel.raw {|
 
 external clear_selection : Js.Json.t -> unit = "removeAllRanges" [@@mel.send]
 
+external create_range_js : unit -> Js.Json.t = "createRange"
+  [@@mel.scope "document"]
+
+external range_select_contents_js : Js.Json.t -> Js.Json.t -> unit =
+  "selectNodeContents" [@@mel.send]
+
+external window_selection_js : unit -> Js.Json.t option = "getSelection"
+  [@@mel.scope "window"] [@@mel.return nullable]
+
+external selection_add_range_js : Js.Json.t -> Js.Json.t -> unit = "addRange"
+  [@@mel.send]
+
 external confirm_js : string -> bool = "confirm" [@@mel.scope "window"]
 
 external add_window_listener_js : string -> (Js.Json.t -> unit) -> unit
@@ -653,6 +665,15 @@ let ops : Ui_services.dom =
                 Web_dom.el_set_scroll_left scroller (Web_dom.el_scroll_left scroller +. dx)
             end
         | _ -> ())
+  ; select_contents =
+      (fun el ->
+        match window_selection_js () with
+        | Some selection ->
+            let range = create_range_js () in
+            range_select_contents_js range (token_el el);
+            clear_selection selection;
+            selection_add_range_js selection range
+        | None -> ())
   ; ensure_fixups = (fun () -> Web_dom.ensure_dom_fixups ())
   ; query =
       (fun sel ->

@@ -904,7 +904,8 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
     ; block_id = Properties_data.entity_id_of blk
     ; refresh = refresh_cell inst row_uuid
     ; is_page = is_page_row blk
-    ; class_schema = false }
+    ; class_schema = false
+    ; read_only = false }
   in
   pctx, row
 

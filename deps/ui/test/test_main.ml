@@ -7071,6 +7071,20 @@ let test_scoped_keyboard_selection () =
         [journal "today" [block "a" "First"]; journal "empty" [];
          journal "older" [block "b" "Last"]] };
       S.st := Some (Signal.state (Signal.scheduler ()) S.initial);
+      let saved_fields = !S.field_sigs_opt in
+      S.field_sigs_opt := None;
+      Fun.protect ~finally:(fun () -> S.field_sigs_opt := saved_fields) (fun () ->
+        let old_id = History_selection.isolated_uuid "a" in
+        History_selection.set_context ~version:1 ~rich:false [block old_id "Earlier"];
+        History_selection.set_rows [old_id];
+        History_selection.select_single old_id;
+        check "Time Machine copy reads the old title"
+          (String.trim (History_selection.selected_markdown ()) = "- Earlier");
+        check "historical selection is invisible to live editor commands"
+          (S.String_set.is_empty (S.selected ()) && A.selected_uuids () = []);
+        History_selection.reset ();
+        check "returning to the live page clears historical selection"
+          (not (History_selection.active_selection ())));
       let full = !model_stub in
       model_stub := {full with journals = [journal "today" []; journal "older" [block "b" "Last"]]};
       A.move_selection_focus false;

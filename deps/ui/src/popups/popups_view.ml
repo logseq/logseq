@@ -1665,6 +1665,9 @@ let handle_contextmenu st (ev : Ui_services.ev) =
    | _ -> pv_cancel_show ());
   match ev.Ui_services.target with
   | None -> ()
+  | Some _ when History_selection.in_history ev.target ->
+      ev.prevent_default ();
+      ev.stop_immediate ()
   | Some el when el.Ui_services.closest ".property-k" <> None ->
       ev.Ui_services.prevent_default ()
   | Some el -> (
@@ -1741,9 +1744,12 @@ let handle_contextmenu st (ev : Ui_services.ev) =
                   let ax, atop, abot =
                     S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
                   in
+                  let read_only =
+                    chip.Ui_services.attr "data-tag-readonly" = Some "true"
+                  in
                   S.open_cm_tag st ~scope ~ax ~atop ~abot ~block_id:bid
                     ~tag_uuid:tuuid ~tag_id:tid ~tag_title:title
-                    ~priv:(priv = Some "true")
+                    ~priv:(priv = Some "true") ~read_only ()
               | None -> ())
           | _ -> ())
       | None ->

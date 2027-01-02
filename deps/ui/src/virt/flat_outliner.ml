@@ -329,7 +329,7 @@ let outline_preview ~natural ~journals ~library item height =
                       [ Tree.tags_el uuid b ] ]
           | _ ->
               Lui_elements.scoped (fun ctx ->
-                Tree.positioned_line ctx ~scope:item.scope ~uuid ~key:item.row_key ~extras:[] b content)
+                Tree.positioned_line ~editable:false ctx ~scope:item.scope ~uuid ~key:item.row_key ~extras:[] b content)
         in
         let indent = Tree.children_indent * item.depth - 20 in
         let below =

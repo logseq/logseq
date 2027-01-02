@@ -94,17 +94,22 @@ let upload_prepare_retry_delay_ms failures =
   let shift = min 5 (failures - 1) in
   min 30_000. (250. *. float_of_int (1 lsl shift))
 
-let upload_prepare_backoff_active key ~input_hash ~refs_available ~visible =
+let upload_prepare_backoff_remaining_ms key ~input_hash ~refs_available
+    ~visible =
   match Hashtbl.find_opt upload_prepare_failures key with
   | Some state when state.upf_input_hash = input_hash ->
       if state.upf_missing_refs <> []
          && (List.for_all refs_available state.upf_missing_refs
              || not (List.for_all visible state.upf_missing_refs))
-      then false
+      then None
       else
-        Time.diff_monotonic_ms state.upf_last_failure (Time.monotonic_now ())
-        < upload_prepare_retry_delay_ms state.upf_failures
-  | _ -> false
+        let remaining =
+          upload_prepare_retry_delay_ms state.upf_failures
+          -. Time.diff_monotonic_ms state.upf_last_failure
+               (Time.monotonic_now ())
+        in
+        if remaining > 0. then Some remaining else None
+  | _ -> None
 
 let record_upload_prepare_failure key ~input_hash ~missing_refs =
   let previous_failures =
@@ -119,7 +124,8 @@ let record_upload_prepare_failure key ~input_hash ~missing_refs =
     ; upf_missing_refs = missing_refs
     ; upf_failures = failures
     ; upf_last_failure = Time.monotonic_now ()
-    }
+    };
+  failures
 
 let set_upload_stopped repo stopped =
   Hashtbl.replace repo_upload_stopped repo stopped;
@@ -2130,9 +2136,18 @@ let unacknowledged_items receipts tx_id =
 
 type deferred_uploads =
   { mutable written : SSet.t
-  ; mutable batch_count : int }
+  ; mutable batch_count : int
+  ; mutable retry_after_ms : float option }
 
-let deferred_uploads () = { written = SSet.empty; batch_count = 0 }
+let deferred_uploads () =
+  { written = SSet.empty; batch_count = 0; retry_after_ms = None }
+
+let note_upload_retry deferred delay_ms =
+  deferred.retry_after_ms <-
+    Some
+      (match deferred.retry_after_ms with
+       | Some existing -> min existing delay_ms
+       | None -> delay_ms)
 
 let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
     (conn : conn option)
@@ -2238,6 +2253,7 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
       (pending : Sync_client_op.pending_tx_row list) =
     deferred.written <- previous_deferred;
     deferred.batch_count <- 0;
+    deferred.retry_after_ms <- None;
     created_delta := SSet.empty;
     Hashtbl.reset cycle_kept;
     missing_entity_tx_ids := [];
@@ -2283,14 +2299,21 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
          in
          let backoff_key = (repo, e.tx_id) in
          let tx_data =
-           if deduplicate_failures
-              && Hashtbl.mem upload_prepare_failures backoff_key
-              && upload_prepare_backoff_active backoff_key
-                   ~input_hash:(input_hash ()) ~refs_available:uuid_exists ~visible
-           then `Backoff_deferred
-           else
-           match conn with
-           | Some c -> (
+           match
+             if deduplicate_failures
+                && Hashtbl.mem upload_prepare_failures backoff_key
+             then
+               upload_prepare_backoff_remaining_ms backoff_key
+                 ~input_hash:(input_hash ()) ~refs_available:uuid_exists
+                 ~visible
+             else None
+           with
+           | Some remaining_ms ->
+               note_upload_retry deferred remaining_ms;
+               `Backoff_deferred
+           | None ->
+               (match conn with
+                | Some c -> (
                try
                  let db = Conn.db c in
                  let generated = server_managed_entity_items db uuid_available original in
@@ -2323,9 +2346,15 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
                    String.concat ","
                      (List.map Transit_codec.to_string original)
                  in
-                 if deduplicate_failures then
-                   record_upload_prepare_failure backoff_key
-                     ~input_hash:(input_hash ()) ~missing_refs;
+                 let failures =
+                   if deduplicate_failures then
+                     record_upload_prepare_failure backoff_key
+                       ~input_hash:(input_hash ()) ~missing_refs
+                   else
+                     match Hashtbl.find_opt upload_prepare_failures backoff_key with
+                     | Some state -> state.upf_failures
+                     | None -> 1
+                 in
                  Worker_log.warn "db-sync/upload-sanitize-failed"
                    [ ( "repo", Option.value repo ~default:"-" )
                    ; "tx-id", e.tx_id
@@ -2335,9 +2364,14 @@ let prepare_upload_tx_entries ?repo ?server_db ?(deferred = deferred_uploads ())
                     confirmed. Only defer while that dependency still exists. *)
                  if strict && Option.is_some srv_db && missing_refs <> []
                     && List.for_all visible missing_refs
-                 then `Backoff_deferred
+                 then begin
+                   if failures > 0 then
+                     note_upload_retry deferred
+                       (upload_prepare_retry_delay_ms failures);
+                   `Backoff_deferred
+                 end
                  else `Failed)
-           | None -> `Ready ([], original)
+               | None -> `Ready ([], original))
          in
          match tx_data with
          | `Ready (generated, items) ->
@@ -2738,6 +2772,55 @@ let tx_entry_to_upload_message ~id (entry : Wire.t) : Wire.t =
          fields @ [ Wire.keyword "outliner-op", op ]
      | _ -> fields)
 
+let enqueue_flush_pending_ref : (string -> Sync_state.client -> unit) ref =
+  ref (fun _ _ -> ())
+
+let upload_prepare_retry_timers :
+    (string, Time.monotonic_ms * float * Timers.timer) Hashtbl.t =
+  Hashtbl.create 7
+
+(* Backoff only suppresses duplicate prepare work; it must not require a
+   future remote/local edit to wake the uploader again. Keep at most one
+   timer per repo and preserve the earliest retry already scheduled. *)
+let schedule_upload_prepare_retry repo (client : Sync_state.client) delay_ms =
+  let now = Time.monotonic_now () in
+  let replace =
+    match Hashtbl.find_opt upload_prepare_retry_timers repo with
+    | Some (started_at, existing_delay_ms, _) ->
+        let existing_remaining_ms =
+          existing_delay_ms -. Time.diff_monotonic_ms started_at now
+        in
+        existing_remaining_ms > delay_ms
+    | None -> true
+  in
+  if replace then begin
+    (match Hashtbl.find_opt upload_prepare_retry_timers repo with
+     | Some (_, _, timer) -> Timers.clear timer
+     | None -> ());
+    let timer =
+      Timers.set_timeout (max 1 (int_of_float (ceil delay_ms))) (fun () ->
+           Hashtbl.remove upload_prepare_retry_timers repo;
+           if Option.exists (fun current -> current == client)
+                !Sync_state.db_sync_client
+           then !enqueue_flush_pending_ref repo client)
+    in
+    Hashtbl.replace upload_prepare_retry_timers repo (now, delay_ms, timer)
+  end
+
+let clear_upload_prepare_retry_timers ?repo () =
+  match repo with
+  | Some repo ->
+      (match Hashtbl.find_opt upload_prepare_retry_timers repo with
+       | Some (_, _, timer) ->
+           Timers.clear timer;
+           Hashtbl.remove upload_prepare_retry_timers repo
+       | None -> ())
+  | None ->
+      Hashtbl.iter
+        (fun _ (_, _, timer) -> Timers.clear timer)
+        upload_prepare_retry_timers;
+      Hashtbl.reset upload_prepare_retry_timers
+
 (* cljs send-tx-batch! *)
 let send_tx_batch (client : Sync_state.client)
     (ws : Sync_state.ws_endpoint) (local_tx : int option)
@@ -2839,6 +2922,9 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
             (int_of_float (Time.diff_monotonic_ms t0 (Time.monotonic_now ())))
         ; "entries", string_of_int (List.length tx_entries)
         ; "drops", string_of_int (List.length drop_tx_ids) ];
+      (match deferred.retry_after_ms with
+       | Some delay_ms -> schedule_upload_prepare_retry repo client delay_ms
+       | None -> ());
       if drop_tx_ids <> [] then begin
         Worker_log.info "db-sync/drop-tx-ids"
           [ "tx-ids", String.concat "," drop_tx_ids
@@ -2944,6 +3030,9 @@ let enqueue_flush_pending repo (client : Sync_state.client) : unit =
          [ "repo", repo; "error", Printexc.to_string e
          ; "stack", Printexc.get_backtrace () ];
        Db_worker_effect.pure ())
+
+
+let () = enqueue_flush_pending_ref := enqueue_flush_pending
 
 (* ---- enqueue-local-tx! ---- *)
 
@@ -3332,6 +3421,10 @@ let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
      && not !Sync_state.pending_replay
   then begin
     enqueue_local_tx ~after_commit repo tx_report;
+    if not (graph_remote tx_report.db_after) then begin
+      History_temporal.record_local_tx_report repo tx_report;
+      after_commit (fun () -> History_store.prune_if_due repo)
+    end;
     Sync_asset_db_listener.generate_asset_ops repo ~db_after:tx_report.db_after
       ~tx_data:tx_report.tx_data;
     after_commit (fun () ->

@@ -1,6 +1,7 @@
 (ns logseq.db-sync.tx-sanitize
   (:require [clojure.set :as set]
             [datascript.core :as d]
+            [logseq.db-sync.common :as common]
             [logseq.db.common.delete-blocks :as delete-blocks]
             [logseq.db.frontend.entity-util :as entity-util]
             [logseq.db.frontend.kv-entity :as kv-entity]))
@@ -300,7 +301,8 @@
                 :or {drop-missing-retract-ops? false
                      drop-ops-targeting-retracted-entities? false
                      retract-touched-descendants? false}}]
-   (let [tx-data* (cond->> (strip-migration-deleted-attrs tx-data)
+   (let [tx-data (common/canonicalize-uuid-values tx-data)
+         tx-data* (cond->> (strip-migration-deleted-attrs tx-data)
                     true
                     (drop-stamps-on-missing-entities db)
                     (seq ignored-kv-entities)

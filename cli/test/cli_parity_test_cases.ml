@@ -3647,7 +3647,7 @@ let () =
               match !pull_count with
               | 1 ->
                   "[\"^ \
-                   \",\"~:db/id\",207,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000207\",\"~:block/title\",\"Source\"]"
+                   \",\"~:db/id\",207,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000207\",\"~:block/title\",\"Source\",\"~:block/page\",[\"^ \",\"~:db/id\",1]]"
               | 2 ->
                   ("[\"^ \
                    \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home" ^ suffix ^ "\",\"~:block/title\",\"Home" ^ suffix ^ "\",\"~:logseq.property/deleted-at\",1712000000000]")

@@ -418,6 +418,7 @@ type field_sigs =
   ; editing_target_sig : (string * string) option Signal.signal
   ; selected_sig : String_set.t Signal.signal
   ; selection_sig : (string * String_set.t) Signal.signal
+  ; history_selection : (string * String_set.t) Signal.state
   ; anchor_sig : string option Signal.signal
   ; action_bar_sig : bool Signal.signal
   ; collapse_sig : collapse_view Signal.signal
@@ -443,6 +444,7 @@ let field_sigs () =
         ; selected_sig =
             Signal.cutoff String_set.equal
               (Signal.map (fun st -> st.selected) s)
+        ; history_selection = Signal.state (Signal.signal_owner s) ("history", String_set.empty)
         ; selection_sig =
             Signal.cutoff
               (fun (scope_a, selected_a) (scope_b, selected_b) ->
@@ -481,6 +483,20 @@ let editing_target_sig () = (field_sigs ()).editing_target_sig
 
 let selected_sig () = (field_sigs ()).selected_sig
 let selection_sig () = (field_sigs ()).selection_sig
+let row_selection_sig ~scope =
+  if scope = "history" then Signal.value (field_sigs ()).history_selection
+  else selection_sig ()
+
+let history_selected () =
+  if ready () then snd (Runtime.signal_get (field_sigs ()).history_selection)
+  else String_set.empty
+
+let set_history_selected selected =
+  if not (String_set.equal (history_selected ()) selected) then begin
+    Signal.set (field_sigs ()).history_selection ("history", selected);
+    Ui_services.request_flush ()
+  end
+
 let anchor_sig () = (field_sigs ()).anchor_sig
 let action_bar_sig () = (field_sigs ()).action_bar_sig
 let collapse_sig () = (field_sigs ()).collapse_sig
