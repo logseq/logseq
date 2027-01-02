@@ -263,7 +263,7 @@ type t =
   ; cm_epoch : int ref
   ; cm_space_epoch : int option ref
   ; cache_repo : string option ref
-  ; mutable slash_values : Wire.t list * Wire.t list
+  ; mutable slash_values : [ `Idle | `Loading | `Ready of (Wire.t list * Wire.t list) ]
   ; page_exact_titles : (string, unit) Hashtbl.t (* parentless internal pages/journals *)
   ; tag_titles : tag_choice list ref
   ; tag_page_class : tag_choice list ref
@@ -290,7 +290,7 @@ let make scheduler : t =
   ; cm_epoch = ref 0
   ; cm_space_epoch = ref None
   ; cache_repo = ref None
-  ; slash_values = [], []
+  ; slash_values = `Idle
   ; page_exact_titles = Hashtbl.create 32
     ; tag_titles = ref []
     ; tag_page_class = ref []
@@ -458,7 +458,7 @@ let invalidate_query t =
 
 let invalidate_ac t =
   invalidate_query t;
-  t.slash_values <- [], [];
+  t.slash_values <- `Idle;
   incr t.session
 
 let ac_keys = Keymap_data.chord ()
@@ -1199,7 +1199,9 @@ let wrapped_page_results ac items =
   { ac with items; chosen = Option.value chosen ~default:0; previous_results = None }
 
 let slash_results t query =
-  let statuses, priorities = t.slash_values in
+  let statuses, priorities = match t.slash_values with
+    | `Ready choices -> choices
+    | `Idle | `Loading -> [], [] in
   filter_slash_result query (slash_items ~statuses ~priorities ~has_heading:(editing_has_heading ()))
 
 let update_slash t ac query =
@@ -1209,15 +1211,21 @@ let update_slash t ac query =
 
 let load_slash_values t =
   let graph = repo () and session = !(t.session) in
-  ignore (let* values = Js.Promise.all [|
+  let current () = session = !(t.session) && graph = repo () in
+  t.slash_values <- `Loading;
+  ignore ((let* values = Js.Promise.all [|
     Properties_data.closed_values (Wire.Keyword "logseq.property/status");
     Properties_data.closed_values (Wire.Keyword "logseq.property/priority") |] in
     (match (get t).ac with
-     | Some current when session = !(t.session) && graph = repo () && current.kind = Slash ->
-         t.slash_values <- Wire.elems values.(0), Wire.elems values.(1);
-         update_slash t current current.query
+     | Some ac when current () && ac.kind = Slash ->
+         t.slash_values <- `Ready (Wire.elems values.(0), Wire.elems values.(1));
+         update_slash t ac ac.query
      | _ -> ());
     Js.Promise.resolve ())
+    |> Js.Promise.catch (fun error ->
+         if current () then t.slash_values <- `Idle;
+         Ui_services.log_error ("Slash choices failed to load", error);
+         Js.Promise.resolve ()))
 
 let refresh_items t ac =
   match ac.kind with
@@ -1577,7 +1585,10 @@ let ac_update t ac q =
           let items = emoji_items (List.map fst entries) in
           set_ac t (Some { current with items; previous_results = None })
       | _ -> ())
-  end else if ac.kind = Slash then update_slash t ac q
+  end else if ac.kind = Slash then begin
+    if t.slash_values = `Idle then load_slash_values t;
+    update_slash t ac q
+  end
   else if (ac.kind = Page_ref || ac.kind = Embed_ref) && String.trim q <> "" then begin
     let previous_results = Some (displayed_results ac) in
     let next = refresh_items t { ac with query = q; chosen = 0; previous_results } in
@@ -1661,7 +1672,7 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
-  if kind = Slash then load_slash_values t;
+  if kind = Slash && query = "" then load_slash_values t;
   if kind = Template_search then load_templates t;
   position_ac t ac
   end
