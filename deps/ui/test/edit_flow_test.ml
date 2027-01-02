@@ -7976,7 +7976,7 @@ let test_page_title_reuse (h : host) =
         incr reads;
         let result title = W.List [W.Array [W.String title]] in
         (match !reads with
-         | 1 -> Js.Promise.resolve (result "Notes")
+         | 1 | 4 -> Js.Promise.resolve (result "Notes")
          | 2 -> Js.Promise.make (fun ~resolve ~reject:_ ->
              release := Some (fun () -> resolve (result "Notes") [@u]))
          | _ -> Js.Promise.resolve (result "Renamed"))
@@ -8010,6 +8010,12 @@ let test_page_title_reuse (h : host) =
   (Option.get !release) ();
   let* () = h.wait_ms 25 in
   check "The late response before a rename cannot hide creation" (offers_creation () && !reads = 3);
+  Popups_state.ac_update popup (current ()) "note";
+  Render_inline.invalidate_pull_uuids ["restored-page"];
+  Popups_state.ac_update popup (current ()) "notes";
+  let* () = h.wait_ms 25 in
+  check "A restored page suppresses creation while completion stays open"
+    (not (offers_creation ()));
   Popups_state.close_ac popup;
   Runtime.worker := Some worker;
   reset_editor ();
