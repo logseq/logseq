@@ -66,7 +66,29 @@ test('packed starters compile and activate without a repo path mapping', async t
     type Documented = ${capability}
     type Matches<T extends never> = T
     type Check = Matches<Exclude<QuickjsCapability, Documented> | Exclude<Documented, QuickjsCapability>>
-    import { logseq, ui } from '@logseq/libs/quickjs'
+    import { logseq, SEMANTIC_COLORS, ui } from '@logseq/libs/quickjs'
+    import type { SemanticColor, UiColor } from '@logseq/libs/quickjs'
+    const semanticSample: SemanticColor = SEMANTIC_COLORS[0]
+    const hexSample: UiColor = '#112233'
+    const transparentSample: UiColor = 'transparent'
+    // @ts-expect-error Typoed semantic color tokens are rejected at compile time.
+    const badSemantic: SemanticColor = 'muted-fg'
+    // @ts-expect-error Arbitrary non-hex strings are rejected at compile time.
+    const badUiColor: UiColor = 'text-primary'
+    const colored = ui.column({ background: 'popover', borderColor: semanticSample }, [
+      ui.text({ content: 'ok', color: 'popover-foreground' }),
+      ui.circle({ diameter: 12, fill: hexSample, stroke: transparentSample }),
+      ui.math({ tex: 'x', color: 'info' }),
+      ui.richText([
+        { kind: 'text', text: logseq.state('live'), background: logseq.state<UiColor>('muted'),
+          strikethrough: logseq.state(false), bold: logseq.state(true) },
+        { kind: 'link', text: 'Open', target: { kind: 'page', name: logseq.state('Home') } },
+        { kind: 'image', url: logseq.state('asset:logo'), width: logseq.state(24) },
+      ]),
+    ])
+    // @ts-expect-error Invalid text color is rejected at compile time.
+    const badText = ui.text({ content: 'no', color: 'surface-elevated' })
+    void [badSemantic, badUiColor, colored, badText]
     const view = async () => ui.text('Ready')
     void logseq.ready(async () => {
       await logseq.Workspace.registerSidebar('notes', view)

@@ -207,7 +207,7 @@
 (test
  (name host_export_svg_test)
  (modules host_export_svg_test)
- (libraries unicode_samples logseq_ui_native
+ (libraries unicode_samples lui.scene logseq_ui_native
    logseq_native_host_services logseq_native_entry))
 
 (test

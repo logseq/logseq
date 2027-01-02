@@ -311,36 +311,6 @@ let components (c : colors) =
       }
   }
 
-let lui_vars (c : colors) =
-  let channels =
-    [ "background"; "foreground"; "card"; "card-foreground"; "primary"
-    ; "primary-foreground"; "secondary"; "secondary-foreground"; "accent"
-    ; "accent-foreground"; "muted-foreground"; "destructive"
-    ; "destructive-foreground"; "input"; "ring"; "border" ] in
-  let colors =
-    List.map (fun name -> "--lui-" ^ name, "hsl(var(--" ^ name ^ "))") channels
-    @ [ "--lui-success", c.success
-  ; "--lui-success-foreground", c.on_accent
-  ; "--lui-warning", c.warning
-  ; "--lui-warning-foreground", c.on_accent
-  ; "--lui-error", c.danger
-  ; "--lui-error-foreground", c.on_accent
-  ] in
-  colors
-  @ List.map (fun (name, _) ->
-      "--color-" ^ String.sub name 6 (String.length name - 6),
-      "var(" ^ name ^ ")") colors
-  @ ["--lui-radius", "8px"]
-
-let semantic_color_vars =
-  lui_vars (colors Light)
-  |> List.filter_map (fun (name, value) ->
-      if String.starts_with ~prefix:"--color-" name then
-        Some (String.sub name 8 (String.length name - 8), value)
-      else None)
-
-let semantic_color_var name = List.assoc_opt name semantic_color_vars
-
 let application_foreground =
   "var(--lx-gray-12, var(--ls-primary-text-color, hsl(var(--foreground))))"
 
@@ -792,6 +762,65 @@ module Contrast = struct
         if contrast_ratio l bg >= contrast_ratio d bg then light else dark
     | _ -> light
 end
+
+(* Canonical LUI semantic color custom properties shared by Web, Native, and
+   declarative plugin UI. Channel-backed tokens follow the active stylesheet
+   and accent cascade; status foregrounds are calibrated once at snapshot
+   construction against WCAG 2.1 AA normal-text contrast. *)
+let lui_vars (c : colors) =
+  let channels =
+    [ "background"; "foreground"
+    ; "card"; "card-foreground"
+    ; "popover"; "popover-foreground"
+    ; "primary"; "primary-foreground"
+    ; "secondary"; "secondary-foreground"
+    ; "muted"; "muted-foreground"
+    ; "accent"; "accent-foreground"
+    ; "destructive"; "destructive-foreground"
+    ; "input"; "ring"; "border"
+    ]
+  in
+  let status_fg background =
+    Contrast.ensure_contrast
+      ~target:Contrast.wcag_aa_normal_text ~background c.on_accent
+  in
+  let colors =
+    List.map (fun name -> "--lui-" ^ name, "hsl(var(--" ^ name ^ "))") channels
+    @ [ "--lui-surface", "var(--lui-secondary)"
+      ; "--lui-surface-foreground", "var(--lui-foreground)"
+      ; "--lui-surface-raised", "var(--lui-card)"
+      ; "--lui-surface-raised-foreground", "var(--lui-card-foreground)"
+      ; "--lui-info", "var(--lui-primary)"
+      ; "--lui-info-foreground", "var(--lui-primary-foreground)"
+      ; "--lui-success", c.success
+      ; "--lui-success-foreground", status_fg c.success
+      ; "--lui-warning", c.warning
+      ; "--lui-warning-foreground", status_fg c.warning
+      ; "--lui-error", c.danger
+      ; "--lui-error-foreground", status_fg c.danger
+      ]
+  in
+  colors
+  @ List.map (fun (name, _) ->
+      "--color-" ^ String.sub name 6 (String.length name - 6),
+      "var(" ^ name ^ ")") colors
+  @ ["--lui-radius", "8px"]
+
+let semantic_color_vars =
+  lui_vars (colors Light)
+  |> List.filter_map (fun (name, value) ->
+      if String.starts_with ~prefix:"--color-" name then
+        Some (String.sub name 8 (String.length name - 8), value)
+      else None)
+
+let () =
+  let defined = List.sort String.compare (List.map fst semantic_color_vars) in
+  let contract = List.sort String.compare Plugin_ui.semantic_colors in
+  if defined <> contract then
+    invalid_arg
+      "Ui_theme.semantic_color_vars drifted from Plugin_ui.semantic_colors"
+
+let semantic_color_var name = List.assoc_opt name semantic_color_vars
 
 module Semantic = struct
   let text_primary =

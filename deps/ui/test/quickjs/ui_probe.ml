@@ -1011,7 +1011,7 @@ let hover_styles_probe application scheduler =
       | [] -> failwith (label ^ ": missing child row node")
     in
     check (label ^ " column emits HoverBackground")
-      (prop_of col_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "accent"));
+      (prop_of col_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "accent"))));
     check (label ^ " column emits HoverBorder")
       (prop_of col_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "#334455"));
     check (label ^ " column emits HoverOpacity")
@@ -1025,11 +1025,11 @@ let hover_styles_probe application scheduler =
     check (label ^ " row emits HoverBackground")
       (prop_of row_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#223344"));
     check (label ^ " row emits HoverBorder")
-      (prop_of row_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "border"));
+      (prop_of row_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "border"))));
     check (label ^ " row emits HoverOpacity")
       (prop_of row_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.9));
     check (label ^ " row emits PressedBackground")
-      (prop_of row_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "secondary"));
+      (prop_of row_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "secondary"))));
     check (label ^ " row emits PressedOpacity")
       (prop_of row_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.7));
     check (label ^ " row emits Cursor")
@@ -1197,7 +1197,7 @@ let hover_styles_probe application scheduler =
    let row_id = Option.get (find_kind Lui_protocol.Row root) in
    let input_id = Option.get (find_kind Lui_protocol.Input root) in
    check "initial keyed mount sets column hover border"
-     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "border"));
+     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "border"))));
    check "initial keyed mount sets row cursor"
      (rec_prop row_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "text"));
    let no_structural_remount ops =
@@ -1226,14 +1226,14 @@ let hover_styles_probe application scheduler =
      (rec_prop input_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "a"));
    check "column props update in place"
      (rec_prop col_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#112233")
-      && rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "primary")
+      && rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "primary")))
       && rec_prop col_id Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.75)
-      && rec_prop col_id Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "card")
+      && rec_prop col_id Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "card")))
       && rec_prop col_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.5)
       && rec_prop col_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "default"));
    check "row props update in place"
-     (rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "card")
-      && rec_prop row_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent")
+     (rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "card")))
+      && rec_prop row_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "accent")))
       && rec_prop row_id Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.8)
       && rec_prop row_id Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "#334455")
       && rec_prop row_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.6)
@@ -1273,10 +1273,10 @@ let hover_styles_probe application scheduler =
       && find_kind Lui_protocol.Row root = Some row_id
       && find_kind Lui_protocol.Input root = Some input_id);
    check "re-applied subset sets only present props"
-     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent")
+     (rec_prop col_id Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "accent")))
       && rec_prop col_id Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer")
       && rec_prop col_id Lui_protocol.HoverBackground = None
-      && rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "secondary")
+      && rec_prop row_id Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue (Option.get (Ui_theme.semantic_color_var "secondary")))
       && rec_prop row_id Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.75)
       && rec_prop row_id Lui_protocol.Cursor = None);
    Signal.dispose_scope scope;

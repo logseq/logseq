@@ -2836,13 +2836,14 @@ let () =
       check "Terminal text and background are distinct"
         (resolve Ui_theme.application_foreground <> resolve Ui_theme.application_background);
       List.iter (fun name ->
+        let resolved = Theme_vars.color_of name in
+        check ("Native semantic color unresolved: " ^ accent ^ "/" ^ name)
+          (Option.is_some resolved);
         check ("Native semantic color ignores shared theme: " ^ accent ^ "/" ^ name)
-          (Theme_vars.color_of name = Theme_vars.color_of ("var(--lui-" ^ name ^ ")")))
-        ["background"; "foreground"; "card"; "card-foreground"; "primary";
-         "primary-foreground"; "secondary"; "secondary-foreground"; "accent";
-         "accent-foreground"; "muted-foreground"; "destructive";
-         "destructive-foreground"; "success"; "success-foreground"; "warning";
-         "warning-foreground"; "error"; "error-foreground"; "input"; "ring"; "border"])
+          (resolved = Theme_vars.color_of ("var(--lui-" ^ name ^ ")"));
+        check ("Native semantic color ignores --color- alias: " ^ accent ^ "/" ^ name)
+          (resolved = Theme_vars.color_of ("var(--color-" ^ name ^ ")")))
+        Plugin_ui.semantic_colors)
       ["none"; "logseq"; "orange"; "blue"])
     [Ui_theme.Light;Ui_theme.Dark];
   Theme_vars.set_accent "logseq";
@@ -2861,10 +2862,11 @@ let () =
       List.iter (fun name ->
         check ("Semantic control color must use its shared CSS channel: " ^ accent ^ "/" ^ name)
           (Theme_vars.color_of name = Theme_vars.color_of ("hsl(var(--" ^ name ^ "))")))
-        ["background"; "foreground"; "card"; "card-foreground"; "primary";
-         "primary-foreground"; "secondary"; "secondary-foreground"; "accent";
-         "accent-foreground"; "muted-foreground"; "destructive";
-         "destructive-foreground"; "input"; "ring"; "border"])
+        ["background"; "foreground"; "card"; "card-foreground"; "popover";
+         "popover-foreground"; "primary"; "primary-foreground"; "secondary";
+         "secondary-foreground"; "muted"; "muted-foreground"; "accent";
+         "accent-foreground"; "destructive"; "destructive-foreground"; "input";
+         "ring"; "border"])
       ["logseq"; "orange"; "blue"])
     [Ui_theme.Light;Ui_theme.Dark];
   Theme_vars.set_accent "logseq";

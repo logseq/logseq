@@ -230,6 +230,8 @@ type error =
   | Invalid_length
   | Invalid_url
   | Resource_limit
+val semantic_colors : string list
+val valid_color : string -> bool
 val error_name : error -> string
 val min_date_picker_year : int
 val max_date_picker_year : int

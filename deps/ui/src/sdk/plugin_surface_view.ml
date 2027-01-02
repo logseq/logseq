@@ -651,6 +651,11 @@ let circle_path_commands cx cy radius : Lui_elements.paint_path_command list =
       (cx +. kappa, cy -. radius, cx +. radius, cy -. kappa, cx +. radius, cy)
   ; Close ]
 
+let resolved_color color =
+  Option.value ~default:color (Ui_theme.semantic_color_var color)
+
+let resolved_color_opt = Option.map resolved_color
+
 let circle_commands diameter : Lui_elements.paint_path_command list =
   let radius = float_of_int diameter /. 2. in
   circle_path_commands radius radius radius
@@ -684,12 +689,12 @@ let rect_path_commands x y width height radius : Lui_elements.paint_path_command
 
 let circle_element diameter fill stroke stroke_width =
   let commands = circle_commands diameter in
-  let fill_op = Lui_elements.fill_path ~commands ~color:fill in
+  let fill_op = Lui_elements.fill_path ~commands ~color:(resolved_color fill) in
   let ops =
     match stroke with
     | Some stroke when stroke_width > 0. ->
         [ fill_op
-        ; Lui_elements.stroke_path ~commands ~color:stroke ~width:stroke_width ~cap:`round ~join:`round ]
+        ; Lui_elements.stroke_path ~commands ~color:(resolved_color stroke) ~width:stroke_width ~cap:`round ~join:`round ]
     | _ -> [ fill_op ]
   in
   Ui_components.with_props
@@ -840,12 +845,12 @@ let compile_paint_layer origin_x origin_y shapes zoom =
         let push op = ops := op :: !ops in
         let push_fill_stroke commands ~fill ~stroke ~stroke_width ~join =
           (match fill with
-           | Some color -> push (Lui_elements.fill_path ~commands ~color)
+           | Some color -> push (Lui_elements.fill_path ~commands ~color:(resolved_color color))
            | None -> ());
           match stroke with
           | Some color when stroke_width > 0. ->
               push
-                (Lui_elements.stroke_path ~commands ~color
+                (Lui_elements.stroke_path ~commands ~color:(resolved_color color)
                    ~width:(stroke_width *. zoom) ~cap:`round ~join)
           | _ -> ()
         in
@@ -867,7 +872,7 @@ let compile_paint_layer origin_x origin_y shapes zoom =
                   push
                     (Lui_elements.stroke_path
                        ~commands:[ Move_to (tx x1, ty y1); Line_to (tx x2, ty y2) ]
-                       ~color:stroke ~width:(stroke_width *. zoom)
+                       ~color:(resolved_color stroke) ~width:(stroke_width *. zoom)
                        ~cap:`round ~join:`round)
             | Shape_path { commands; fill; stroke; stroke_width } ->
                 let mapped =
@@ -1209,10 +1214,10 @@ let container_interaction_props (style : container_interaction) =
   []
   |> add style.cursor Ui_components.Prop.cursor
   |> add style.pressed_opacity Ui_components.Prop.pressed_opacity
-  |> add style.pressed_background Ui_components.Prop.pressed_background
+  |> add (resolved_color_opt style.pressed_background) Ui_components.Prop.pressed_background
   |> add style.hover_opacity Ui_components.Prop.hover_opacity
-  |> add style.hover_border_color Ui_components.Prop.hover_border
-  |> add style.hover_background Ui_components.Prop.hover_background
+  |> add (resolved_color_opt style.hover_border_color) Ui_components.Prop.hover_border
+  |> add (resolved_color_opt style.hover_background) Ui_components.Prop.hover_background
 
 let with_static_container_props ~shadow ~width_viewport ~height_viewport elem =
   match container_static_props ~shadow ~width_viewport ~height_viewport with
@@ -1240,10 +1245,10 @@ let sync_optional_prop ctx node prop encode value =
 
 let apply_container_interaction ctx node (style : container_interaction) =
   let open Lui_protocol in
-  sync_optional_prop ctx node HoverBackground Ui_components.Prop.hover_background style.hover_background;
-  sync_optional_prop ctx node HoverBorder Ui_components.Prop.hover_border style.hover_border_color;
+  sync_optional_prop ctx node HoverBackground Ui_components.Prop.hover_background (resolved_color_opt style.hover_background);
+  sync_optional_prop ctx node HoverBorder Ui_components.Prop.hover_border (resolved_color_opt style.hover_border_color);
   sync_optional_prop ctx node HoverOpacity Ui_components.Prop.hover_opacity style.hover_opacity;
-  sync_optional_prop ctx node PressedBackground Ui_components.Prop.pressed_background style.pressed_background;
+  sync_optional_prop ctx node PressedBackground Ui_components.Prop.pressed_background (resolved_color_opt style.pressed_background);
   sync_optional_prop ctx node PressedOpacity Ui_components.Prop.pressed_opacity style.pressed_opacity;
   sync_optional_prop ctx node Cursor Ui_components.Prop.cursor style.cursor
 
@@ -1311,7 +1316,7 @@ let render_inline_runs render_child runs =
           ?font_weight:(if bold then Some 700 else None)
           ?font_style:(if italic then Some `italic else None)
           ?text_decoration:(if strikethrough then Some "line-through" else None)
-          ?background
+          ?background:(resolved_color_opt background)
           ?corner_radius:(if background <> None then Some 2 else None)
           []
     | Inline_link { text = label; badge; target } ->
@@ -1738,7 +1743,7 @@ let rec render_node_in scope_path ~zoom ?navigation_deadline ?(sidebar = false) 
       text
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Text text) -> text.content | _ -> content) tree_s)
-        ?font_size ?font_weight:style.weight ?line_height ?foreground:style.color ?font_family
+        ?font_size ?font_weight:style.weight ?line_height ?foreground:(resolved_color_opt style.color) ?font_family
         ?text_alignment:(text_align_of style.align)
         ?text_decoration ?white_space:(white_space_of style.white_space)
         ?line_clamp:style.max_lines ?text_overflow ?overflow
@@ -2080,7 +2085,7 @@ let rec render_node_in scope_path ~zoom ?navigation_deadline ?(sidebar = false) 
       in
       with_container_interaction_signal ~extract tree_s
         (with_static_container_props ~shadow ~width_viewport ~height_viewport
-           (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+           (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
               (render_container_children `Column children)))
@@ -2105,7 +2110,7 @@ let rec render_node_in scope_path ~zoom ?navigation_deadline ?(sidebar = false) 
       in
       with_container_interaction_signal ~extract tree_s
         (with_static_container_props ~shadow ~width_viewport ~height_viewport
-           (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+           (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
               ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
@@ -2386,7 +2391,7 @@ let rec render_node_in scope_path ~zoom ?navigation_deadline ?(sidebar = false) 
                         "plugin-canvas-layer" compile_canvas_layer)) ]
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in
-        match background, wheel_key with
+        match resolved_color_opt background, wheel_key with
         | Some background, Some key ->
             canvas_container ?plugin_cursor ~key ~wheel_key:key ~background ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | Some background, None ->
@@ -2427,7 +2432,7 @@ let render dispatch node =
         let text_overflow = if style.ellipsis then Some `ellipsis else None in
         let overflow = if style.ellipsis then Some `hidden else None in
         text ~value:content ?font_size ?font_weight:style.weight ?line_height
-          ?foreground:style.color ?font_family
+          ?foreground:(resolved_color_opt style.color) ?font_family
           ?text_alignment:(text_align_of style.align)
           ?text_decoration ?white_space:(white_space_of style.white_space)
           ?line_clamp:style.max_lines ?text_overflow ?overflow []
@@ -2571,7 +2576,7 @@ let render dispatch node =
         with_container_props ~shadow ~width_viewport ~height_viewport
           ~hover_background ~hover_border_color ~hover_opacity
           ~pressed_background ~pressed_opacity ~cursor
-          (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+          (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
              ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
              (List.map static (Array.to_list children)))
@@ -2582,7 +2587,7 @@ let render dispatch node =
         with_container_props ~shadow ~width_viewport ~height_viewport
           ~hover_background ~hover_border_color ~hover_opacity
           ~pressed_background ~pressed_opacity ~cursor
-          (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+          (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background:(resolved_color_opt background) ?border_color:(resolved_color_opt border_color)
              ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
              ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
              ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
@@ -2621,7 +2626,7 @@ let render dispatch node =
           |> List.concat
         in
         let plugin_cursor = Option.map canvas_cursor_name cursor in
-        (match background with
+        (match resolved_color_opt background with
          | Some background -> canvas_container ?plugin_cursor ~background rendered
          | None -> canvas_container ?plugin_cursor rendered)
     | Rich_text { runs } -> render_inline_runs static runs

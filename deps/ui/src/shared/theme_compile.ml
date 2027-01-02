@@ -467,14 +467,21 @@ let compile_mode mode document tree =
     }
   in
   let palette = ref [] in
+  let lui_overrides = ref [] in
   let palette_color token name =
     match color_opt token with
     | Some color -> palette := add_color_override !palette name color
     | None -> ()
   in
-  let palette_channel token name =
+  (* Keep HSL channel variables for existing callers that add slash alpha
+     (e.g. hsl(var(--secondary) / 0.7)), while giving the paired --lui-*
+     semantic tokens full RGBA colors so translucent custom themes keep
+     their authored alpha. *)
+  let palette_semantic token name =
     match color_opt token with
-    | Some color -> palette := add_channel_override !palette name color
+    | Some color ->
+        palette := add_channel_override !palette ("--" ^ name) color;
+        lui_overrides := add_color_override !lui_overrides ("--lui-" ^ name) color
     | None -> ()
   in
   palette_color "colors.surface.canvas" "--ls-primary-background-color";
@@ -489,29 +496,29 @@ let compile_mode mode document tree =
      the semantic application background, so when a theme defines it the
      compiled generation overrides --lx-gray-01 as well. *)
   palette_color "colors.surface.canvas" "--lx-gray-01";
-  palette_channel "colors.surface.canvas" "--background";
+  palette_semantic "colors.surface.canvas" "background";
   palette_color "colors.surface.raised" "--ls-secondary-background-color";
-  palette_channel "colors.surface.raised" "--secondary";
+  palette_semantic "colors.surface.raised" "secondary";
   palette_color "colors.surface.sunken" "--ls-tertiary-background-color";
   palette_color "colors.surface.selected" "--ls-quaternary-background-color";
   palette_color "colors.surface.selected" "--ls-a-chosen-bg";
-  palette_channel "colors.surface.elevated" "--popover";
+  palette_semantic "colors.surface.elevated" "popover";
   palette_color "colors.text.primary" "--ls-primary-text-color";
-  palette_channel "colors.text.primary" "--foreground";
+  palette_semantic "colors.text.primary" "foreground";
   palette_color "colors.text.secondary" "--ls-secondary-text-color";
-  palette_channel "colors.text.secondary" "--muted-foreground";
+  palette_semantic "colors.text.secondary" "muted-foreground";
   palette_color "colors.text.title" "--ls-title-text-color";
   palette_color "colors.text.sidebar" "--ls-left-sidebar-text-color";
   palette_color "colors.border.primary" "--ls-border-color";
-  palette_channel "colors.border.primary" "--border";
+  palette_semantic "colors.border.primary" "border";
   palette_color "colors.border.secondary" "--ls-secondary-border-color";
   palette_color "colors.border.tertiary" "--ls-tertiary-border-color";
   palette_color "colors.border.guide" "--ls-guideline-color";
   palette_color "colors.border.focus" "--ls-focus-ring-color";
-  palette_channel "colors.border.focus" "--ring";
+  palette_semantic "colors.border.focus" "ring";
   palette_color "colors.accent.active" "--ls-active-primary-color";
-  palette_channel "colors.accent.primary" "--primary";
-  palette_channel "colors.accent.onAccent" "--primary-foreground";
+  palette_semantic "colors.accent.primary" "primary";
+  palette_semantic "colors.accent.onAccent" "primary-foreground";
   palette_color "colors.accent.primary" "--lx-accent-09";
   palette_color "colors.accent.primary" "--lx-accent-11";
   palette_color "colors.accent.hover" "--lx-accent-12";
@@ -678,6 +685,12 @@ let compile_mode mode document tree =
         | Some value -> Some (name, value)
         | None -> None)
   in
+  let lui_overrides = List.rev !lui_overrides in
+  let workspace_vars = Ui_theme.workspace_vars_for mode c in
+  let extra_vars = canonical @ lui_overrides @ workspace_vars @ opt_in_vars in
+  let base_vars =
+    List.filter (fun (name, _) -> not (List.mem_assoc name extra_vars)) base.vars
+  in
   Ok
     ( { base with
         colors = c
@@ -685,8 +698,7 @@ let compile_mode mode document tree =
       ; editor = e
       ; scene
       ; components = Ui_theme.components c
-      ; vars =
-          base.vars @ canonical @ Ui_theme.workspace_vars_for mode c @ opt_in_vars
+      ; vars = base_vars @ extra_vars
       ; palette_overrides = List.rev !palette
       } )
 

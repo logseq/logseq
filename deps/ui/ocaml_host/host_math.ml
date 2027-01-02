@@ -3,7 +3,7 @@
 
 module Lui_text = Host_platform.Text
 
-type ink = { r : int; g : int; b : int }
+type ink = Lui_scene.color
 
 let clamp255 v = max 0 (min 255 (int_of_float (v +. 0.5)))
 
@@ -25,14 +25,14 @@ let blend_pixel image x y r g b alpha =
           (clamp255 (out_a *. 255.)))
   end
 
-let fill_rect image ink x0 y0 x1 y1 =
+let fill_rect image (ink : ink) x0 y0 x1 y1 =
   for y = max 0 (int_of_float (Float.round y0)) to min (image.Image.height - 1) (int_of_float (Float.round y1) - 1) do
     for x = max 0 (int_of_float (Float.round x0)) to min (image.Image.width - 1) (int_of_float (Float.round x1) - 1) do
-      blend_pixel image x y ink.r ink.g ink.b 255
+      blend_pixel image x y ink.Lui_scene.r ink.g ink.b 255
     done
   done
 
-let draw_mask image ink baseline pen bitmap =
+let draw_mask image (ink : ink) baseline pen bitmap =
   let bytes_per_pixel = if bitmap.Lui_text.color then 4 else 1 in
   let stride = bitmap.Lui_text.w * bytes_per_pixel in
   for yy = 0 to bitmap.Lui_text.h - 1 do
@@ -46,7 +46,7 @@ let draw_mask image ink baseline pen bitmap =
               unpremultiply alpha (Bytes.get_uint8 bitmap.Lui_text.pixels (offset + index))
             in
             channel 0, channel 1, channel 2
-          else ink.r, ink.g, ink.b
+          else ink.Lui_scene.r, ink.g, ink.b
         in
         blend_pixel image (int_of_float pen + bitmap.Lui_text.left + xx)
           (int_of_float baseline + bitmap.Lui_text.top + yy) cr cg cb alpha
@@ -86,7 +86,7 @@ let xml_escape s =
     | c -> Buffer.add_char b c) s;
   Buffer.contents b
 
-let draw_svg image ink ~unit ~pad ~layout_height (item : Native_katex.svg_item) =
+let draw_svg image (ink : ink) ~unit ~pad ~layout_height (item : Native_katex.svg_item) =
   if Array.length item.Native_katex.view_box = 4 && item.paths <> [] && item.sw > 0. && item.sh > 0. then begin
     (* Round the edges so overlapping SVG slices cannot gain a pixel gap. *)
     let left = int_of_float (Float.round (pad +. (item.sx *. unit))) in
@@ -103,7 +103,7 @@ let draw_svg image ink ~unit ~pad ~layout_height (item : Native_katex.svg_item) 
     let source =
       Printf.sprintf
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"%g %g %g %g\" preserveAspectRatio=\"%s\" color=\"rgb(%d,%d,%d)\">%s</svg>"
-        width height vb.(0) vb.(1) vb.(2) vb.(3) item.preserve ink.r ink.g ink.b paths
+        width height vb.(0) vb.(1) vb.(2) vb.(3) item.preserve ink.Lui_scene.r ink.g ink.b paths
     in
     match Lui_svg.render source ~w:width ~h:height with
     | Error _ -> ()
@@ -124,17 +124,9 @@ let draw_svg image ink ~unit ~pad ~layout_height (item : Native_katex.svg_item) 
         done
   end
 
-let ink_of_hex value =
-  let digit c =
-    if c >= '0' && c <= '9' then Char.code c - Char.code '0'
-    else if c >= 'a' && c <= 'f' then 10 + Char.code c - Char.code 'a'
-    else if c >= 'A' && c <= 'F' then 10 + Char.code c - Char.code 'A'
-    else -1 in
-  if String.length value = 7 && value.[0] = '#' then
-    let pair index = (digit value.[index] * 16) + digit value.[index + 1] in
-    let r = pair 1 and g = pair 3 and b = pair 5 in
-    if r >= 0 && g >= 0 && b >= 0 then Some { r; g; b } else None
-  else None
+let default_ink ~dark =
+  if dark then Lui_scene.color 235 235 235 255
+  else Lui_scene.color 32 32 32 255
 
 (* The platform font cache belongs to the foreground. Capture masks here
    so the image worker only touches immutable inputs and its own raster. *)
@@ -144,37 +136,41 @@ let prepare ?ink ?(font_size = Native_katex.default_font_size) ~dark ~tex ~displ
     let pad = Native_katex.raster_pad in
     let width = int_of_float (Native_katex.raster_extent ~font_size layout.width) in
     let height = int_of_float (Native_katex.raster_extent ~font_size (layout.height +. layout.depth)) in
-    let ink = match Option.bind ink ink_of_hex with
-      | Some value -> value
-      | None -> if dark then { r = 235; g = 235; b = 235 } else { r = 32; g = 32; b = 32 } in
-    let commands = List.map (function
-      | Native_katex.Text value -> prepare_text ink ~unit ~pad ~layout_height:layout.height value
-      | Native_katex.Rule value ->
-          let x0 = pad +. (value.Native_katex.rx *. unit) in
-          let x1 = x0 +. (value.rw *. unit) in
-          let y1 = pad +. ((layout.height -. value.ry) *. unit) in
-          let y0 = y1 -. (value.rh *. unit) in
-          fun image -> fill_rect image ink x0 y0 x1 y1
-      | Native_katex.Svg value ->
-          fun image -> draw_svg image ink ~unit ~pad ~layout_height:layout.height value)
-      layout.items in
-    fun () ->
-      let image = Image.create_rgb ~alpha:true ~max_val:255 width height in
-      Image.fill_rgb ~alpha:0 image 0 0 0;
-      List.iter (fun draw -> draw image) commands;
-      let pixels = Bytes.create (4 * width * height) in
-      for y = 0 to height - 1 do
-        for x = 0 to width - 1 do
-          let offset = 4 * (y * width + x) in
-          Image.read_rgba image x y (fun r g b a ->
-            let channel c = (c * a + 127) / 255 in
-            Bytes.set_uint8 pixels offset (channel r);
-            Bytes.set_uint8 pixels (offset + 1) (channel g);
-            Bytes.set_uint8 pixels (offset + 2) (channel b);
-            Bytes.set_uint8 pixels (offset + 3) a)
-        done
-      done;
-      Lui_scene.new_image ~w:width ~h:height pixels)
+    let ink = Option.value ink ~default:(default_ink ~dark) in
+    let ink_alpha = max 0 (min 255 ink.Lui_scene.a) in
+    if ink_alpha = 0 then
+      fun () ->
+        Lui_scene.new_image ~w:width ~h:height (Bytes.make (4 * width * height) '\000')
+    else
+      let commands = List.map (function
+        | Native_katex.Text value -> prepare_text ink ~unit ~pad ~layout_height:layout.height value
+        | Native_katex.Rule value ->
+            let x0 = pad +. (value.Native_katex.rx *. unit) in
+            let x1 = x0 +. (value.rw *. unit) in
+            let y1 = pad +. ((layout.height -. value.ry) *. unit) in
+            let y0 = y1 -. (value.rh *. unit) in
+            fun image -> fill_rect image ink x0 y0 x1 y1
+        | Native_katex.Svg value ->
+            fun image -> draw_svg image ink ~unit ~pad ~layout_height:layout.height value)
+        layout.items in
+      fun () ->
+        let image = Image.create_rgb ~alpha:true ~max_val:255 width height in
+        Image.fill_rgb ~alpha:0 image 0 0 0;
+        List.iter (fun draw -> draw image) commands;
+        let pixels = Bytes.create (4 * width * height) in
+        for y = 0 to height - 1 do
+          for x = 0 to width - 1 do
+            let offset = 4 * (y * width + x) in
+            Image.read_rgba image x y (fun r g b a ->
+              let a = (a * ink_alpha + 127) / 255 in
+              let channel c = (c * a + 127) / 255 in
+              Bytes.set_uint8 pixels offset (channel r);
+              Bytes.set_uint8 pixels (offset + 1) (channel g);
+              Bytes.set_uint8 pixels (offset + 2) (channel b);
+              Bytes.set_uint8 pixels (offset + 3) a)
+          done
+        done;
+        Lui_scene.new_image ~w:width ~h:height pixels)
     (Native_katex.layout ~tex ~display)
 
 let pointer_hit ~store ~rect_of ~text_layout ~scale ~node ~x ~y =

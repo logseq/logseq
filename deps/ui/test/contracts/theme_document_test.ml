@@ -461,8 +461,126 @@ let test_transparent_scene_canvas () =
           check "no canvas bridge without a canvas token"
             (List.assoc_opt "--lx-gray-01" compiled.Theme_compile.light_snapshot.Ui_theme.palette_overrides = None))
 
+(* Regression: translucent portable theme surfaces (canvas, raised, elevated)
+   must preserve alpha through --lui-* semantic tokens while keeping HSL
+   channel format on --background/--secondary/--popover for callers that add
+   their own slash alpha. *)
+let test_translucent_semantic_surfaces () =
+  let document =
+    obj
+      [ "specVersion", num 1.
+      ; "appearance", str "adaptive"
+      ; "shared", obj
+          [ "colors", obj
+              [ "surface", obj
+                  [ "canvas", str "#00000000"
+                  ; "raised", str "#22334480"
+                  ; "elevated", str "#11223399"
+                  ]
+              ; "text", obj
+                  [ "primary", str "#eef0f2cc"
+                  ; "secondary", str "#99aabb80"
+                  ]
+              ; "border", obj
+                  [ "primary", str "#ffffff40"
+                  ; "focus", str "#4285f480"
+                  ]
+              ; "accent", obj
+                  [ "primary", str "#3366ffcc"
+                  ; "onAccent", str "#ffffffe6"
+                  ]
+              ]
+          ]
+      ]
+  in
+  let resolve_table mode (snapshot : Ui_theme.snapshot) =
+    let palette = Ui_theme.css_palette mode ~accent:"logseq" in
+    Ui_theme_vars.resolve_layers ~root:palette.root ~body:palette.body
+      ~application:palette.application
+      ~overrides:(snapshot.vars @ snapshot.palette_overrides)
+  in
+  let resolve_expr table expr =
+    Ui_theme_vars.substitute (fun name -> Hashtbl.find_opt table name) expr
+  in
+  match Theme_document.validate document with
+  | Error error ->
+      failwith ("translucent theme rejected: " ^ Theme_document.error_name error)
+  | Ok validated -> (
+      match Theme_compile.compile validated with
+      | Error error ->
+          failwith ("translucent theme compile failed: " ^ Theme_compile.error_name error)
+      | Ok compiled ->
+          List.iter
+            (fun (mode_name, mode, (snapshot : Ui_theme.snapshot)) ->
+              let table = resolve_table mode snapshot in
+              let check_semantic token expected =
+                let ref_expr = Option.get (Ui_theme.semantic_color_var token) in
+                check (mode_name ^ " semantic " ^ token ^ " preserves alpha")
+                  (resolve_expr table ref_expr = Some expected);
+                check (mode_name ^ " --color-" ^ token ^ " preserves alpha")
+                  (resolve_expr table ("var(--color-" ^ token ^ ")") = Some expected)
+              in
+              check_semantic "background" "#00000000";
+              check_semantic "secondary" "#22334480";
+              check_semantic "surface" "#22334480";
+              check_semantic "popover" "#11223399";
+              check_semantic "foreground" "#eef0f2cc";
+              check_semantic "surface-foreground" "#eef0f2cc";
+              check_semantic "muted-foreground" "#99aabb80";
+              check_semantic "border" "#ffffff40";
+              check_semantic "ring" "#4285f480";
+              check_semantic "primary" "#3366ffcc";
+              check_semantic "info" "#3366ffcc";
+              check_semantic "primary-foreground" "#ffffffe6";
+              check_semantic "info-foreground" "#ffffffe6";
+              (* HSL channel aliases remain valid for slash-alpha callers. *)
+              List.iter
+                (fun (channel, slash) ->
+                  let resolved = resolve_expr table ("hsl(var(" ^ channel ^ ") / " ^ slash ^ ")") in
+                  check (mode_name ^ " " ^ channel ^ " keeps HSL channel format for slash alpha")
+                    (match resolved with
+                     | Some value ->
+                         String.starts_with ~prefix:"hsl(" value
+                         && not (String.contains value '#')
+                         && String.contains value '%'
+                         && String.contains value '/'
+                     | None -> false))
+                [ "--background", "0.9"
+                ; "--secondary", "0.7"
+                ; "--popover", "0.5"
+                ; "--foreground", "0.8"
+                ; "--border", "0.6"
+                ];
+              (* Built-in snapshots retain channel aliases without custom overrides. *)
+              let builtin = Ui_theme.base_snapshot mode in
+              check (mode_name ^ " builtin popover keeps hsl channel alias")
+                (List.assoc_opt "--lui-popover" builtin.vars = Some "hsl(var(--popover))");
+              check (mode_name ^ " builtin secondary keeps hsl channel alias")
+                (List.assoc_opt "--lui-secondary" builtin.vars = Some "hsl(var(--secondary))");
+              (* Overridden --lui-* keys appear exactly once in snapshot.vars. *)
+              List.iter
+                (fun key ->
+                  let count =
+                    List.length (List.filter (fun (name, _) -> name = key) snapshot.vars)
+                  in
+                  check (mode_name ^ " unique var " ^ key) (count = 1))
+                [ "--lui-background"; "--lui-secondary"; "--lui-popover" ])
+            [ "light", Ui_theme.Light, compiled.light_snapshot
+            ; "dark", Ui_theme.Dark, compiled.dark_snapshot ]);
+  (* A sparse theme omitting surface.elevated keeps the built-in channel alias. *)
+  match Theme_document.validate valid_document with
+  | Error error -> failwith ("valid document rejected: " ^ Theme_document.error_name error)
+  | Ok validated -> (
+      match Theme_compile.compile validated with
+      | Error error -> failwith ("valid document compile failed: " ^ Theme_compile.error_name error)
+      | Ok compiled ->
+          check "sparse theme without surface.elevated keeps builtin popover alias"
+            (List.assoc_opt "--lui-popover" compiled.light_snapshot.vars
+             = Some "hsl(var(--popover))"))
+
 let () =
   test_transparent_scene_canvas ();
+  test_translucent_semantic_surfaces ();
   test_valid_merge ();
   test_malformed ();
   test_manifest_kind ();
