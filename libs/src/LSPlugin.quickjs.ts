@@ -573,6 +573,65 @@ export type TabListProps = ShortcutDockProps & {
   onReorder?: (id: string, targetId: string) => unknown
 }
 
+export type SelectOption = {
+  /** Unique nonempty option identifier (at most 256 UTF-8 bytes). */
+  readonly value: string
+  readonly label: string
+  /** Optional lowercase app icon name (e.g. 'flag'). */
+  readonly icon?: string
+  readonly disabled?: boolean
+}
+
+export type SelectProps = {
+  /** Selected option value, or null when unset. */
+  value?: string | null | StateRef<string> | StateRef<string | null>
+  placeholder?: ReactiveValue<string>
+  label?: ReactiveValue<string>
+  disabled?: ReactiveValue<boolean>
+  options: readonly SelectOption[]
+  onChange: (event: { readonly value: string }) => unknown
+}
+
+export type PopoverSide = 'above' | 'below' | 'left' | 'right'
+export type PopoverAlign = 'start' | 'center' | 'end'
+
+export type PopoverProps = {
+  open: ReactiveValue<boolean>
+  /** Preferred side relative to the trigger (default 'below'). */
+  side?: ReactiveValue<PopoverSide>
+  /** Cross-axis alignment relative to the trigger (default 'start'). */
+  align?: ReactiveValue<PopoverAlign>
+  /** Gap in logical pixels from the trigger edge (0..64, default 4). */
+  offset?: ReactiveValue<number>
+  trigger: UiTree
+  content: UiTree
+  onDismiss: () => unknown
+}
+
+export type SplitCommonProps = {
+  /** Gap in logical pixels between panes (0..64, default 4). */
+  gap?: ReactiveValue<number>
+  label?: ReactiveValue<string>
+  first: UiTree
+  second: UiTree
+}
+
+export type SplitFractionProps = SplitCommonProps & {
+  /** First pane share of available width (0.05..0.95, default 0.5). Mutually exclusive with firstWidth. */
+  fraction?: ReactiveValue<number>
+  firstWidth?: never
+  onResize?: (event: { readonly fraction: number }) => unknown
+}
+
+export type SplitFirstWidthProps = SplitCommonProps & {
+  /** First pane fixed width in integer logical pixels (40..4096). Mutually exclusive with fraction. */
+  firstWidth: ReactiveValue<number>
+  fraction?: never
+  onResize?: (event: { readonly firstWidth: number }) => unknown
+}
+
+export type SplitProps = SplitFractionProps | SplitFirstWidthProps
+
 export type UiTree = { readonly type: string; readonly [key: string]: unknown }
 export type UiCanvasChild = {
   readonly type: 'node' | 'path'
@@ -1500,7 +1559,7 @@ function frozenNode(kind: string, props: UiProps): UiTree {
   return Object.freeze({ type: kind, ...props }) as UiTree
 }
 
-function isStateRef(value: unknown): boolean {
+function isStateRef(value: unknown): value is StateRef<unknown> {
   return typeof value === 'object' && value !== null && stateRefs.has(value)
 }
 
@@ -1530,6 +1589,18 @@ const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'ma
   'height', 'minHeight', 'maxHeight', 'widthViewport', 'heightViewport', 'grow', 'shrink', 'flexBasis', 'children']
 const rowKeys = [...stackKeys, 'flexWrap']
 const columnKeys = [...stackKeys, 'layout']
+
+function isUiTree(value: unknown): value is UiTree {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    typeof (value as { type?: unknown }).type === 'string'
+  )
+}
+
+const popoverSides = ['above', 'below', 'left', 'right'] as const
+const popoverAligns = ['start', 'center', 'end'] as const
 
 function stack(kind: 'row' | 'column', props: ColumnProps | RowProps | UiTree[], children?: UiTree[]): UiTree {
   if (Array.isArray(props)) return frozenNode(kind, { children: props })
@@ -1711,6 +1782,121 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['checked', 'label', 'onToggle'])
     if (typeof props.onToggle !== 'function') failure('Invalid_request')
     return frozenNode('checkbox', props as UiProps)
+  },
+  /** Single-choice dropdown backed by the host select and anchored menu controls. */
+  select(props: SelectProps): UiTree {
+    checkedKeys(props as UiProps, ['value', 'placeholder', 'label', 'disabled', 'options', 'onChange'])
+    if (typeof props.onChange !== 'function') failure('Invalid_request')
+    if (
+      props.value !== undefined &&
+      props.value !== null &&
+      typeof props.value !== 'string' &&
+      !isStateRef(props.value)
+    )
+      failure('Invalid_request')
+    if (
+      props.placeholder !== undefined &&
+      typeof props.placeholder !== 'string' &&
+      !isStateRef(props.placeholder)
+    )
+      failure('Invalid_request')
+    if (
+      props.label !== undefined &&
+      typeof props.label !== 'string' &&
+      !isStateRef(props.label)
+    )
+      failure('Invalid_request')
+    if (
+      props.disabled !== undefined &&
+      typeof props.disabled !== 'boolean' &&
+      !isStateRef(props.disabled)
+    )
+      failure('Invalid_request')
+    if (!Array.isArray(props.options)) failure('Invalid_request')
+    if (props.options.length > 256)
+      throw new PluginError('Resource_limit', 'select accepts at most 256 options')
+    const seen = new Set<string>()
+    const options = props.options.map((option, index) => {
+      const path = 'select.options[' + index + ']'
+      if (!option || typeof option !== 'object' || Array.isArray(option))
+        failure('Invalid_request')
+      checkedKeys(option as UiProps, ['value', 'label', 'icon', 'disabled'])
+      const { value, label, icon, disabled } = option
+      if (typeof value !== 'string' || !value || bytes(value) > 256 || seen.has(value))
+        throw new PluginError('Invalid_request', path + '.value must be a unique nonempty string of at most 256 bytes')
+      if (typeof label !== 'string' || !label)
+        throw new PluginError('Invalid_request', path + '.label must be a nonempty string')
+      if (icon !== undefined && (typeof icon !== 'string' || !/^[a-z0-9-]{1,64}$/.test(icon)))
+        throw new PluginError('Invalid_request', path + '.icon must be a lowercase app icon name')
+      if (disabled !== undefined && typeof disabled !== 'boolean')
+        throw new PluginError('Invalid_request', path + '.disabled must be a boolean')
+      seen.add(value)
+      const normalized: Record<string, unknown> = { value, label }
+      if (icon !== undefined) normalized.icon = icon
+      if (disabled !== undefined) normalized.disabled = disabled
+      return Object.freeze(normalized)
+    })
+    return frozenNode('select', { ...(props as UiProps), options })
+  },
+  /** Pane-local floating overlay anchored to its trigger without remounting the trigger on toggle. */
+  popover(props: PopoverProps): UiTree {
+    checkedKeys(props as UiProps, ['open', 'side', 'align', 'offset', 'trigger', 'content', 'onDismiss'])
+    if (typeof props.open !== 'boolean' && !isStateRef(props.open))
+      failure('Invalid_request')
+    if (
+      props.side !== undefined &&
+      !isStateRef(props.side) &&
+      (typeof props.side !== 'string' || !(popoverSides as readonly string[]).includes(props.side))
+    )
+      failure('Invalid_request')
+    if (
+      props.align !== undefined &&
+      !isStateRef(props.align) &&
+      (typeof props.align !== 'string' || !(popoverAligns as readonly string[]).includes(props.align))
+    )
+      failure('Invalid_request')
+    if (
+      props.offset !== undefined &&
+      !isStateRef(props.offset) &&
+      (typeof props.offset !== 'number' || !Number.isFinite(props.offset) || props.offset < 0 || props.offset > 64)
+    )
+      failure('Invalid_request')
+    if (!isUiTree(props.trigger) || !isUiTree(props.content))
+      failure('Invalid_request')
+    if (typeof props.onDismiss !== 'function') failure('Invalid_request')
+    return frozenNode('popover', props as UiProps)
+  },
+  /** Resizable two-pane split container sized by either fraction (0.05..0.95) or firstWidth (40..4096 px). */
+  split(props: SplitProps): UiTree {
+    checkedKeys(props as UiProps, ['fraction', 'firstWidth', 'gap', 'label', 'first', 'second', 'onResize'])
+    const raw = props as UiProps
+    if (raw.fraction !== undefined && raw.firstWidth !== undefined)
+      throw new PluginError('Invalid_request', 'split.fraction and split.firstWidth are mutually exclusive')
+    if (
+      raw.fraction !== undefined &&
+      !isStateRef(raw.fraction) &&
+      (typeof raw.fraction !== 'number' || !Number.isFinite(raw.fraction) || raw.fraction < 0.05 || raw.fraction > 0.95)
+    )
+      failure('Invalid_request')
+    if (
+      raw.firstWidth !== undefined &&
+      !isStateRef(raw.firstWidth) &&
+      (typeof raw.firstWidth !== 'number' || !Number.isInteger(raw.firstWidth) || raw.firstWidth < 40 || raw.firstWidth > 4096)
+    )
+      failure('Invalid_request')
+    if (
+      raw.gap !== undefined &&
+      !isStateRef(raw.gap) &&
+      (typeof raw.gap !== 'number' || !Number.isInteger(raw.gap) || raw.gap < 0 || raw.gap > 64)
+    )
+      failure('Invalid_request')
+    if (raw.label !== undefined && typeof raw.label !== 'string' && !isStateRef(raw.label))
+      failure('Invalid_request')
+    if (!isUiTree(raw.first) || !isUiTree(raw.second))
+      failure('Invalid_request')
+    if (raw.onResize !== undefined && typeof raw.onResize !== 'function')
+      failure('Invalid_request')
+    return frozenNode('split', raw)
   },
   link(props: { label: unknown; url: unknown }): UiTree {
     checkedKeys(props as UiProps, ['label', 'url'])

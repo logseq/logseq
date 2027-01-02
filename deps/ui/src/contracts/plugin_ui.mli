@@ -49,6 +49,15 @@ type navigation = {
   on_close : callback_ref option;
   on_reorder : callback_ref option;
 }
+type select_option = {
+  opt_value : string;
+  opt_label : string;
+  opt_icon : string option;
+  opt_disabled : bool;
+}
+type popover_side = Popover_above | Popover_below | Popover_left | Popover_right
+type popover_align = Popover_start | Popover_center | Popover_end
+type split_sizing = Split_fraction of float | Split_first_width of int
 
 type node =
     Text of { content : string; style : text_style; }
@@ -62,6 +71,31 @@ type node =
       on_change : callback_ref; on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }
+  | Select of {
+      value : string option;
+      placeholder : string;
+      label : string option;
+      disabled : bool;
+      options : select_option array;
+      on_change : callback_ref;
+    }
+  | Popover of {
+      open_ : bool;
+      side : popover_side;
+      align : popover_align;
+      offset : float;
+      trigger : node;
+      content : node;
+      on_dismiss : callback_ref;
+    }
+  | Split of {
+      sizing : split_sizing;
+      gap : int;
+      label : string option;
+      first : node;
+      second : node;
+      on_resize : callback_ref option;
+    }
   | Link of { label : string; url_target : string; }
   | Image of { image_source : string; image_allow_private : bool;
       alt : string; width : int option; height : int option;
