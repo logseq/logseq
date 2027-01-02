@@ -369,6 +369,47 @@ def windows_webp_dir():
     return sdk
 
 
+CLI_RUNTIME_FILES = (
+    "logseq-cli.js",
+    "db-worker-node.js",
+    "db-worker-node-assets.json",
+)
+CLI_SKILL = Path(".agents/skills/logseq-cli/SKILL.md")
+
+
+def cli_runtime_files(source):
+    source = Path(source)
+    if not source.is_dir():
+        raise ValueError(f"CLI runtime directory does not exist: {source}")
+    for relative in CLI_RUNTIME_FILES:
+        path = source / relative
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"CLI runtime is missing required file: {relative}")
+    manifest_path = source / "db-worker-node-assets.json"
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Invalid CLI runtime asset manifest: {error}") from error
+    if manifest != {"assets": []}:
+        raise ValueError('CLI runtime asset manifest must be {"assets": []}')
+    if (ROOT / CLI_SKILL).is_symlink() or not (ROOT / CLI_SKILL).is_file():
+        raise ValueError(f"Missing CLI skill from checkout: {CLI_SKILL.as_posix()}")
+    return (*CLI_RUNTIME_FILES, CLI_SKILL.as_posix())
+
+
+def stage_cli_runtime(source, destination):
+    source = Path(source)
+    destination = Path(destination)
+    cli_runtime_files(source)
+    destination.mkdir(parents=True, exist_ok=False)
+    for relative in CLI_RUNTIME_FILES:
+        shutil.copy2(source / relative, destination / relative)
+    skill = destination / CLI_SKILL
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(ROOT / CLI_SKILL, skill)
+    return destination
+
+
 def dune_build(project, targets, environment, build_dir, jobs=None):
     arguments = ["opam", "exec", "--", "dune", "build", "--profile", "release"]
     if jobs is not None:
@@ -478,15 +519,19 @@ def lui_sdk(lui_source, environment, build_root, workspace):
 
 
 def build(output, lui_source=None, build_root=None, identity=None, extra_host_targets=(), parallel=False,
-          workspace_lui=False):
+          workspace_lui=False, cli_runtime=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
     if identity and sys.platform != "darwin":
         raise ValueError("A code signing identity is supported only on macOS")
+    if cli_runtime is not None:
+        cli_runtime = Path(cli_runtime)
+        cli_runtime_files(cli_runtime)
     windows = sys.platform == "win32"
     if build_root is not None:
         build_root = build_root.resolve()
         build_root.mkdir(parents=True, exist_ok=True)
+    run("node", ROOT / "scripts/core-plugins.mjs")
     build_environment = os.environ.copy()
     sdl_dir = None
     if windows:
@@ -551,6 +596,8 @@ def build(output, lui_source=None, build_root=None, identity=None, extra_host_ta
         for source, name in [(HERE.parent / "assets/fonts", "fonts"),
                              (ROOT / "resources/img", "img"), (ROOT / "resources/dicts", "dicts")]:
             shutil.copytree(source, resources / name)
+        if cli_runtime is not None:
+            stage_cli_runtime(cli_runtime, resources / "cli")
         info = {"backend": "experimental-ocaml-native", "experimental": True,
                 "database": "native-sqlite",
                 "window_runtime": "SDL3",
@@ -685,6 +732,8 @@ def main():
     parser.add_argument("--parallel", action="store_true", help="Build the database worker and host concurrently")
     parser.add_argument("--host-target", action="append", default=[],
                         help="Build an additional UI target in the native host invocation")
+    parser.add_argument("--cli-runtime", type=Path,
+                        help="Stage the portable CLI runtime directory into Resources/cli")
     parser.add_argument("--output", type=Path, default=HERE.parent / "_build/native-experimental")
     parser.add_argument("--identity", default=os.environ.get("LOGSEQ_MACOS_SIGNING_IDENTITY"),
                         help="macOS signing identity (defaults to LOGSEQ_MACOS_SIGNING_IDENTITY)")
@@ -695,7 +744,8 @@ def main():
         print(windows_sdl_pkg_config(windows_sdl_dir()).as_posix(), end="")
         return
     build(options.output, options.lui_source, options.build_root, identity=options.identity,
-          extra_host_targets=options.host_target, parallel=options.parallel, workspace_lui=options.workspace_lui)
+          extra_host_targets=options.host_target, parallel=options.parallel, workspace_lui=options.workspace_lui,
+          cli_runtime=options.cli_runtime)
 
 
 if __name__ == "__main__":

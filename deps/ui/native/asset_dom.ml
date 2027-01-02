@@ -1132,16 +1132,16 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
     ~plugin_media:true ()
 
 let pdf_requires_browser uuid url =
-  let file = uuid ^ ".pdf" in
-  http_media_url url &&
-  not (String.ends_with ~suffix:("/" ^ file) (Uri.path (Uri.of_string url))
-       && local_asset_exists (Runtime.repo ()) file)
+  http_media_url url && not (Pdf_assets.matches_web_pdf uuid url)
 
 let open_pdf_asset ?(shift = false) ~uuid ~ext ~(b : Model.block) mod_click =
   match b.block_asset_url with
   | Some url when pdf_requires_browser uuid url -> Plugin_slots.open_link ~shift url
+  | Some url when shift && mod_click && http_media_url url
+                  && not (local_asset_exists (Runtime.repo ()) (uuid ^ "." ^ ext)) ->
+      Pdf_assets.open_pdf_file ~shift ~uuid ~ext ~b
   | _ when mod_click -> Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
-  | _ -> Pdf_assets.open_pdf_file ~uuid ~ext ~b
+  | _ -> Pdf_assets.open_pdf_file ~shift ~uuid ~ext ~b
 
 let gallery_media_dimensions ~width ~height (block : Model.block) is_video =
   if not is_video then min width (media_width block false), min height 40

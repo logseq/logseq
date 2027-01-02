@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Lui_protocol
 
 let check message condition = if not condition then failwith message
@@ -51,6 +53,14 @@ let () =
     (Ime.current session ~focused:13 = None);
   feed (`Commit "很好");
   check "IME commit clears the preview" (current () = None);
+  List.iter (fun marked ->
+    feed (`Editing (marked, 0, 0));
+    let preview = Option.get (current ()) in
+    check "Unicode preedit retains the marked text and starting cursor"
+      (preview.marked_text = marked && preview.cursor = 0);
+    feed (`Commit marked);
+    check "Unicode commit clears the preview" (current () = None))
+    [U.jamo; U.rare_nfd_emoji; (U.rtl_spaced ^ " " ^ U.devanagari ^ " " ^ U.un_flag)];
   feed (`Editing ("hen", 3, 0));
   feed (`Editing ("", 0, 0));
   check "Empty preedit clears marked text" (current () = None);

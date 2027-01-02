@@ -107,8 +107,11 @@ external native_close_menu_keys : bool -> bool -> unit
    close/fullscreen on the key window. *)
 external native_app_op : int -> unit = "logseq_native_app_op"
 
-let log fmt = Printf.printf (fmt ^^ "\n%!")
-let warn fmt = Printf.eprintf (fmt ^^ "\n%!")
+let log fmt =
+  Printf.ksprintf (fun message ->
+    Printf.printf "%s\n%!" message;
+    Native_diagnostics.append message) fmt
+let warn fmt = Printf.ksprintf Native_diagnostics.error fmt
 
 let desktop_server_control =
   Native_server_control.init ~loopback:Native_plugins.loopback
@@ -1487,14 +1490,7 @@ let () =
        Sys.set_signal Sys.sigusr1
          (Sys.Signal_handle (fun _ -> Atomic.set dump_tree_flag true))
    with _ -> ());
-  if !debug then begin
-    match Host_requests.debug_log_path () with
-    | Some log_path -> (
-        match open_out_gen [Open_creat; Open_append] 0o600 log_path with
-        | oc -> log_oc := Some oc
-        | exception _ -> ())
-    | None -> ()
-  end;
+  if !debug then log_oc := Native_diagnostics.open_log ();
   Printf.eprintf "Logseq OCaml native backend (experimental)\n%!";
   let app_name =
     match Sys.getenv_opt "LOGSEQ_NATIVE_APP_NAME" with
@@ -1548,6 +1544,34 @@ let () =
             Toast.error (I18n.t "ui/save-changes-error"));
       window = Boot.Main && not (Pdf.popout_mode ()) && not (get ())
     end in
+  let cli_platform =
+    if Host_platform.is_macos then Cli_install.Macos
+    else if Sys.win32 then Cli_install.Windows
+    else Cli_install.Linux
+  in
+  let settings_cli_platform =
+    match cli_platform with
+    | Cli_install.Macos -> Settings_page.Macos
+    | Cli_install.Linux -> Settings_page.Linux
+    | Cli_install.Windows -> Settings_page.Windows
+  in
+  Settings_page.install_cli
+    {
+      Settings_page.platform = settings_cli_platform;
+      install =
+        (fun () ->
+          match Sys.getenv_opt "LOGSEQ_NATIVE_ASSET_DIR" with
+          | Some "" -> `Bundle_missing
+          | _ ->
+              let home =
+                match cli_platform with
+                | Cli_install.Windows -> Sys.getenv_opt "USERPROFILE"
+                | Cli_install.Macos | Cli_install.Linux -> Sys.getenv_opt "HOME"
+              in
+              Cli_install.install ~platform:cli_platform
+                { Cli_install.home = home;
+                  cli_dir = Platform_native.asset_path "cli" });
+    };
   let windows_caption = custom_titlebar && Sys.win32 in
   let caption_pixels = ref (0, 0, false) in
   if custom_titlebar then
@@ -1671,7 +1695,7 @@ let () =
      the init patches are applied. *)
   let moved_row = ref None in
   Lazy_children.enable_windowed_rows ~before_move:(fun node -> moved_row := node);
-  Pdf.needs_password := Host_pdf.needs_password;
+  Pdf.prepare_document := Host_pdf.prepare_document;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
   let initialize () =
     Virt_list.enable_table_windows ();
@@ -1966,7 +1990,7 @@ let () =
         Scroll_raster.render ~workers:raster_workers tiles previous ~dy
           ~phase:(Native_window.scroll_phase bands) scene ~emit;
         let raster_done = perf_s () in
-        Native_window.software_present id;
+        Native_window.software_present ~overlays:!Pane_driver_host.overlays id;
         let presented = perf_s () in
         Renderer_metrics.record_phase metrics Raster ((raster_done -. started -. !upload_seconds) *. 1000.);
         Renderer_metrics.record_phase metrics Surface_upload (!upload_seconds *. 1000.);
@@ -4015,6 +4039,7 @@ let () =
         Input.Wheel_mods (dx, dy, mods)
     | input -> input
   in
+  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let handle_input_without_scrollbar input =
     (match input with
      | Input.Button_down (_, _, Input.Left, _, _) ->
@@ -4068,6 +4093,7 @@ let () =
       let terminal_owned, terminal_actions =
         if Ui.open_menu ui <> 0 || Ui.overlay_top ui <> 0 then false, [] else
         Host_terminal.handle_input store ~scale:!scale_cell
+          ~motion_mods:(Native_window.current_modifiers input_state)
           ~drop:(fun ~x ~y text -> ignore (pane_drop ~x ~y (`Text (text, None))))
           ~rect_of:shifted_rect
           ~hit_path:(fun ~x ~y -> hit_path ~spatial:(spatial_index ()) store rects ~x ~y)
@@ -4842,7 +4868,6 @@ let () =
   (* DOM `buttons` bitmask: 1 primary, 2 secondary, 4 auxiliary. SDL
      button numbers are 1 left, 2 middle, 3 right while DOM is 0 left,
      1 middle, 2 right — map through Input.mouse_button. *)
-  let input_state = Native_window.input_state ~keymod:(Sdl.get_mod_state ()) ~mac:Host_platform.is_macos in
   let dom_buttons = ref 0 in
   (* DOM button delivery can be owned by an editor, media control, terminal,
      PDF, webview or another component. Keep the pre-dispatch button mask
@@ -6227,7 +6252,7 @@ let () =
           rect_of = shifted_layout_rect; scale = (fun () -> !scale_cell);
           color = (fun _ -> Option.value ~default:(Lui_scene.color 255 255 255 255)
             (Theme_vars.color_of "var(--ls-primary-background-color, background)"));
-          request_frame = (fun () -> host_req_repaint := true); now = perf_s;
+          composite = use_cocoa; request_frame = (fun () -> host_req_repaint := true); now = perf_s;
           snap_layout = (fun () ->
             Option.iter (fun host -> Lui_host.set_reduced_motion host true) !host_cell) };
   Platform_native.document_restart := Some restart_renderer;
@@ -10096,7 +10121,12 @@ let () =
           else if mac_main_window then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
-        frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
+        (* An early wakeup can cross the deadline after the render check.
+           Keep that pane frame due until we actually get to paint it. *)
+        if use_cocoa && pane_motion && Pane_driver_host.just_landed () then
+          frame_deadline := now
+        else if not (use_cocoa && pane_motion && not frame_due && not input_frame_due) then
+          frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
         let remaining = !frame_deadline -. now in
         (* Process mailbox and input wakeups immediately, retaining the current
            display deadline so bursts coalesce into one layout and paint. *)
@@ -10107,7 +10137,7 @@ let () =
             (* Cocoa scroll work arrives from both SDL and the app mailbox.
                Bound the wait during a wheel burst while preserving the
                deadline for unsolicited paints and the normal idle sleep. *)
-            if (use_cocoa && !fast_scroll) || (can_present && pending_input_presentation ()) then 1
+            if (use_cocoa && (!fast_scroll || pane_motion)) || (can_present && pending_input_presentation ()) then 1
             else max 1 (int_of_float (ceil (remaining *. 1000.))) in
           ignore (wait_event_timeout timeout)
         end

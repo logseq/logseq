@@ -191,8 +191,28 @@ let title_of_range payload ~start ~stop ~exclude_ranges ~level ~heading =
   Unicode.trim text
   |> normalize_block_refs
 
+(* Leading complete blank lines carry no content. Leave the common
+   non-blank first line untouched, including any indentation. *)
+let strip_leading_blank_lines text =
+  let length = String.length text in
+  let rec blank_line_end index =
+    if index >= length then -1
+    else
+      match text.[index] with
+      | ' ' | '\t' -> blank_line_end (index + 1)
+      | '\n' -> index + 1
+      | '\r' when index + 1 < length && text.[index + 1] = '\n' -> index + 2
+      | _ -> -1
+  in
+  let rec skip index =
+    let next = blank_line_end index in
+    if next < 0 then index else skip next
+  in
+  let start = skip 0 in
+  if start = 0 then text else String.sub text start (length - start)
+
 let of_markdown text =
-  let text = Gp_utf8.strip_bom text in
+  let text = strip_leading_blank_lines (Gp_utf8.strip_bom text) in
   let payload = Gp_utf8.encode text in
   let text_length = max_int in
   let items =

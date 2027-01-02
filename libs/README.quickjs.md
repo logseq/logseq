@@ -816,6 +816,12 @@ permissions. Approving a shell, interpreter or terminal input can grant code
 execution. Only approve trusted bundles and narrowly scoped commands.
 
 - `await logseq.App.onInterval(ms, tick)` returns an async unsubscribe function. Use 500 through 60000 milliseconds. Each plugin can hold four intervals.
+- `await logseq.Terminal.open(name, args)` opens an interactive desktop
+  Terminal pane with Layout and Terminal enabled. The command rule requires
+  a separate `terminalArgs` array of argument templates, for example
+  `[["attach", "--", "$id"]]`. The executable inherits the desktop environment.
+  The user owns the pane after launch. Closing the calling plugin leaves it open.
+  Restoring a layout never replays commands.
 - `await logseq.Process.exec(name, args)` returns `{stdout, stderr, code}`.
   The deadline is eight seconds with up to 24 KiB per output stream.
 - `await logseq.Process.spawn(name, args, {onStdout, onStderr, onExit, onError})`

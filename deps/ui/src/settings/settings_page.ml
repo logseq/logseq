@@ -94,6 +94,25 @@ let file_row ~key ~label ~button file =
 let titlebar = ref None
 let install_titlebar ~get ~set = titlebar := Some (get, set)
 
+type cli_platform = Macos | Linux | Windows
+
+type cli_install_result =
+  [ `Installed of string
+  | `Bundle_missing
+  | `App_translocated
+  | `Conflict of string
+  | `Write_failed of string ]
+
+type cli_installer = {
+  platform : cli_platform;
+  install : unit -> cli_install_result;
+}
+
+type cli_feedback_kind = Cli_success | Cli_error
+
+let cli_installer : cli_installer option ref = ref None
+let install_cli service = cli_installer := Some service
+
 let general_pane ctx =
   column ~key:"pane-general" ~style_class:"panel-wrap" ~gap:18 ~min_width:0
     [ C.group ~key:"about" ([version_row (); language_row ctx] @
@@ -251,7 +270,7 @@ let storage_url key default =
       if String.trim v = "" then default else v
   | None -> default
 
-let advanced_pane () =
+let advanced_pane ctx =
   panel ~key:"pane-advanced"
     [ (match !updater with
        | None -> Logseq_el.fragment []
@@ -282,6 +301,64 @@ let advanced_pane () =
               ~on_open:(fun () -> Dialogs_state.open_ "publish-server")
           ]
         ()
+    ; (match !cli_installer with
+       | None -> Logseq_el.fragment []
+       | Some service ->
+           let feedback =
+             Signal.state ctx.Lui_ui.ui_scheduler
+               (None : (cli_feedback_kind * string) option)
+           in
+           let set_feedback kind message =
+             Runtime.signal_set feedback (Some (kind, message))
+           in
+           let install () =
+             match service.install () with
+             | `Installed path ->
+                 set_feedback Cli_success
+                   (T.tf "settings.advanced/install-cli-success" [ path ])
+             | `Bundle_missing ->
+                 set_feedback Cli_error
+                   (T.t "settings.advanced/install-cli-bundle-error")
+             | `App_translocated ->
+                 set_feedback Cli_error
+                   (T.t "settings.advanced/install-cli-translocated-error")
+             | `Conflict path ->
+                 set_feedback Cli_error
+                   (T.tf "settings.advanced/install-cli-conflict-error" [ path ])
+             | `Write_failed path ->
+                 set_feedback Cli_error
+                   (T.tf "settings.advanced/install-cli-write-error" [ path ])
+           in
+           let description =
+             match service.platform with
+             | Macos -> T.t "settings.advanced/install-cli-desc-macos"
+             | Linux -> T.t "settings.advanced/install-cli-desc-linux"
+             | Windows -> T.t "settings.advanced/install-cli-desc-windows"
+           in
+           Ui_components.form_row ~key:"cli"
+             ~label:(Ui_components.form_label ~key:"cli-l"
+               ~text:(T.t "settings.advanced/command-line-interface") ())
+             ~detail:
+               [ Ui_components.form_desc ~key:"cli-desc" ~value:description
+               ; reactive (function
+                   | None -> spacer ~key:"cli-status-empty" []
+                   | Some (kind, message) ->
+                       text ~key:"cli-status" ~font_size:"0.8125rem"
+                         ~line_height:"1.125rem" ~min_width:0
+                         ~white_space:`pre_line
+                         ~foreground:(match kind with
+                           | Cli_success -> Ui_theme.Semantic.success
+                           | Cli_error -> Ui_theme.Semantic.danger_text)
+                         ~data_attrs:[ ("role", "status"); ("aria-live", "polite") ]
+                         ~value:message [])
+                   (Signal.value feedback) ]
+             ~control:
+               (Ui_components.button ~key:"cli-install"
+                  ~variant:(C.btn_variant `Outline) ~size:`sm
+                  ~style_class:(C.btn_cls ~variant:`Outline ~size:`Sm ())
+                  ~text:(T.t "settings.advanced/install-cli")
+                  ~on_press:(fun _ -> install ()) [])
+             ())
     ]
 
 (* ---- features pane ---- *)
@@ -949,7 +1026,7 @@ let pane_of ~keymap ms ctx tab =
   | "editor" -> editor_pane ctx
   | "keymap" ->
       Settings_shortcuts.keymap_pane ~state:keymap ~placement:`Settings ()
-  | "advanced" -> advanced_pane ()
+  | "advanced" -> advanced_pane ctx
   | "features" -> features_pane ctx
   | "core-plugins" -> core_plugins_pane ()
   | "developer" -> developer_pane ()
@@ -1002,7 +1079,8 @@ let inner ?(window = false) ms : t =
   let items = nav_items () in
   let field, query, clear, results =
     N.search_settings ~updates:(Option.is_some !updater)
-      ~titlebar:(Option.is_some !titlebar) items ctx
+      ~titlebar:(Option.is_some !titlebar)
+      ~cli:(Option.is_some !cli_installer) items ctx
   in
   let keymap = Signal.state ctx.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
   let viewport=Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler

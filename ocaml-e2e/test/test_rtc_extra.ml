@@ -208,7 +208,7 @@ let () =
       Env.with_page env p2 (fun () ->
           let* tx =
             Rtc.with_wait_tx_updated env (fun () ->
-                insert_task_blocks env "t1")
+                insert_task_blocks env (Const.name "t1"))
           in
           latest := Option.value ~default:0 tx.Rtc.remote_tx;
           Util.exit_edit env)
@@ -321,9 +321,9 @@ let () =
     let p1 = Env.page env1 in
     let p2 = Env.page env2 in
     let* () = new_rtc_page env1 p1 p2 in
-    let title = "rtc live property block" in
-    let property_name = "rtc-live-property" in
-    let property_value = "rtc remote property value" in
+    let title = Const.name "rtc live property block" in
+    let property_name = Const.name "rtc-live-property" in
+    let property_value = Const.text "rtc remote property value" in
     let block_uuid = ref "" in
     let* tx =
       Env.with_page env p1 (fun () ->
@@ -416,7 +416,7 @@ let () =
     let p1 = Env.page env1 in
     let p2 = Env.page env2 in
     let* () = new_rtc_page env1 p1 p2 in
-    let title_prefix = "rtc-outliner-conflict-update-test" in
+    let title_prefix = Const.name "rtc-outliner-conflict-update-test" in
     let title i = Printf.sprintf "%s-%d" title_prefix i in
     (* add some blocks, ensure them synced *)
     let latest = ref 0 in
@@ -445,7 +445,7 @@ let () =
                 Rtc.with_wait_tx_updated env (fun () ->
                     let* () = K.esc env in
                     let* _ = Assert.in_normal_mode env in
-                    B.new_block env "page1-done-1")
+                    B.new_block env (Const.text "page1-done-1"))
               in
               Js.Promise.resolve () )
         ; ( p2
@@ -454,7 +454,7 @@ let () =
                 Rtc.with_wait_tx_updated env (fun () ->
                     let* () = K.esc env in
                     let* _ = Assert.in_normal_mode env in
-                    B.new_block env "page2-done-1")
+                    B.new_block env (Const.text "page2-done-1"))
               in
               Js.Promise.resolve () ) ]
         (fun () ->
@@ -481,14 +481,14 @@ let () =
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "page1-done-2")
+                    B.new_block env (Const.text "page1-done-2"))
               in
               Js.Promise.resolve () )
         ; ( p2
           , fun () ->
               let* _ =
                 Rtc.with_wait_tx_updated env (fun () ->
-                    B.new_block env "page2-done-2")
+                    B.new_block env (Const.text "page2-done-2"))
               in
               Js.Promise.resolve () ) ]
         (fun () ->
@@ -528,7 +528,7 @@ let () =
     let p1 = Env.page env1 in
     let p2 = Env.page env2 in
     let* () = new_rtc_page env1 p1 p2 in
-    let prefix = "rtc-page-test-" in
+    let prefix = Const.name "rtc-page-test-" in
     let append_block content =
       Js.Promise.then_
         (fun _ -> Js.Promise.resolve ())

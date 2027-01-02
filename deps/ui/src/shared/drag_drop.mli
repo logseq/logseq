@@ -31,7 +31,7 @@ val hit_row :
   x:float -> y:float -> (Ui_services.el * 'a) list -> 'a option
 module Preview :
   sig
-    val show : label:string -> x:float -> y:float -> unit
+    val show : ?max_width:int -> x:float -> y:float -> string -> unit
     val hide : unit -> unit
     val view :
       flush:(unit -> unit) ->

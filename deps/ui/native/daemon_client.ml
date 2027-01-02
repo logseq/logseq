@@ -138,6 +138,20 @@ let graph_name repo =
 
 let encode_graph repo = Graph_dir.encode_graph_dir_name (graph_name repo)
 
+(* The worker owns its daily file even when another window started it. *)
+let read_worker_log repo =
+  let directory = Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "log" in
+  let daily = Regexp.compile {|^db-worker-node-[0-9]{8}\.log$|} in
+  match Sys.readdir directory with
+  | exception Sys_error _ -> Error ()
+  | files ->
+      let latest = Array.fold_left (fun latest name ->
+        if Regexp.test daily name then max latest (Some name) else latest)
+        None files in
+      match latest with
+      | None -> Error ()
+      | Some name -> Native_log_tail.read (Filename.concat directory name)
+
 let graph_db_exists repo =
   Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
   |> Sys.file_exists

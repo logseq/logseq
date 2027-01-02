@@ -58,6 +58,7 @@ type block =
   ; block_reaction_users : (string * comment_author option) list
   ; block_created_by : comment_author option
   ; block_created_at : float option
+  ; block_updated_at : float option
   ; block_is_comments_area : bool
   ; block_is_comment : bool
   ; block_comment_targets : int (* live :comments/blocks target count *)
@@ -138,6 +139,7 @@ type pdf_asset =
   ; pdf_block_uuid : string option
   ; pdf_block_db_id : int option
   ; pdf_block_external_url : string option
+  ; pdf_fallback_in_split : bool
   ; pdf_identity : string (* last 15 chars of key — container id suffix *)
   ; pdf_filename : string
   ; pdf_url : string

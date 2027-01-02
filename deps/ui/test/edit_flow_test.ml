@@ -301,7 +301,7 @@ let reset_editor () =
 
 (* ---------- composition ---------- *)
 
-let test_composition (h : host) =
+let test_composition (h : host) ~preview ~commit =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "hello" ];
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
@@ -311,7 +311,7 @@ let test_composition (h : host) =
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
   check "comp start keeps source" ((m ()).EM.source = "hello");
   check "comp start composing" (EM.composing (m ()));
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, "zh"));
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, preview));
   check "comp update keeps source" ((m ()).EM.source = "hello");
   check "comp update keeps composing" (EM.composing (m ()));
   check "comp update keeps caret" ((m ()).EM.caret = 5);
@@ -319,12 +319,12 @@ let test_composition (h : host) =
   let* () = Ops.flush_pending_save () in
   check "preedit schedules no save" (save_ops () = []);
   (* commit: model gains the text once, and exactly one save is queued *)
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_end, "中"));
-  check "comp end commits once" ((m ()).EM.source = "hello中");
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_end, commit));
+  check "comp end commits once" ((m ()).EM.source = ("hello" ^ commit));
   check "comp end clears composing" (not (EM.composing (m ())));
   let* () = Ops.flush_pending_save () in
   (match save_ops () with
-   | [ sop ] -> check "commit saves once" (wire_has "hello中" sop)
+   | [ sop ] -> check "commit saves once" (wire_has ("hello" ^ commit) sop)
    | sos ->
        check "commit saves once" false;
        Js.log ("save ops: " ^ string_of_int (List.length sos)));
@@ -332,7 +332,7 @@ let test_composition (h : host) =
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
   ops := [];
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, "zh"));
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, preview));
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_cancel, ""));
   check "comp cancel keeps source" ((m ()).EM.source = "hello");
   check "comp cancel keeps caret" ((m ()).EM.caret = 5);
@@ -342,7 +342,7 @@ let test_composition (h : host) =
   (* blur mid-composition: cancels the composition, keeps source +
      caret, reports the blur *)
   Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_start, ""));
-  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, "zh"));
+  Editor_keys.apply_input "b1" (EI.Composition (EI.Comp_update, preview));
   Editor_keys.apply_input "b1" EI.Blur;
   check "blur ends composition" (not (EM.composing (m ())));
   check "blur keeps source" ((m ()).EM.source = "hello");
@@ -355,23 +355,24 @@ let test_composition (h : host) =
 
 (* ---------- save ordering ---------- *)
 
-let test_save_debounce (h : host) =
+let test_save_debounce (h : host) first second =
+  let expected = "hello" ^ first ^ second in
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "hello" ];
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
   install_worker ~repo:h.repo h;
   (* Two keystrokes collapse to one save of the latest buffer. *)
-  Editor_keys.apply_input "b1" (EI.Insert "x");
-  Editor_keys.apply_input "b1" (EI.Insert "y");
-  check "typing publishes buffer" ((editing_now ()).S.buffer = "helloxy");
+  Editor_keys.apply_input "b1" (EI.Insert first);
+  Editor_keys.apply_input "b1" (EI.Insert second);
+  check "typing publishes buffer" ((editing_now ()).S.buffer = expected);
   let* () = h.wait_ms 500 in
   (match save_ops () with
-   | [ sop ] -> check "debounce saves latest once" (wire_has "helloxy" sop)
+   | [ sop ] -> check "debounce saves latest once" (wire_has expected sop)
    | sos ->
        check "debounce saves latest once" false;
        Js.log ("save ops: " ^ string_of_int (List.length sos)));
-  check "commit advances base" ((editing_now ()).S.base = "helloxy");
-  check "commit displays saved title" (current_titles () = [ "helloxy" ]);
+  check "commit advances base" ((editing_now ()).S.base = expected);
+  check "commit displays saved title" (current_titles () = [ expected ]);
   check "ops carry the repo" !repo_ok;
   reset_editor ();
   let raw = "[[Reference alias]]" in
@@ -491,7 +492,8 @@ let test_acknowledged_save_before_broadcast (h : host) =
           (!writes = 2 && S.editing () = None);
         run rest
   in
-  let* () = run ["saved", false; "", false; "saved", true] in
+  let* () = run ["saved", false; "", false; "saved", true;
+                 U.rare_nfd_emoji, false; (U.arabic ^ U.jamo ^ U.un_flag), true] in
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1574,6 +1576,14 @@ let test_external_paste_text_transforms () =
     ("[logseq](" ^ url ^ ")") inserted;
   eqs "bare url link replacement preserves trailing text"
     ("[logseq](" ^ url ^ ") is awesome") result;
+  List.iter (fun text ->
+    let lines = text ^ "\n\n" ^ text in
+    eqs "Unicode multiline paste" lines (A.paste_source_text ~text:lines ~html:"");
+    let inserted, result = paste_result (text ^ " tail") 0 (String.length text) ~text:youtube in
+    let link = "[" ^ text ^ "](" ^ youtube ^ ")" in
+    eqs "Unicode selection becomes link label" link inserted;
+    eqs "Unicode selection preserves suffix" (link ^ " tail") result)
+    [(U.jamo ^ " " ^ U.e_nfd); (U.rtl_spaced); (U.yosh ^ U.woman_technologist_medium ^ U.un_flag)];
   let selected_source = "great song - Obaluaê!" in
   let inserted, result =
     paste_result selected_source 0 (String.length "great song") ~text:youtube
@@ -7103,6 +7113,8 @@ let test_route_document_title (h : host) =
   in
   check_zoom_title "zoom repairs an unpaired surrogate without adding an ellipsis" 0
     ("---" ^ Js.String.fromCharCode 0xd800 ^ "x") ("---" ^ Js.String.fromCharCode 0xfffd ^ "x");
+  check_zoom_title "zoom keeps a fitting flag" 44 (U.un_flag ^ "x") (U.un_flag ^ "...");
+  check_zoom_title "zoom keeps a fitting joined emoji" 41 (U.woman_technologist_medium ^ "x") (U.woman_technologist_medium ^ "...");
   check_zoom_title "zoom keeps a fitting emoji" 46 {js|😀x|js} {js|😀...|js};
   check_zoom_title "zoom never splits a surrogate pair" 47 {js|😀x|js} "...";
   check_zoom_title "zoom never splits a combining sequence" 47 (U.e_nfd ^ "x") "...";
@@ -8187,8 +8199,10 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_template_does_not_save_search_title h in
   let* () = test_slash_cancellation_titles h in
   let* () = test_authoritative_route_miss h in
-  let* () = test_composition h in
-  let* () = test_save_debounce h in
+  let* () = test_composition h ~preview:"zh" ~commit:"中" in
+  let* () = test_composition h ~preview:U.jamo ~commit:(U.ga ^ U.e_nfd ^ U.woman_technologist_medium) in
+  let* () = test_save_debounce h "x" "y" in
+  let* () = test_save_debounce h (U.yosh ^ U.woman_technologist_medium) (U.hebrew ^ U.e_nfd) in
   let* () = test_leading_blank_line h in
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in

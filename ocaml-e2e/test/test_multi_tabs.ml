@@ -39,7 +39,7 @@ let () =
     match pages with
     | [ p1; p2; p3 ] ->
         let env = env_of p1 in
-        let blocks_to_add = List.init 10 (fun i -> "b" ^ string_of_int i) in
+        let blocks_to_add = List.init 10 (fun i -> Const.text ("b" ^ string_of_int i)) in
         let* () =
           add_blocks_and_check_on_other_tabs env blocks_to_add p1 [ p2; p3 ]
         in
@@ -67,15 +67,15 @@ let () =
           in
           let graph_new_blocks =
             List.init 5 (fun i ->
-                graph_name ^ "-b1-" ^ string_of_int i)
+                Const.text (graph_name ^ "-b1-" ^ string_of_int i))
           in
           add_blocks_and_check_on_other_tabs env graph_new_blocks p1 [ p2; p3 ]
         in
         let* () =
           Env.with_page env p1 (fun () ->
-              let* () = Graph.new_graph env "graph1" ~enable_sync:false () in
-              let* () = Graph.new_graph env "graph2" ~enable_sync:false () in
-              Graph.new_graph env "graph3" ~enable_sync:false ())
+              let* () = Graph.new_graph env (Const.name "graph1") ~enable_sync:false () in
+              let* () = Graph.new_graph env (Const.name "graph2") ~enable_sync:false () in
+              Graph.new_graph env (Const.name "graph3") ~enable_sync:false ())
         in
         let* () =
           Env.with_page env p2 (fun () ->
@@ -87,9 +87,9 @@ let () =
               let* _ = Util.refresh_until_graph_loaded env in
               Js.Promise.resolve ())
         in
-        let* () = switch_to_graph_then_edit_and_check "graph1" in
-        let* () = switch_to_graph_then_edit_and_check "graph2" in
-        switch_to_graph_then_edit_and_check "graph3"
+        let* () = switch_to_graph_then_edit_and_check (Const.name "graph1") in
+        let* () = switch_to_graph_then_edit_and_check (Const.name "graph2") in
+        switch_to_graph_then_edit_and_check (Const.name "graph3")
     | _ ->
         Js.Promise.reject
           (Failure "multi-tabs: expected exactly 3 pages"))

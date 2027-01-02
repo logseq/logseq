@@ -389,6 +389,8 @@ Inspect and edit commands:
 
 Run `logseq upsert batch -g work --file ops.json -o json` or pipe a JSON or EDN vector to `logseq upsert batch -g work --stdin`. Each object selects a page, tag, property, block or task with `op`. Use the corresponding command's option names without leading dashes. Supply arrays and maps directly.
 
+For a task, set `assignee` to one page name or UUID, or use a non-empty JSON array or EDN vector for multiple assignees. For example, `"assignee": ["Alice", "Bob"]` works like repeated `--assignee` options. To clear all assignees, use `"no-assignee": true` instead.
+
 ```json
 [
   {"op":"page","page":"Release","as":"plan"},

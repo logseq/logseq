@@ -70,7 +70,7 @@ type network_capability =
   { network_domains : string list
   ; network_private : bool
   }
-type local_services = { commands : string list; sockets : string list; source_hash : string option }
+type local_services = { commands : string list; sockets : string list; imports : string list; exports : string list; source_hash : string option }
 type channel_target = Command of string * string list | Socket of string | Interval of int
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64
@@ -159,6 +159,8 @@ type request =
   | Network_fetch_stream of network_request
   | Network_cancel_stream of int
   | Channel_open of channel_target
+  | Terminal_open of string * string list
+  | Service_call of string * Json.t
   | Channel_exec of string * string list
   | Channel_write of int * bool * string
   | Channel_close of int
@@ -244,6 +246,7 @@ val network_stream_timeout_ms : int
 val text_bytes : string -> (int, error) result
 val fits_bytes : int -> string -> bool
 val valid_socket_url : string -> bool
+val valid_service_method : string -> bool
 val valid_command : string -> bool
 val valid_utf8 : string -> bool
 val utf8_byte_length : string -> int

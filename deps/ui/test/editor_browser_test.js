@@ -1,7 +1,9 @@
 // Run in the served Web app, using a disposable graph/origin.
-// Load this file in DevTools, then await runEditorBrowserTests().
+// Load this file in DevTools, then pass the parsed test/fixtures/unicode.json
+// as the second argument: await runEditorBrowserTests('', samples).
 // Every assertion drives the production editor and worker, not a mock.
-globalThis.runEditorBrowserTests = async function (filter = '') {
+globalThis.runEditorBrowserTests = async function (filter = '', u) {
+  if (!u) throw new Error('Pass test/fixtures/unicode.json as the second argument');
   const results = [];
   globalThis.editorBrowserProgress = {results, done: false};
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -96,12 +98,15 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['hello world', 6, 11, 'world'],
     ['hello **bold** world', 6, 14, '**bold**'],
     ['a😀中z', 1, 4, '😀中'],
+    [`${u.rare_nfd_emoji}${u.un_flag}z`, 2, 15, `${u.e_nfd}${u.woman_technologist_medium}${u.un_flag}`],
+    [`a${u.rtl_spaced}z`, 1, 14, u.rtl_spaced],
     ['first\nsecond', 0, 12, 'first\nsecond'],
   ]) {
     await test('Regression: native context menu exposes selected text ' + JSON.stringify(title), async () => {
       await fixture([title]); key('Home', {metaKey: true});
-      for (const character of title.slice(0, lo)) key('ArrowRight');
-      for (const character of title.slice(lo, hi)) key('ArrowRight', {shiftKey: true});
+      const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+      for (const _ of graphemes.segment(title.slice(0, lo))) key('ArrowRight');
+      for (const _ of graphemes.segment(title.slice(lo, hi))) key('ArrowRight', {shiftKey: true});
       await pause(20);
       const {target, coordinates} = prepareNativeMenu();
       const selected = window.getSelection().toString().replaceAll('\u200b', '');
@@ -136,24 +141,28 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     insert('x'); await pause(20);
     assert(text() === 'hello worldx', {value: text()});
   });
-  await test('Regression: consecutive input retains the native insertion selection', async () => {
-    await fixture(['base']); key('End');
-    for (const character of 'abcdef') {
-      insert(character); await pause(20); assertNativeInsertion(character);
-    }
-    assert(text() === 'baseabcdef', {value: text()});
-  });
-  await test('Regression: composition preview retains the native insertion selection', async () => {
-    await fixture(['base']); key('End');
-    composition('start');
-    try {
-      composition('update', 'ni'); await pause(20);
-      assertNativeInsertion('composition preview');
-    } finally { composition('end', '你'); }
-    await pause(20); assertNativeInsertion('composition commit');
-    insert('x'); await pause(20); assertNativeInsertion('continued input');
-    assert(text() === 'base你x', {value: text()});
-  });
+  for (const sequence of ['abcdef', u.rare_nfd_emoji]) {
+    await test('Regression: consecutive input retains the native insertion selection ' + sequence, async () => {
+      await fixture(['base']); key('End');
+      for (const character of sequence) {
+        insert(character); await pause(20); assertNativeInsertion(character);
+      }
+      assert(text() === 'base' + sequence, {value: text()});
+    });
+  }
+  for (const [preview, commit] of [['ni', '你'], [u.jamo, u.ga], [u.e_nfd, `${u.e_nfd}${u.woman_technologist_medium}${u.yosh}`]]) {
+    await test('Regression: composition preview retains the native insertion selection: ' + commit, async () => {
+      await fixture(['base']); key('End');
+      composition('start');
+      try {
+        composition('update', preview); await pause(20);
+        assertNativeInsertion('composition preview');
+      } finally { composition('end', commit); }
+      await pause(20); assertNativeInsertion('composition commit');
+      insert('x'); await pause(20); assertNativeInsertion('continued input');
+      assert(text() === 'base' + commit + 'x', {value: text()});
+    });
+  }
   await test('Regression: collapsing a painted selection restores native insertion', async () => {
     await fixture(['base']); await select(0, 4);
     const range = document.createRange();
@@ -309,14 +318,14 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   });
   await test('Regression: block prefixes preserve existing text and the caret', async () => {
     for (const [marker, type] of [['$$', 'math'], ['> ', 'quote'], ['1. ', 'number']]) {
-      const {blocks: [block]} = await fixture(['中😀']);
+      const {blocks: [block]} = await fixture([u.han_grin]);
       key('Home');
       for (const character of marker) insert(character);
       await wait(() => type === 'number'
         ? document.getElementById('dot-' + block.uuid)?.classList.contains('as-order-list')
         : surface()?.closest('[data-node-type]')?.dataset.nodeType === type);
       insert('x');
-      assert(text() === 'x中😀', {marker, value: text()});
+      assert(text() === 'x' + u.han_grin, {marker, value: text()});
     }
   });
   await test('Regression: Hide from node preserves neighboring tag links on pages and blocks', async () => {
@@ -783,8 +792,13 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['tag', 'prefix #merge-tag'],
     ['URL', 'prefix https://example.test/path'],
     ['plain', 'prefix'],
+    ['reference', `${u.yosh} [[${u.hebrew} ${u.jamo}${u.woman_technologist_medium}]]`],
+    ['tag', `${u.e_nfd} #${u.chinese}`],
+    ['tag', `prefix #${u.hebrew}`],
+    ['tag', `${u.e_nfd} #merge-tag`],
+    ['plain', `${u.yosh}${u.jamo}${u.un_flag}`],
   ]) for (const direction of ['Backspace', 'Delete']) {
-    await test('Merge separator ' + kind + ' ' + direction, async () => {
+    await test('Merge separator ' + kind + ' ' + direction + ': ' + left, async () => {
       const {page, blocks} = await fixture([left, 'suffix']);
       const prefix = (await logseq.api.get_block(blocks[0].uuid)).content;
       if (direction === 'Backspace') {
@@ -808,9 +822,9 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   }
 
   await test('Unicode before an opening parenthesis', async () => {
-    await fixture(['中文😀']);
+    await fixture([u.chinese_grin]);
     key('End'); insert('('); await pause(30);
-    assert(text() === '中文😀(', {text: text()});
+    assert(text() === u.chinese_grin + '(', {text: text()});
   });
   await test('Enter replaces selected text', async () => {
     const {page} = await fixture(['abcDEFghi']);
@@ -829,6 +843,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   for (const [title, prefix, lo, hi, remaining] of [
     ['selected suffix', '', 0, 9, 'suffix'],
     ['original', '  ', 2, 2, 'original'],
+    [`${u.rare_nfd_emoji} ${u.hebrew}${u.un_flag}`, '', 0, 4, `${u.hebrew}${u.un_flag}`],
     ['selected suffix', '  ', 2, 11, 'suffix'],
   ]) await test('Enter before nonblank suffix preserves identity ' + prefix + title, async () => {
     const {page, blocks} = await fixture([title], true);
@@ -926,41 +941,47 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
         {targetCalls, content: stored.content});
     } finally { document.body.removeEventListener('keydown', target); }
   });
-  await test('Measured line navigation publishes the new caret', async () => {
-    await fixture(['alpha beta']);
-    key('End', {metaKey: true});
-    assert(input().__lsEd.caret_off === 10, {phase: 'end', caret: input().__lsEd.caret_off});
-    key('Home');
-    assert(input().__lsEd.caret_off === 0, {phase: 'home', caret: input().__lsEd.caret_off});
-    key('End');
-    assert(input().__lsEd.caret_off === 10, {phase: 'end again', caret: input().__lsEd.caret_off});
-  });
-  await test('Immediate Undo and Redo preserve typed text', async () => {
-    const {blocks} = await fixture(['base']); key('End'); insert('suffix');
-    key('z', {metaKey: true}); await pause(600);
-    key('z', {metaKey: true, shiftKey: true}); await pause(600);
-    const stored = await logseq.api.get_block(blocks[0].uuid);
-    assert(stored?.content === 'basesuffix', {stored, text: text()});
-  });
-  await test('Rejected autosave keeps unsaved text dirty', async () => {
-    const {blocks} = await fixture(['base']); key('End');
-    const original = Worker.prototype.postMessage;
-    let rejected = false;
-    Worker.prototype.postMessage = function (message, ...rest) {
-      if (!rejected && message.argumentList?.[0]?.value === 'thread-api/apply-outliner-ops') {
-        rejected = true; throw new Error('Injected editor save rejection');
-      }
-      return Reflect.apply(original, this, [message, ...rest]);
-    };
-    try { insert('suffix'); await pause(500); }
-    finally { Worker.prototype.postMessage = original; }
-    assert(rejected, {rejected});
-    await logseq.api.update_block(blocks[0].uuid, 'remote'); await pause(600);
-    assert(text() === 'basesuffix', {text: text()});
-    key('Escape'); await pause(450);
-    const stored = await logseq.api.get_block(blocks[0].uuid);
-    assert(stored.content === 'basesuffix', {stored});
-  });
+  for (const title of ['alpha beta', u.rare_nfd_emoji, u.rtl_spaced]) {
+    await test('Measured line navigation publishes the new caret ' + title, async () => {
+      await fixture([title]);
+      key('End', {metaKey: true});
+      assert(input().__lsEd.caret_off === title.length, {phase: 'end', caret: input().__lsEd.caret_off});
+      key('Home');
+      assert(input().__lsEd.caret_off === 0, {phase: 'home', caret: input().__lsEd.caret_off});
+      key('End');
+      assert(input().__lsEd.caret_off === title.length, {phase: 'end again', caret: input().__lsEd.caret_off});
+    });
+  }
+  for (const suffix of ['suffix', u.mixed]) {
+    await test('Immediate Undo and Redo preserve typed text ' + suffix, async () => {
+      const {blocks} = await fixture(['base']); key('End'); insert(suffix);
+      key('z', {metaKey: true}); await pause(600);
+      key('z', {metaKey: true, shiftKey: true}); await pause(600);
+      const stored = await logseq.api.get_block(blocks[0].uuid);
+      assert(stored?.content === 'base' + suffix, {stored, text: text()});
+    });
+  }
+  for (const suffix of ['suffix', u.rare_nfd_emoji]) {
+    await test('Rejected autosave keeps unsaved text dirty ' + suffix, async () => {
+      const {blocks} = await fixture(['base']); key('End');
+      const original = Worker.prototype.postMessage;
+      let rejected = false;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        if (!rejected && message.argumentList?.[0]?.value === 'thread-api/apply-outliner-ops') {
+          rejected = true; throw new Error('Injected editor save rejection');
+        }
+        return Reflect.apply(original, this, [message, ...rest]);
+      };
+      try { insert(suffix); await pause(500); }
+      finally { Worker.prototype.postMessage = original; }
+      assert(rejected, {rejected});
+      await logseq.api.update_block(blocks[0].uuid, 'remote'); await pause(600);
+      assert(text() === 'base' + suffix, {text: text()});
+      key('Escape'); await pause(450);
+      const stored = await logseq.api.get_block(blocks[0].uuid);
+      assert(stored.content === 'base' + suffix, {stored});
+    });
+  }
   await test('Rejected Enter restores the original editor and queued input', async () => {
     const {page, blocks} = await fixture(['before']); key('End');
     const original = Worker.prototype.postMessage;
@@ -1539,14 +1560,16 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       {heading: heading.textContent, body: body.textContent, html: block.innerHTML});
   });
 
-  await test('Review follow-up: heading autosave retains trailing whitespace', async () => {
-    const {blocks} = await fixture(['base']);
-    key('a', {metaKey: true}); insert('## heading  '); await pause(650);
-    const saved = (await logseq.api.get_block(blocks[0].uuid)).content;
-    assert(saved === 'heading  ', {saved});
-    key('Escape'); await pause(450);
-    assert((await logseq.api.get_block(blocks[0].uuid)).content === 'heading', {phase: 'exit'});
-  });
+  for (const heading of ['heading', u.mixed]) {
+    await test('Review follow-up: heading autosave retains trailing whitespace ' + heading, async () => {
+      const {blocks} = await fixture(['base']);
+      key('a', {metaKey: true}); insert('## ' + heading + '  '); await pause(650);
+      const saved = (await logseq.api.get_block(blocks[0].uuid)).content;
+      assert(saved === heading + '  ', {saved});
+      key('Escape'); await pause(450);
+      assert((await logseq.api.get_block(blocks[0].uuid)).content === heading, {phase: 'exit'});
+    });
+  }
   await test('Review follow-up: splitting trims the block that leaves editing', async () => {
     const {blocks} = await fixture(['base']);
     key('a', {metaKey: true}); insert('  split boundary  '); key('End'); key('Enter');
@@ -1625,7 +1648,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
   });
   await test('Review follow-up: math source preserves whitespace and literal references', async () => {
     const block = await editMathBlock();
-    const source = '# a [[not a page]] 中😀\n  #literal [[second ref]]\n';
+    const source = '# a [[not a page]] ' + u.han_grin + '\n  #literal [[second ref]]\n';
     insert(source);
     await wait(async () => (await logseq.api.get_block(block.uuid)).content === source);
     const saved = await logseq.api.get_block(block.uuid);
@@ -1921,6 +1944,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     ['hello world', 'world'],
     ['hello **bold** finalword', 'finalword'],
     ['hello 世界', '世界'],
+    [`${u.yosh}${u.woman_technologist_medium} ${u.cafe_nfc}`, 'café'],
+    [`${u.un_flag} ${u.jamo} かな`, 'かな'],
     ['hello finalword!', 'finalword'],
     ['hello finalword  ', 'finalword'],
   ]) {
@@ -1973,6 +1998,7 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
 // Frame intervals describe the connected display, not a simulated 120 Hz clock.
 globalThis.runEditorBrowserPerf = async function (lineCounts = [1, 100, 500], rich = false) {
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  if (!u) throw new Error('Pass test/fixtures/unicode.json as the second argument');
   const results = [];
   const percentile = (xs, fraction) => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * fraction) - 1];
   for (const lines of lineCounts) {

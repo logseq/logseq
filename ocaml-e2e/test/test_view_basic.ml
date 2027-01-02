@@ -217,7 +217,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* container = Ls_page.get_page_name env in
-    let tag = "table-many-notes" in
+    let tag = Const.name "table-many-notes" in
     let* _ = Api.ls_api_call env "editor.createTag"
       [| Api.str tag; Api.obj [ "tagProperties", Api.arr [|
           Api.obj [ "name", Api.str "Annotations";
@@ -930,7 +930,7 @@ let () =
       in
       let* () = set_viewport_size page [%mel.obj { width = 1903; height = 920 }] in
       let* () = check_width () in
-      let* () = Ls_page.new_page env "Reading width" in
+      let* () = Ls_page.new_page env (Const.name "Reading width") in
       check_width ()))
 
 let () =
@@ -1275,8 +1275,8 @@ let () =
     let* () = Fixtures.new_logseq_page env in
     let tag_name = "view-lifecycle" in
     let* container_page = Ls_page.get_page_name env in
-    let object_title = "view lifecycle object" in
-    let view_title = "Persistent view" in
+    let object_title = Const.text "view lifecycle object" in
+    let view_title = Const.name "Persistent view" in
     let* _ = Api.ls_api_call env "editor.createTag" [| Api.str tag_name |] in
     let* _ =
       Api.ls_api_call env "editor.insertBlock"
@@ -1451,8 +1451,8 @@ let () =
   Fest.Promise.test "table-view-raw-number-zero-filter-does-not-crash-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let zero_name = "Empty document" in
-    let five_name = "Sample document" in
+    let zero_name = Const.name "Empty document" in
+    let five_name = Const.name "Sample document" in
     let* () = Block.new_block env "Assets" in
     let* _ = upload_asset_file env zero_name "pdf" "application/pdf" "" in
     let* _ = upload_asset_file env five_name "txt" "text/plain" "hello" in
@@ -1739,7 +1739,7 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* container = Ls_page.get_page_name env in
-    let tag = "gallery-pack-and-select" in
+    let tag = Const.name "gallery-pack-and-select" in
     let* _ = Api.ls_api_call env "editor.createTag" [| Api.str tag |] in
     let rec seed n =
       if n = 0 then Js.Promise.resolve ()

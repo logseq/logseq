@@ -61,6 +61,12 @@ let () =
     (try ignore (Transit.of_string {|["^]"]|}); false with Transit.Decode_error _ -> true);
   check "Transit rejects flat maps with a missing value"
     (try ignore (Transit.of_string {|["^ ","key"]|}); false with Transit.Decode_error _ -> true);
+  List.iter (fun text ->
+    let item = Wire.Map [Wire.String text, Wire.String ("~" ^ text)] in
+    let payload = Wire.Array [item; item; Wire.String ("^" ^ text)] in
+    check ("Transit preserves repeated Unicode keys and escaped values: " ^ text)
+      (Transit.of_string (Transit.to_string payload) = payload))
+    [(U.e_nfc ^ " " ^ U.e_nfd ^ " " ^ U.jamo); U.rtl_spaced; (U.yosh ^ U.woman_technologist_medium ^ U.un_flag); (U.devanagari ^ "\000" ^ U.thai)];
   let rich_payload =
     Wire.Map
       [ Wire.Keyword "text", Wire.String "中😀\n^caret ~tilde `tick"
@@ -555,7 +561,10 @@ let () =
            InsertChild (7, 8, 0); InsertChild (6, 7, 1)];
   let next = Text_engine.text_flow engine 7 160. in
   check "A new styled sibling participates in flow layout on its first frame"
-    (Option.is_some next && next = Text_engine.text_flow (create ()) 7 160.)
+    (Option.is_some next && next = Text_engine.text_flow (create ()) 7 160.);
+  apply 10 [CreateNode (9, Column); RemoveChild (6, 7); InsertChild (9, 7, 0); DetachSubtree 6];
+  check "A retained property preview keeps its inline layout when the old table is dropped"
+    (Text_engine.text_flow engine 7 160. = next)
 
 let () =
   let verify label patch =
@@ -1829,7 +1838,7 @@ let () =
   let asset = Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf" in
   let bounds = { top = 48; width = 420; height = 640 } in
   let finder = { empty_finder with draft = "ridge"; match_case = true } in
-  let view = { asset; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
+  let view = { asset; path = asset.pdf_url; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
     page_request = 0; pager_layout = None; toolbar_layout = None; scale = "auto";
     ref_hl = None; panel = Finder (bounds, finder); command = None; rev = 0 } in
   let pending = search_view view ~previous:false ~toggle_case:false in
@@ -2121,7 +2130,7 @@ let () =
       expect ("Native paste must not mislabel plain text as " ^ mime)
         (event.Ui_services.clipboard_get mime=""))
       ["text/html";"text/rtf";"application/x-logseq-blocks"])
-    ["";"plain text";"<b>café 中文 😀</b>"];
+    ["";"plain text";"<b>" ^ U.cafe_chinese_grin ^ "</b>";(U.jamo ^ " " ^ U.e_nfd ^ " " ^ U.yosh ^ " " ^ U.woman_technologist_medium ^ " " ^ U.un_flag);(U.hebrew ^ "\n" ^ U.arabic ^ " " ^ U.devanagari)];
   let no_clipboard=Ui_dom_native.ev_of (Js.Json.JObject []) in
   expect "Non-clipboard events must not expose clipboard text"
     (no_clipboard.Ui_services.clipboard_get "text/plain"="");
@@ -2130,7 +2139,7 @@ let () =
   print_endline "native clipboard MIME isolation and Unicode preservation: OK"
 
 let () =
-  let value="<b>café 中文 😀</b>" in
+  let value="<b>" ^ U.cafe_chinese_grin ^ "</b>" in
   let event=Ui_dom_native.ev_of (Js.Json.JObject ["clipboardData",Js.Json.JObject
     ["text",Js.Json.JString value;
      "types",Js.Json.JArray [|Js.Json.JString "text/plain"|];
@@ -3888,11 +3897,23 @@ let test_pdf_asset_link () =
             (!windows = 1 && current_uuid () = None
              && Runtime.signal_get layout.layout = original);
           let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
-          Platform.emit_event "auxclick"
-            (Js.Json.JObject
-               [ "nodeId", Js.Json.JNumber (float_of_int id)
-               ; "target", target
-               ; "button", Js.Json.JNumber 1. ]);
+          let middle_click () =
+            Platform.emit_event "auxclick"
+              (Js.Json.JObject
+                 [ "nodeId", Js.Json.JNumber (float_of_int id)
+                 ; "target", target
+                 ; "button", Js.Json.JNumber 1. ]) in
+          layout.enabled <- false;
+          middle_click ();
+          check "Without Layout the PDF replaces the only pane"
+            (match (Layout_model.active (Runtime.signal_get layout.layout)).root with
+             | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+             | Split _ -> false);
+          Pdf.close_viewer ();
+          check "Closing a failed PDF restores the source pane without closing its window"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original);
+          layout.enabled <- true;
+          middle_click ();
           let after = Runtime.signal_get layout.layout in
           check "Middle-click opens a dedicated PDF tab without a new window"
             (!windows = 1 && after.active_ws <> original.active_ws
@@ -8454,9 +8475,9 @@ let () =
     app) in
   let editor_id () = List.find (fun id -> Lui_store.kind store id = "extension:logseq-editor")
     (Lui_store.preorder store) in
-  let key id = Native_embed.keyboard_event id
-      (Printf.sprintf "{\"nodeId\":%d,\"key\":\"Enter\"}" id)
-      "{\"key\":\"Enter\"}" in
+  let key ?(name = "Enter") id = Native_embed.keyboard_event id
+      (Printf.sprintf "{\"nodeId\":%d,\"key\":\"%s\"}" id name)
+      (Printf.sprintf "{\"key\":\"%s\"}" name) in
   Fun.protect ~finally:(fun () ->
     Native_embed.with_entry_lock (fun () -> ignore (Lui_app.dispose app));
     Native_embed.current_app := old_app;
@@ -8530,7 +8551,28 @@ let () =
           | _ -> None in
         check "Pointer JSON must preserve integer and fractional movement"
           (field "movementX"=Some dx && field "movementY"=Some dy))
-        [216.,342.,0.,-8.; 216.123456789,342.5,0.25,-1.5; 0.,0.,1e-8,0.]);
+        [216.,342.,0.,-8.; 216.123456789,342.5,0.25,-1.5; 0.,0.,1e-8,0.];
+      let old_editor_state = !Editor_state.st in
+      Editor_state.st := Some (Signal.state (Signal.scheduler ()) Editor_state.initial);
+      let previous_editing = Editor_state.editing () in
+      Fun.protect
+        ~finally:(fun () ->
+          Editor_state.set_silent (fun state -> {state with editing = previous_editing});
+          Editor_state.st := old_editor_state)
+        (fun () ->
+          Editor_state.set_silent (fun state ->
+            { state with editing = Some
+                (Editor_state.mk_editing ~caret:3 ~uuid:"key-owner-2"
+                   ~buffer:"abcdef" ~scope:"main" ~base:"abcdef" ()) });
+          Hashtbl.replace Platform.capture_listeners "keydown" [fun _ ->
+            Signal.set (Option.get !branches) []; ignore (Lui_app.flush app)];
+          ignore (key ~name:"ArrowLeft" next);
+          let caret = match Editor_state.editing () with
+            | Some editing -> editing.Editor_state.model.Edit_model.caret
+            | None -> -1
+          in
+          check "A key targeted at an unmounted editor conduit was lost"
+            (caret = 2)));
   print_endline "native atomic editor key delivery and pointer JSON: OK"
 
 let () =

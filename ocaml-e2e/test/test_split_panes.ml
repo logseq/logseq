@@ -8,11 +8,11 @@ let () =
   Fest.Promise.test "same-block-updates-in-both-panes" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let initial_title = "live block before" in
-    let updated_title = "live block after" in
-    let property_name = "live-property" in
-    let initial_property_value = "property before" in
-    let updated_property_value = "property after" in
+    let initial_title = Const.text "live block before" in
+    let updated_title = Const.text "live block after" in
+    let property_name = Const.name "live-property" in
+    let initial_property_value = Const.text "property before" in
+    let updated_property_value = Const.text "property after" in
     let* block =
       Api.ls_api_call env "editor.appendBlockInPage"
         [| Api.str initial_title
@@ -116,7 +116,7 @@ let () =
   Fest.Promise.test "linked-reference-edits-reach-the-page-in-another-pane" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let target = "shared-references-" ^ Util.random_uuid () in
+    let target = Const.name ("shared-references-" ^ Util.random_uuid ()) in
     let* target_page = Api.ls_api_call env "editor.createPage"
       [| Api.str target; Api.obj []; Api.obj ["redirect", Api.bool false] |] in
     let* parent = Api.ls_api_call env "editor.appendBlockInPage"

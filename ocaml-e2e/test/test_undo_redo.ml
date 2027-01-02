@@ -23,7 +23,9 @@ let () =
   Fest.Promise.test "undo-redo-paste" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_blocks env [ "b1"; "b2" ] in
+    let first = Const.text "b1" in
+    let second = Const.text "b2" in
+    let* () = Block.new_blocks env [ first; second ] in
     let* () = Block.select_blocks env 2 in
     let* () = Block.copy env in
     let* () = Keyboard.esc env in
@@ -37,31 +39,31 @@ let () =
     let* () = Block.paste env in
     let* () = Util.exit_edit env in
     let* contents =
-      Util.wait_page_blocks_contents env [ "b1"; "b2"; "b1"; "b2" ]
+      Util.wait_page_blocks_contents env [ first; second; first; second ]
     in
-    Fest.deep_equal (Array.to_list contents) [ "b1"; "b2"; "b1"; "b2" ] Fest.expect;
+    Fest.deep_equal (Array.to_list contents) [ first; second; first; second ] Fest.expect;
     (* the paste op's undo entry is generated worker-side when its tx
        commits; settle so Ctrl+z pops the paste op, not an older entry. *)
     let* () = Util.wait_timeout env 400. in
     let* () = Block.undo env in
     let* () = Util.exit_edit env in
     let* contents =
-      Util.wait_page_blocks_contents env [ "b1"; "b2"; "" ]
+      Util.wait_page_blocks_contents env [ first; second; "" ]
     in
-    Fest.deep_equal (Array.to_list contents) [ "b1"; "b2"; "" ] Fest.expect;
+    Fest.deep_equal (Array.to_list contents) [ first; second; "" ] Fest.expect;
     let* () = Block.redo env in
     let* () = Util.exit_edit env in
     let* contents =
-      Util.wait_page_blocks_contents env [ "b1"; "b2"; "b1"; "b2" ]
+      Util.wait_page_blocks_contents env [ first; second; first; second ]
     in
-    Fest.deep_equal (Array.to_list contents) [ "b1"; "b2"; "b1"; "b2" ] Fest.expect;
+    Fest.deep_equal (Array.to_list contents) [ first; second; first; second ] Fest.expect;
     Fixtures.validate_graph env)
 
 let () =
   Fest.Promise.test "undo-latest-saved-block-content-once" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_blocks env [ "b1" ] in
+    let* () = Block.new_blocks env [ Const.text "b1" ] in
     let* () = Util.wait_timeout env 2000. in
     let* () = Util.move_cursor_to_end env in
     let* () = Util.press_seq env ~delay:20. " new text" in
@@ -69,7 +71,7 @@ let () =
     let* () = Block.undo env in
     let* () = Util.exit_edit env in
     let* contents = Util.settled_page_blocks_contents env in
-    Fest.deep_equal (Array.to_list contents) [ "b1" ] Fest.expect;
+    Fest.deep_equal (Array.to_list contents) [ Const.text "b1" ] Fest.expect;
     Fixtures.validate_graph env)
 
 let () =
@@ -266,7 +268,7 @@ let () =
     let source_uuid = Option.get (Api.get_string source_page "uuid") in
     let target_uuid = Option.get (Api.get_string target_page "uuid") in
     let target_title = Option.get (Api.get_string target_page "title") in
-    let parent_title = "journal footer copy parent" in
+    let parent_title = Const.text "journal footer copy parent" in
     let* _ =
       Api.ls_api_call env "editor.insertBatchBlock"
         [| Js.Json.string source_uuid

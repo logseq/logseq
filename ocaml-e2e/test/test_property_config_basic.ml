@@ -12,7 +12,7 @@ let text_span env =
   Ls_locator.and_l (Pw.q env "span") (Util.get_by_text env "Text" true)
 
 let add_text_property env property_name =
-  let* () = Block.new_block env "property target" in
+  let* () = Block.new_block env (Const.text "property target") in
   let* () = Util.input_command env "Add property" in
   let* () = Pw.fill env ".ls-property-dialog .ls-property-select-input" property_name in
   let* () = Pw.click_l (Util.get_by_text env "New option:" false) in
@@ -51,10 +51,10 @@ let () =
     "property-choices-configuration-and-mod-p-stay-reactive-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "reactive-priority" in
-    let choice_before = "Choice before" in
-    let choice_after = "Choice after" in
-    let removable_choice = "Choice to delete" in
+    let property_name = Const.name "reactive-priority" in
+    let choice_before = Const.name "Choice before" in
+    let choice_after = Const.name "Choice after" in
+    let removable_choice = Const.name "Choice to delete" in
     let* _ = add_text_property env property_name in
     let* () = open_choices_pane env property_name in
     let* _ = add_choice env property_name choice_before in
@@ -98,7 +98,7 @@ let () =
         0
     in
     let* () = Util.double_esc env in
-    let* () = Block.new_block env "closed choice target" in
+    let* () = Block.new_block env (Const.text "closed choice target") in
     let* () =
       Keyboard.press env
         (if Config.mac then "ControlOrMeta+p" else "Control+Alt+p")
@@ -170,9 +170,9 @@ let () =
   Fest.Promise.test "mod-p-creates-and-sets-text-property-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "mod-p-text" in
-    let property_value = "created from mod p" in
-    let* () = Block.new_block env "mod p target" in
+    let property_name = Const.name "mod-p-text" in
+    let property_value = Const.text "created from mod p" in
+    let* () = Block.new_block env (Const.text "mod p target") in
     let* () =
       Keyboard.press env
         (if Config.mac then "ControlOrMeta+p" else "Control+Alt+p")
@@ -200,7 +200,7 @@ let () =
   Fest.Promise.test "property-table-hides-internal-id-column-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "table-without-internal-id" in
+    let property_name = Const.name "table-without-internal-id" in
     let* _ = add_text_property env property_name in
     let* () = Util.double_esc env in
     let* () = Ls_page.goto_page env property_name in
@@ -239,8 +239,8 @@ let () =
     "property-choice-more-settings-menu-anchors-on-first-open-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "choice-more-settings-pos" in
-    let choice = "option1" in
+    let property_name = Const.name "choice-more-settings-pos" in
+    let choice = Const.name "option1" in
     let* _ = add_text_property env property_name in
     let* () = open_choices_pane env property_name in
     let* _ = add_choice env property_name choice in
@@ -258,7 +258,7 @@ let () =
   Fest.Promise.test "available-choices-list-is-scrollable-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "many-choices-scroll" in
+    let property_name = Const.name "many-choices-scroll" in
     let* _ = add_text_property env property_name in
     let* () = open_choices_pane env property_name in
     let rec add_all i =
@@ -293,8 +293,8 @@ let () =
     "text-property-default-value-can-be-set-from-config-menu-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let property_name = "ui-default-value" in
-    let default_text = "shipped default" in
+    let property_name = Const.name "ui-default-value" in
+    let default_text = Const.text "shipped default" in
     let* _ = add_text_property env property_name in
     let* () =
       Pw.click_l

@@ -8,10 +8,11 @@ val inflate :
   external_url:string option -> path:string -> Model.pdf_asset
 val external_pdf_path : string -> string option
 val open_pdf_path : string -> unit
+val matches_web_pdf : string -> string -> bool
 val asset_path :
   repo:string ->
   uuid:string -> ext:string -> external_url:string option -> string
-val open_pdf_file : uuid:string -> ext:string -> b:Model.block -> unit
+val open_pdf_file : shift:bool -> uuid:string -> ext:string -> b:Model.block -> unit
 val open_inline_pdf : src:string -> unit
 val open_inline_pdf_in_new_window : src:string -> unit
 val request_popout :

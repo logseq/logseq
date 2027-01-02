@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 (* Command-palette behavior scenarios — run in both runtimes through the
    shared Drive harness, same host record as Shared_scenarios. Covers the
    batch-3c contract: query entry produces ordered results, selection
@@ -241,10 +243,10 @@ let enter_navigates (h : ('m, 'a) Shared_scenarios.host) =
 (* Escape clears the query first, then closes; the app keeps rendering
    its chrome (the drive model has no DOM focus channel, so restoration
    is observed as close + intact app). *)
-let escape_close (h : ('m, 'a) Shared_scenarios.host) =
+let escape_close (h : ('m, 'a) Shared_scenarios.host) query =
   open_palette h;
   let input = input_node h in
-  S.text_changed (h.session ()) input.M.id "abc";
+  S.text_changed (h.session ()) input.M.id query;
   h.flush ();
   h.H.keydown ~meta:false "Escape";
   h.flush ();
@@ -551,7 +553,7 @@ let run h =
   results_order h;
   selection_moves h;
   enter_navigates h;
-  escape_close h;
+  List.iter (escape_close h) ["abc"; U.rare_nfd_emoji; (U.hebrew ^ " " ^ U.devanagari)];
   close_does_not_remember h;
   command_palette_filter_does_not_stick h;
   structure_props h;

@@ -57,7 +57,7 @@ let () =
         "resources/invalid-db-export.edn"
       |> Node.Path.normalize
     in
-    let graph_name = "invalid-import-" ^ Js.String.make (Js.Date.now ()) in
+    let graph_name = Const.name ("invalid-import-" ^ Js.String.make (Js.Date.now ())) in
     let* () = open_import env in
     let rec go = function
       | [] -> Js.Promise.resolve ()
@@ -128,7 +128,7 @@ let () =
     let* () = Pw.click_l (Pw.get_by_role env ~name:"Cancel" "button") in
     let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
     let* () = choose_file env "import-file-graph" folder in
-    let name = "og-favorites-" ^ Js.String.make (Js.Date.now ()) in
+    let name = Const.name ("og-favorites-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished in " false) in
@@ -149,7 +149,7 @@ let () =
     let* () = choose_file env "import-file-graph" folder in
     let* () = E2e_assert.is_visible_l
         (Util.get_by_text env {js|Pages 7 · Blocks 11 · Journals 1|js} true) in
-    let name = "cancel-md-" ^ Js.String.make (Js.Date.now ()) in
+    let name = Const.name ("cancel-md-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" name in
     (* Hold the first Markdown lazy read until cancellation has been requested. *)
     let* _ = Pw.eval_js env
@@ -246,7 +246,7 @@ let () =
     let* current = graph () in
     Fest.deep_equal current original Fest.expect;
     let* () = pick "notion-invalid.zip" in
-    let invalid = "bad-notion-" ^ Js.String.make (Js.Date.now ()) in
+    let invalid = Const.name ("bad-notion-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" invalid in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "Choose a Notion ZIP exported as Markdown & CSV." true) in
@@ -258,7 +258,7 @@ let () =
     let* () = open_import env in
     let* () = pick "notion-invalid.zip" in
     let* () = replace "notion.zip" in
-    let name = "notion-" ^ Js.String.make (Js.Date.now ()) in
+    let name = Const.name ("notion-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
@@ -281,7 +281,7 @@ let () =
       let* contacts = tree "Contacts" in
       let* roadmap = tree "Roadmap 1.2" in
       Fest.equal (Array.length planning) 5 Fest.expect;
-      Fest.equal (content planning.(1)) {js|Launch 中😀|js} Fest.expect;
+      Fest.equal (content planning.(1)) ("Launch " ^ Unicode_samples.han_grin) Fest.expect;
       Fest.deep_equal (Array.map content (children planning.(1))) [|"Set the date"|] Fest.expect;
       Fest.equal (content planning.(2)) "[[Roadmap 1.2]]" Fest.expect;
       Fest.equal (content roadmap.(1)) "Milestones" Fest.expect;
@@ -327,7 +327,7 @@ let () =
     let* () = Pw.click_l (Pw.get_by_role env ~name:"Cancel" "button") in
     let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
     let* () = pick "roam-invalid.json" in
-    let invalid = "bad-roam-" ^ Js.String.make (Js.Date.now ()) in
+    let invalid = Const.name ("bad-roam-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" invalid in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "Choose a valid Roam Research JSON export." true) in
@@ -338,7 +338,7 @@ let () =
         (Ls_locator.filter env ~has_text:invalid "#main-content-container") in
     let* () = open_import env in
     let* () = pick "roam.json" in
-    let name = "roam-" ^ Js.String.make (Js.Date.now ()) in
+    let name = Const.name ("roam-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
@@ -363,7 +363,7 @@ let () =
       Fest.deep_equal (Array.map content daily) [|"Example `{{[[TODO]]}} ((ref000003))`"|] Fest.expect;
       let* roadmap = tree "Roadmap" in
       Fest.equal (Array.length planning) 6 Fest.expect;
-      Fest.equal (content planning.(0)) {js|Launch 中😀|js} Fest.expect;
+      Fest.equal (content planning.(0)) ("Launch " ^ Unicode_samples.han_grin) Fest.expect;
       Fest.equal (Api.get_float planning.(0) "createdAt") (Some 1700000000000.) Fest.expect;
       Fest.equal (Api.get_float planning.(0) "updatedAt") (Some 1700000001000.) Fest.expect;
       Fest.deep_equal (Array.map content (children planning.(0))) [|"Set the date"|] Fest.expect;
@@ -408,7 +408,7 @@ let () =
     let* () = Pw.click_l (Pw.get_by_role env ~name:"Cancel" "button") in
     let* _ = E2e_assert.is_hidden env ".ls-dialog-prompt" in
     let* () = pick "workflowy-invalid.opml" in
-    let invalid = "bad-workflowy-" ^ Js.String.make (Js.Date.now ()) in
+    let invalid = Const.name ("bad-workflowy-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" invalid in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l (Util.get_by_text env "Choose a valid Workflowy OPML outline." true) in
@@ -419,7 +419,7 @@ let () =
         (Ls_locator.filter env ~has_text:invalid "#main-content-container") in
     let* () = open_import env in
     let* () = pick "workflowy.opml" in
-    let name = "workflowy-" ^ Js.String.make (Js.Date.now ()) in
+    let name = Const.name ("workflowy-" ^ Js.String.make (Js.Date.now ())) in
     let* () = Pw.fill env ".form-input" name in
     let* () = submit_import env in
     let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
@@ -449,7 +449,7 @@ let () =
       let children block = Option.get (Api.get_list block "children") in
       let status block = Api.get_string (Api.get_raw block ":logseq.property/status") "ident" in
       Fest.equal (Array.length planning) 5 Fest.expect;
-      Fest.equal (content planning.(0)) ({js|Launch 中😀|js} ^ "\nTeam & guests\nRoom 1") Fest.expect;
+      Fest.equal (content planning.(0)) ("Launch " ^ Unicode_samples.han_grin ^ "\nTeam & guests\nRoom 1") Fest.expect;
       let tasks = children planning.(0) in
       Fest.deep_equal (Array.map content tasks)
         [|"Set the date"; "Send \"reminders\""|] Fest.expect;

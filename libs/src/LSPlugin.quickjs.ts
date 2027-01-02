@@ -321,6 +321,11 @@ export interface QuickjsHost {
   ): Promise<void>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  terminalOpen(command: string, args: string[]): Promise<unknown>
+  onDispose?(callback: () => null): Promise<void>
+  provideService(names: string[], handler: unknown): Promise<void>
+  serviceCancelled(): Promise<never>
+  serviceCall(name: string, input: Data): Promise<Data>
   processExec(command: string, args: string[]): Promise<Data>
   processSpawn(command: string, args: string[]): Promise<Data>
   socketConnect(url: string): Promise<Data>
@@ -362,6 +367,7 @@ export interface PaneInstance {
   readonly paneId?: string
   onViewChange(listener: (view: PaneView) => void): () => void
   onClose(dispose: () => void): void
+  effect(setup: Effect): () => void
 }
 
 export interface UiSurfaceDescriptor {
@@ -1501,13 +1507,15 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
+    onNavigate?: (event: { key: string }) => unknown
     /** Unique within this surface. Combine the action name with its target ID. */
     actionKey?: string
     variant?: ButtonVariant | StateRef<ButtonVariant>
     icon?: unknown
     children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'actionKey', 'variant', 'icon', 'children'])
+    checkedKeys(props as UiProps, ['label', 'onPress', 'onNavigate', 'actionKey', 'variant', 'icon', 'children'])
+    if (props.onNavigate !== undefined && typeof props.onNavigate !== 'function') failure('Invalid_request')
     if (props.actionKey !== undefined &&
         (typeof props.actionKey !== 'string' || !props.actionKey || bytes(props.actionKey) > 256))
       failure('Invalid_request')
@@ -2225,15 +2233,9 @@ async function registerPaneFactory(
   const frames = info?.workspace?.operations.includes('UI.paneFactory.v3') ?? false
   const instances = new Map<string, {
     build: UiView
-    handlers: Set<() => void>
+    scope: EffectScope
     update: (visible: boolean, frame?: Data) => void
   }>()
-  const disposeAll = async (handlers: Set<() => void>) => {
-    for (const dispose of handlers) {
-      try { await dispose() } catch (error) { diagnostic('error', [error]) }
-    }
-    handlers.clear()
-  }
   const instanceSlot = await allocateUiCallback(async event => {
     if (!event || typeof event !== 'object' || Array.isArray(event) ||
         typeof event.key !== 'string' || !/^:[0-9]+$/.test(event.key)) failure('Invalid_request')
@@ -2255,7 +2257,7 @@ async function registerPaneFactory(
     if (!event.opened) {
       unmount()
       instances.delete(id)
-      if (instance) await disposeAll(instance.handlers)
+      if (instance) await instance.scope.closePane()
       return
     }
     const resume = typeof event.visible === 'boolean'
@@ -2267,16 +2269,17 @@ async function registerPaneFactory(
         return
       }
     } else if (instance && panelBindings.has(id)) failure('Invalid_request')
-    const handlers = instance?.handlers ?? new Set<() => void>()
+    const scope = instance?.scope ?? new EffectScope(activationScope)
     try {
       let opening = instance
       if (!opening) {
         const listeners = new Set<(view: PaneView) => void>()
         let current: PaneView = { visible: true, focused: false, size: null }
         const build = create({
+          effect: setup => scope.effect(setup),
           id,
           paneId: typeof event.paneId === 'string' ? event.paneId : undefined,
-          onClose: dispose => { handlers.add(dispose) },
+          onClose: dispose => { scope.effect(() => dispose) },
           onViewChange(listener) {
             if (!frames) failure('Unsupported')
             listener(current)
@@ -2285,7 +2288,7 @@ async function registerPaneFactory(
           },
         })
         if (typeof build !== 'function') failure('Invalid_request')
-        opening = { build, handlers, update(visible, frame) {
+        opening = { build, scope, update(visible, frame) {
           if (frame && typeof frame === 'object' && !Array.isArray(frame) &&
               typeof frame.focused === 'boolean' && typeof frame.width === 'number' &&
               typeof frame.height === 'number') {
@@ -2303,7 +2306,7 @@ async function registerPaneFactory(
       instances.set(id, opening)
     } catch (error) {
       // Retry a failed reveal with the original state and disposers.
-      if (!instance) await disposeAll(handlers)
+      if (!instance) await scope.closePane()
       throw error
     }
   })
@@ -2441,13 +2444,91 @@ async function observeWorkspace(fn: (snapshot: WorkspaceSnapshot) => unknown): P
   return () => { workspaceObservers.delete(notify) }
 }
 
+type Effect = () => () => void
+type ServiceData = Record<string, Data>
+type ServiceMethod = (input: ServiceData) => ServiceData | Promise<ServiceData>
+
+class EffectScope {
+  private readonly disposers = new Set<() => void>()
+  private closed = false
+  private readonly detach?: () => void
+
+  constructor(parent?: EffectScope) {
+    this.detach = parent?.effect(() => () => this.close())
+  }
+
+  effect(setup: Effect) {
+    if (this.closed) failure('Cancelled')
+    const release = setup()
+    if (typeof release !== 'function') failure('Invalid_request')
+    const dispose = () => {
+      if (this.disposers.delete(dispose)) return release()
+    }
+    this.disposers.add(dispose)
+    if (this.closed) dispose()
+    return dispose
+  }
+
+  // Pane callbacks can finish asynchronous cleanup while their host is live.
+  async closePane() {
+    this.closed = true
+    for (const dispose of [...this.disposers].reverse()) {
+      try { await dispose() } catch (error) { diagnostic('error', [error]) }
+    }
+    this.detach?.()
+  }
+
+  close() {
+    this.closed = true
+    for (const dispose of [...this.disposers].reverse()) {
+      try { dispose() } catch (error) { diagnostic('error', [error]) }
+    }
+  }
+}
+
+const activationScope = new EffectScope()
+
 export const logseq = surface({
+  effect: (setup: Effect) => activationScope.effect(setup),
   ready,
   provideModel,
   get baseInfo(): Readonly<PortablePluginInfo> {
     if (!info) failure('Invalid_request')
     return info
   },
+  services: surface({
+    async provide(service: string, major: number, methods: Record<string, ServiceMethod>) {
+      if (!activating || !info || !Number.isInteger(major) || major < 1 || major > 65535 ||
+          !/^[A-Za-z0-9_-]{1,64}$/.test(service) || !Object.keys(methods).length)
+        failure('Invalid_request')
+      const handlers = new Map<string, ServiceMethod>()
+      for (const [method, handle] of Object.entries(methods)) {
+        if (!/^[A-Za-z0-9_-]{1,64}$/.test(method) || typeof handle !== 'function')
+          failure('Invalid_request')
+        handlers.set([info.id, service, major, method].join('/'), handle)
+      }
+      await call(host => host.provideService([...handlers.keys()],
+        (current: QuickjsHost, [name, input]: [string, ServiceData]) =>
+          withHost(current, async () => {
+            const handle = handlers.get(name)
+            if (!handle) failure('Invalid_request')
+            // The host rejects this untracked promise when it retires the call.
+            return data(await Promise.race([current.serviceCancelled(), handle(data(input) as ServiceData)]))
+          })))
+    },
+    async resolve(provider: string, service: string, major: number) {
+      const valid = (name: string) => typeof name === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(name)
+      if (typeof provider !== 'string' || !/^[a-zA-Z0-9_.-]{1,128}$/.test(provider) || !valid(service) || !Number.isInteger(major) || major < 1 || major > 65535)
+        failure('Invalid_request')
+      return Object.freeze({
+        async call(method: string, input: Record<string, Data>) {
+          if (!valid(method)) failure('Invalid_request')
+          const key = [provider, service, major, method].join('/')
+          return data(await call(host => host.serviceCall(key, input)))
+        },
+      })
+    },
+  }),
   Workspace: surface({
     snapshot: workspaceSnapshot,
     /** Delivers an initial snapshot. Dispose when the owning view closes. */
@@ -2458,6 +2539,7 @@ export const logseq = surface({
     newTab: (activeTabId: string) => workspaceCommand('newTab', activeTabId),
     focusPane: (id: string) => workspaceCommand('focusPane', id),
     closePane: (id: string) => workspaceCommand('closePane', id),
+    openPane: (key: string) => workspaceCommand('openPane', surfaceKey(key)),
     split: (focusedPaneId: string) => workspaceCommand('split', focusedPaneId),
     addSidebarWidget(key: string, view: UiView): Promise<void> {
       return track(registerSurface({ key, title: key }, view, 'sidebar-widget'))
@@ -2902,6 +2984,12 @@ export const logseq = surface({
       return call((host) => host.updateSetting(key, copy))
     },
   }),
+  Terminal: surface({
+    async open(command: string, args: readonly string[]): Promise<void> {
+      const argv = processArgs(command, args)
+      await call(host => host.terminalOpen(command, argv))
+    },
+  }),
   Process: surface({
     async exec(command: string, args: readonly string[]) {
       const argv = processArgs(command, args)
@@ -3299,6 +3387,10 @@ export async function activate(host: QuickjsHost): Promise<[]> {
   try {
     return await withHost(host, async () => {
       info = pluginInfo(await call((current) => current.getPluginInfo()))
+      if (host.onDispose) await host.onDispose(() => {
+        activationScope.close()
+        return null
+      })
       initialized = true
       const initializers: Promise<unknown>[] = []
       for (const registration of registrations.splice(0)) {

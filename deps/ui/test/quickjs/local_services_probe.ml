@@ -37,7 +37,7 @@ let () =
     ~request_flush:(fun () -> ()) ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers
     ~files:Ui_dom_native.files;
   let socket = Sys.argv.(1) in
-  let grant = { commands = ["echo"; "print"; "tail"; "fixture"]; sockets = [socket; socket ^ "/reject"]; source_hash = Some "approved" } in
+  let grant = { commands = ["echo"; "print"; "tail"; "fixture"]; sockets = [socket; socket ^ "/reject"]; imports = []; exports = []; source_hash = Some "approved" } in
   Runtime.read_model := (fun () -> Model.initial);
   let written = ref None in
   Plugin_broker.settings_persist_hook := (fun _ _ value -> written := Some value);

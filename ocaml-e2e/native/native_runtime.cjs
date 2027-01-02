@@ -318,6 +318,11 @@ async function withHost(run, { prepare } = {}) {
   }
 }
 
+function fixtureText(text) {
+  return text + require('../../test/fixtures/unicode.json').app_native;
+}
+
 module.exports = {
+  fixtureText,
   request, waitFor, restart: fixture => fixture.restart(), withHost, readClipboard, writeClipboard, writeClipboardPng,
 };

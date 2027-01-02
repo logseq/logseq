@@ -16,7 +16,7 @@ let visit env page =
     (Option.get (Api.get_string page "title"))
 
 let create_page env prefix =
-  let name = prefix ^ "-" ^ Util.random_uuid () in
+  let name = Const.name (prefix ^ "-" ^ Util.random_uuid ()) in
   let* page = Api.ls_api_call env "editor.createPage" [| Api.str name |] in
   let* () = visit env page in
   Js.Promise.resolve page
@@ -224,7 +224,7 @@ let () =
   t "property-panel-shares-width-with-long-values" (fun env ->
       let* page = create_page env "property-panel-width" in
       let* block = append env page "Panel owner" in
-      let name = "steps-" ^ Util.random_uuid () in
+      let name = Const.name ("steps-" ^ Util.random_uuid ()) in
       let* _ = Api.ls_api_call env "editor.upsertProperty"
           [| Api.str name; Api.obj [ "type", Api.str "default" ] |] in
       let value = String.concat " " (List.init 24 (fun _ -> "Follow the steps.")) in
@@ -245,7 +245,7 @@ let () =
 
   t "tagged-page-show-hidden-when-all-tag-props-hide-empty-test" (fun env ->
       let* page = create_page env "hidden-tag-properties" in
-      let property_name = "hide-empty-" ^ Util.random_uuid () in
+      let property_name = Const.name ("hide-empty-" ^ Util.random_uuid ()) in
       let* property = Api.ls_api_call env "editor.upsertProperty"
           [| Api.str property_name; Api.obj [ "type", Api.str "default" ] |] in
       let* _ = Api.ls_api_call env "editor.upsertBlockProperty"

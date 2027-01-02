@@ -1,0 +1,9 @@
+{
+  "id": "chats-completion",
+  "name": "Ask Chats",
+  "version": "1.0.0",
+  "description": "Send a prompt to the first connected Chats model.",
+  "main": "main.mjs",
+  "capabilities": ["editor-command", "local-services"],
+  "localServices": { "imports": ["chats/llm/1/complete"] }
+}
