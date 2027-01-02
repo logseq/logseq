@@ -307,6 +307,8 @@ let fetch_fresh inst gen =
              Runtime.repo () = inst.mounted_repo
          | _ -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
 
+let view_data_revision = ref 0
+
 let current_context () =
   let revision = (Runtime.model ()).Model.context_revision in
   let repo = Runtime.repo () and route = Runtime.route () in
@@ -921,7 +923,7 @@ type ops =
   ; o_add_object : ?title:string -> inst -> unit
   ; o_title_of_uuid : inst -> string -> string
   ; o_load_more : inst -> unit
-  ; o_full_action_rows : inst -> ((Views_wire.view_data, string) result -> unit) -> unit
+  ; o_full_action_rows : ?current:(unit -> bool) -> inst -> ((Views_wire.view_data, string) result -> unit) -> unit
   }
 
 let ops_ref : ops option ref = ref None

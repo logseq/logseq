@@ -1453,7 +1453,7 @@ let fitted_column_width ~apple (s : V.vstate) (c : V.column) labels =
 let fit_rows inst (state : V.vstate) ~current fit =
   if not (V.more_object_rows inst state.data) then fit state
   else
-    (V.ops ()).V.o_full_action_rows inst (function
+    (V.ops ()).V.o_full_action_rows ~current inst (function
       | Ok data when current () ->
           let full = {state with V.data} in
           let missing = List.filter (fun id -> not (Hashtbl.mem full.blocks id))
@@ -1503,11 +1503,20 @@ let resize_handle ~start_resize inst (c : V.column) : t =
           match previous with
           | Some (view, time) when view = s.view_uuid && now -. time <= 500. ->
               let apple = Lui_ui.host context = L.SwiftUIHost in
-              let request = !fit_request and gen = !(inst.V.data_gen) in
+              let request = !fit_request in
+              (* A width acknowledgement reloads the catalog while the next
+                 column is measured. It does not change the rows to fit. *)
+              let current_rows =
+                if V.more_object_rows inst s.data then
+                  let revision = !V.view_data_revision in
+                  let context = V.current_context () and rows = V.ctx_of inst in
+                  fun () -> revision = !V.view_data_revision && context () && V.ctx_of inst = rows
+                else
+                  let gen = !(inst.V.data_gen) in
+                  fun () -> V.fetch_fresh inst gen in
               let current () =
-                let live = V.get inst in
-                request = !fit_request && V.fetch_fresh inst gen
-                && V.table_fit_current ~started:s live in
+                request = !fit_request && current_rows ()
+                && V.table_fit_current ~started:s (V.get inst) in
               fit_rows inst s ~current (fun full ->
                 fitted_labels full c ~current (fun labels ->
                   Option.iter (save (V.get inst)) (fitted_column_width ~apple full c labels)))

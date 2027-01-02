@@ -3599,7 +3599,7 @@ let run_views ~registry ~profile ~finish =
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false)); o_export=(fun _ -> ());
        o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
-       o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
+       o_load_more=(fun _ -> ()); o_full_action_rows=(fun ?current:_ _ reply -> reply (Error "Full action rows are not installed"))};
     let rec next = function
       | [] ->
           Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
@@ -8033,7 +8033,7 @@ let run_views ~registry ~profile ~finish =
          o_create_view=(fun _ ~on_created:_ -> ()); o_move_view=(fun _ _ _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer [], (fun () -> false));
          o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
-         o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
+         o_full_action_rows=(fun ?current:_ _ reply -> reply (Error "Full action rows are not installed"))};
       Views_head.sorting_popup inst (popup_anchor ());
       Lui_elements.mount context ?parent (Lui_elements.column
         [Views_table.foldable inst ~key:"tab-fixture"

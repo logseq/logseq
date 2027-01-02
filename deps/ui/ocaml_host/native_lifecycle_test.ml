@@ -1155,9 +1155,14 @@ let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embe
   let column = Views_table.builtin_column (if file then "file" else "block/title") "Value" "string" () in
   let full = Views_wire.VFlat {rows=["a";"b"];count=2;previews=Hashtbl.create 0;qprops=[]} in
   let saved_ops = !V.ops_ref in
+  let change_rows = ref false in
   if windowed then begin
     Views_view.install_ops ();
-    V.install_ops { (V.ops ()) with o_full_action_rows = (fun _ done_ -> done_ (Ok full)) }
+    V.install_ops { (V.ops ()) with o_full_action_rows = (fun ?current inst done_ ->
+      ignore (V.new_fetch inst);
+      if !change_rows then incr V.view_data_revision;
+      if (Option.get current) () then done_ (Ok full)
+      else done_ (Error "View context changed")) }
   end;
   let app = Lui_app.create backend Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
@@ -1204,6 +1209,12 @@ let test_table_column_fit ?(file = false) ?(windowed = false) kind = Native_embe
     ignore (Lui_app.flush app);
     check "Cancelling restores the previous header and cell widths"
       (header_width () = Some 180 && width () = Some 180);
+    if windowed then begin
+      change_rows := true;
+      click 180.; click 180.;
+      check "A database change cancels an in-flight column fit" (width () = Some 180);
+      change_rows := false
+    end;
     click 180.;
     check "A single separator click leaves the query column alone" (width () = Some 180);
     click 181.;
