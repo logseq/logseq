@@ -933,7 +933,7 @@ let external_http_media_url source =
 (* cljs asset-link non-image branches: <audio>/<video> for media,
    a.asset-ref[href][download] for everything else — the elements ride
    the dom channel since controls/src/download/href have no props *)
-let file_block ?(captioned = false) uuid (b : Model.block) : t =
+let file_block ?(captioned = false) ?width ?height uuid (b : Model.block) : t =
  Lui_elements.scoped (fun context ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let file = uuid ^ "." ^ ext in
@@ -951,10 +951,7 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
     || (ext = "webm" && Str_util.starts_with b.Model.block_title "Audio-")
   in
   let is_video = video_extension ext in
-  let external_url =
-    if is_audio || is_video then
-      Option.bind b.Model.block_asset_url external_http_media_url
-    else None
+  let external_url = Option.bind b.Model.block_asset_url external_http_media_url
   in
   let url =
     match external_url with
@@ -965,12 +962,21 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
     Logseq_el.attrs_signal url (fun u ->
         if u = "" then base else ("src", u) :: base)
   in
+  let media_props =
+    (match width with
+     | Some width -> [ "width", Lui_protocol.IntValue (min width 109) ]
+     | None -> [])
+    @ (match height with
+       | Some height -> [ "height", Lui_protocol.IntValue height ]
+       | None -> [])
+  in
   let body () =
     if is_audio then
       (* cljs audio-cp: <audio controls> — m4a carries a typed
          <source> child instead of a src attr *)
       Logseq_el.el ~key:("au-" ^ uuid) ~tag:"audio"
         ~attrs_signal_v:(src_attrs [ ("controls", "") ])
+        ~ext_props:media_props
         (if ext = "m4a" then
            [ Logseq_el.el ~key:"src" ~tag:"source"
                ~attrs_signal_v:
@@ -981,6 +987,7 @@ let file_block ?(captioned = false) uuid (b : Model.block) : t =
       (* cljs asset-video: <video.asset-video controls src> *)
       Logseq_el.el ~key:("vd-" ^ uuid) ~tag:"video" ~style_class:"asset-video"
         ~attrs_signal_v:(src_attrs [ ("controls", "") ])
+        ~ext_props:media_props
         []
     else
       (* cljs web: a.asset-ref[href=src][download=file-name] *)
@@ -1020,7 +1027,11 @@ let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
   let file = uuid ^ ".pdf" in
   let href = "../assets/" ^ file in
   let missing = missing_for uuid context (asset_missing_eligible b) in
-  let st = asset_url_sig ~mime:"application/pdf" file context in
+  let st =
+    match Option.bind b.Model.block_asset_url external_http_media_url with
+    | Some external_url -> Signal.constant context.Lui_ui.ui_scheduler external_url
+    | None -> Signal.value (asset_url_sig ~mime:"application/pdf" file context)
+  in
   let label =
     let title = String.trim b.Model.block_title in
     if title = "" then file else title
@@ -1034,7 +1045,7 @@ let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
        pressable label, not a link *)
     Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
     (Ui_parts.pressable ~on_press:(fun _ ->
-         let url = Runtime.signal_get st in
+         let url = Signal.get st in
          if url <> "" then open_pdf url
          else open_local_asset_file ~uuid ~ext:"pdf" ~label ~open_file:open_pdf)
        (text ~key:("pdf-" ^ uuid)
@@ -1136,12 +1147,12 @@ let whiteboard_block uuid ext (b : Model.block) : t =
       Ui_parts.pressable ~on_press:open_editor
         (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))
 
-let content_view ?(captioned = false) uuid (b : Model.block) : t =
+let content_view ?(captioned = false) ?width ?height uuid (b : Model.block) : t =
   match b.Model.block_asset_type with
   | Some ext when is_image ext -> image_block uuid b
   | Some "pdf" -> pdf_block ~captioned uuid b
   | Some ext when whiteboard_plugin ext <> None -> whiteboard_block uuid ext b
-  | _ -> file_block ~captioned uuid b
+  | _ -> file_block ~captioned ?width ?height uuid b
 
 (* whole asset branch — .asset-block-wrap replaces .block-content inside
    .block-content-wrapper (cljs block.cljs asset render path). PDF and
@@ -1208,7 +1219,7 @@ let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (v
                  (Signal.value ready)])))
   | Some uuid, Some ext when ext <> "" ->
       Ui_components.with_props [Ui_components.Prop.overflow `hidden]
-        (column ~width ~height ~main:`end_ ~cross:`center [content_view ~captioned uuid block])
+        (column ~width ~height ~main:`end_ ~cross:`center [content_view ~captioned ~width ~height uuid block])
   | _ -> spacer []
 
 

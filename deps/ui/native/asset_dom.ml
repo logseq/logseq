@@ -1508,10 +1508,10 @@ let file_link ?(gallery = false) ~source ~label (block : Model.block) =
       Lui_elements.text ~value:label ?white_space []
   | _ ->
       let foreground = "var(--lx-accent-11, var(--ls-link-text-color))" in
-      let on_press () = Platform.open_url source in
+      let on_press () = Platform.open_url (source ()) in
       Ui_components.with_props Render_inline.reference_hover @@
       if gallery then Lui_elements.text ~value:label ?white_space ~foreground ~on_press []
-      else Lui_elements.link ~url:source ~style_class:"asset-container"
+      else Lui_elements.link ~url:(source ()) ~style_class:"asset-container"
           ~text:label ~foreground ~on_press []
 
 let open_table_file ~uuid ~ext ~label:_ ~shift ~new_window value =
@@ -1533,21 +1533,21 @@ let gallery_cover ?(captioned = false) ?(preview_image = true) ~width ~height (v
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when ext <> "" ->
       let file = uuid ^ "." ^ ext in
-      let source = match block.Model.block_asset_url with
+      let source () = match block.Model.block_asset_url with
         | Some url when url <> "" -> url
         | _ -> asset_source file in
       let content =
         if is_image ext then
           let thumbnail = Lui_elements.row ~width ~height ~style_class:"asset-container"
             [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
-               (Lui_elements.image ~url:source ~alt:"" ~width ~height ~loading:`lazy_ [])] in
+               (Lui_elements.image ~url:(source ()) ~alt:"" ~width ~height ~loading:`lazy_ [])] in
           if not preview_image then thumbnail else
           Ui_parts.pressable
             ~on_press:(fun _ ->
-              show_image_lightbox ~sources:[|source|] ~start:0 ~alt:block.Model.block_title)
+              show_image_lightbox ~sources:[|source ()|] ~start:0 ~alt:block.Model.block_title)
             thumbnail
         else if audio_extension ext || video_extension ext then
-          let source = media_playback_source source in
+          let source = media_playback_source (source ()) in
           let audio_webm =
             ext = "webm" && Str_util.starts_with block.Model.block_title "Audio-"
             && Platform.is_mac ()
@@ -1909,7 +1909,7 @@ let block_view_content ~image_mode uuid (b : Model.block) : Lui_elements.t =
            media_player ~uuid ~source ~label ~is_video ~audio_webm b
          else
            let label = Views_wire.asset_file_label ~title:b.block_title ~uuid ~ext in
-           file_link ~source ~label b) ]))
+           file_link ~source:(fun () -> source) ~label b) ]))
 
 let asset_view ~image_mode uuid (b : Model.block) : Lui_elements.t =
   let pending ext file =
