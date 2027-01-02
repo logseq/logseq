@@ -198,10 +198,10 @@ void logseq.ready(async () => {
           await logseq.Settings.set('label', 'set')
         },
       }),
-      ui.grid({ columns: 7, gap: 2 }, [
-        ui.text({ content: 'Mo', size: 10 }),
-        ui.text({ content: 'Tu', size: 10 }),
-        ui.text({ content: 'We', size: 10 }),
+      ui.grid({ columns: 7, gap: 2, cross: 'stretch', minWidth: 0, minHeight: 0, grow: 1 }, [
+        ui.text({ content: 'Mo', size: 10, whiteSpace: 'nowrap', ellipsis: true }),
+        ui.text({ content: 'Tu', size: 10, strikethrough: true, maxLines: 1 }),
+        ui.text({ content: 'We', size: 10, whiteSpace: 'pre-wrap' }),
         ui.text({ content: 'Th', size: 10 }),
         ui.text({ content: 'Fr', size: 10 }),
         ui.text({ content: 'Sa', size: 10 }),

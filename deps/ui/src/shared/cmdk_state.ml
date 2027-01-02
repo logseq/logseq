@@ -393,43 +393,36 @@ let dev_mode () =
 (* cljs command-palette/history: localStorage "commands-history" is a
    JSON array of {id,timestamp}; top-commands sorts by invoke count
    descending, ties keep the :id sort order *)
-let invoke_counts () : (string, int) Hashtbl.t =
-  let h = Hashtbl.create 16 in
-  (match Ui_services.storage_get "commands-history" with
-   | None -> ()
-   | Some s -> (
-       try
-         match Json.get_arr (Json.decode s) with
-         | Some entries ->
-             List.iter
-               (fun e ->
-                 match Json.member "id" e with
-                 | Some (Json.Str id) ->
-                     Hashtbl.replace h id
-                       (Option.value (Hashtbl.find_opt h id)
-                          ~default:0
-                       + 1)
-                 | _ -> ())
-               entries
-         | None -> ()
-       with _ -> ()));
-  h
+let history_entries = function
+  | None -> []
+  | Some raw ->
+      try Option.value (Json.get_arr (Json.decode raw)) ~default:[]
+      with _ -> []
+
+(* Command matching runs several times per input. Reuse only the tally
+   for the exact stored value, including changes made by another window. *)
+let invoke_counts =
+  let cached = ref None in
+  fun () ->
+    let raw = Ui_services.storage_get "commands-history" in
+    match !cached with
+    | Some (previous, counts) when previous = raw -> counts
+    | _ ->
+        let counts = Hashtbl.create 16 in
+        List.iter (fun entry ->
+          match Json.member "id" entry with
+          | Some (Json.Str id) ->
+              Hashtbl.replace counts id (1 + Option.value (Hashtbl.find_opt counts id) ~default:0)
+          | _ -> ()) (history_entries raw);
+        cached := Some (raw, counts);
+        counts
 
 let record_invoke (svs : Svs.t) (c : Svs.cmd) =
   let ts = int_of_float (svs.Svs.now_ms ()) in
   let entry =
     Json.Obj [ "id", Json.Str c.Svs.id; "timestamp", Json.Num (float_of_int ts) ]
   in
-  let hist =
-    match Ui_services.storage_get "commands-history" with
-    | Some s -> (
-        try
-          match Json.get_arr (Json.decode s) with
-          | Some a -> a
-          | None -> []
-        with _ -> [])
-    | None -> []
-  in
+  let hist = history_entries (Ui_services.storage_get "commands-history") in
   Ui_services.storage_set "commands-history"
     (Json.encode (Json.Arr (entry :: hist)))
 
@@ -1249,6 +1242,8 @@ let refresh ?(clear = true) ?(coalesce = false) st =
           | Some G_current_page ->
               (match st.svs.Svs.route_page_uuid () with
                | None -> Ui_task.resolve ([], 0)
+               | Some page when not (st.svs.Svs.route_is_block_zoom ()) ->
+                   search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
                | Some uuid ->
                    let* node = st.svs.Svs.invoke "thread-api/pull"
                      [Wire.String repo;

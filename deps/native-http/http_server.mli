@@ -3,8 +3,9 @@
     One accept thread plus one connection thread per client. The handler
     owns the response: call {!write_head}, zero or more {!write}, then
     {!res_end}. Streaming responses such as SSE may keep the response open;
-    the connection thread waits for peer disconnect without consuming
-    pipelined input. *)
+    register {!on_close} to detect disconnects while the connection thread
+    buffers pipelined input. A full read buffer applies backpressure until
+    the response ends or the server closes. *)
 
 type req
 type res

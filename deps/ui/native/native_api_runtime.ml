@@ -19,17 +19,20 @@ let error_message error = Printexc.to_string error
 
 let call_on_main ~timeout_seconds call =
   let lock = Mutex.create () in
-  let condition = Condition.create () in
+  let read_fd, write_fd =
+    if Sys.win32 then Unix.socketpair ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0
+    else Unix.pipe ~cloexec:true () in
   let outcome = ref None in
   let deliver value =
-    Mutex.lock lock;
-    if !outcome = None then begin
-      outcome := Some value;
-      Condition.signal condition
-    end;
-    Mutex.unlock lock
+    Mutex.protect lock (fun () ->
+      if !outcome = None then begin
+        outcome := Some value;
+        Unix.close write_fd
+      end)
   in
-  Host.enqueue (fun () ->
+  let timeout = Error "desktop API invocation timed out" in
+  let wait () =
+    Host.enqueue (fun () ->
       try
         let promise = call () in
         ignore
@@ -43,19 +46,18 @@ let call_on_main ~timeout_seconds call =
                   Js.Promise.resolve Js.Json.JNull)
                 promise))
       with exn -> deliver (Error (Printexc.to_string exn)));
-  ignore
-    (Thread.create
-       (fun () ->
-         Thread.delay timeout_seconds;
-         deliver (Error "desktop API invocation timed out"))
-       ());
-  Mutex.lock lock;
-  while !outcome = None do
-    Condition.wait condition lock
-  done;
-  let result = Option.get !outcome in
-  Mutex.unlock lock;
-  result
+    (* The transport thread owns the deadline even if the UI stops pumping. *)
+    let deadline = Host.timer_time () +. timeout_seconds in
+    let rec await () =
+      let remaining = max 0. (deadline -. Host.timer_time ()) in
+      match Unix.select [read_fd] [] [] remaining with
+      | [], _, _ -> deliver timeout
+      | _ -> ()
+      | exception Unix.Unix_error (Unix.EINTR, _, _) -> await () in
+    await ();
+    Mutex.protect lock (fun () -> Option.get !outcome)
+  in
+  Fun.protect ~finally:(fun () -> deliver timeout; Unix.close read_fd) wait
 
 let invoke_on_main ?(timeout_seconds = 42.) method_name args =
   call_on_main ~timeout_seconds (fun () ->

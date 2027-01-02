@@ -54,6 +54,12 @@
  (modes native)
  (libraries logseq_ui_native lui.store unix threads.posix))
 
+(test
+ (name popup_chrome_test)
+ (modules popup_chrome_test)
+ (modes native)
+ (libraries logseq_ui_native unix threads.posix))
+
 (executable
  (name local_services_probe)
  (modules local_services_probe)
