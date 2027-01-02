@@ -25,9 +25,10 @@ type insertion_position = First_child | Last_child | Before | After
 type insert_options =
   { position : insertion_position; custom_uuid : string option; auto_ordered_list : bool }
 type property_key = string
+type property_ref = string
 type property_value = Text_value of string | Number_value of float | Checkbox_value of bool
-type property_patch = (property_key * property_value option) list
-type property_set = (property_key * property_value) list
+type property_patch = (property_ref * property_value option) list
+type property_set = (property_ref * property_value) list
 type batch_block = { content : string; properties : property_set; children : batch_block list }
 type page_edge = Prepend | Append
 type move_position = Move_before | Move_after | Move_into
@@ -51,7 +52,7 @@ type mutation =
   | Delete_property of property_key
   | Assign_property of {
       target : identity;
-      key : property_key;
+      key : property_ref;
       values : property_value list;
       reset : bool;
       entity_id : bool;
@@ -62,8 +63,8 @@ type mutation =
   | Insert_batch_blocks of identity * batch_block list * insertion_position
   | Insert_page_block of identity * string * page_edge * property_set
   | Update_block of identity * string * property_patch
-  | Upsert_block_property of identity * property_key * property_value
-  | Remove_block_property of identity * property_key
+  | Upsert_block_property of identity * property_ref * property_value
+  | Remove_block_property of identity * property_ref
   | Remove_block of identity
   | Move_block of identity * identity * move_position
   | Create_page of string * string option
@@ -1239,6 +1240,12 @@ let property_key key =
   else Ok key
 
 let property_key_value key = key
+
+let property_ref key =
+  if String.contains key '/' then property_ident key
+  else property_key key
+
+let property_ref_value key = key
 let insertion_position options = options.position
 let custom_uuid options = options.custom_uuid
 let auto_ordered_list options = options.auto_ordered_list
@@ -1281,7 +1288,7 @@ let property_patch value =
       let rec collect result = function
         | [] -> Ok (List.rev result)
         | (key, value) :: rest ->
-            let* key = property_key key in
+            let* key = property_ref key in
             let* value = match value with Json.Null -> Ok None
               | _ -> Result.map Option.some (decode_property_value value) in
             collect ((key, value) :: result) rest in
@@ -1543,7 +1550,7 @@ let decode_schema = function
   | [|Json.String "assignProperty"; target; Json.String key; Json.Array values;
       Json.Bool reset; Json.Bool entity_id|] ->
       let* target = decode_identity ~page:false target in
-      let* key = property_key key in
+      let* key = property_ref key in
       let rec decode acc = function
         | [] -> Ok (List.rev acc)
         | value :: rest ->
@@ -1694,12 +1701,12 @@ let decode_request ~operation value =
       let* properties = property_patch properties in Ok (Mutate (Update_block (identity, text, properties)))
   | 14, Json.Array [|value; Json.String key; property_value|] ->
       let* identity = decode_identity ~page:false value in
-      let* key = property_key key in
+      let* key = property_ref key in
       let* property_value = decode_property_value property_value in
       Ok (Mutate (Upsert_block_property (identity, key, property_value)))
   | 15, Json.Array [|value; Json.String key|] ->
       let* identity = decode_identity ~page:false value in
-      let* key = property_key key in Ok (Mutate (Remove_block_property (identity, key)))
+      let* key = property_ref key in Ok (Mutate (Remove_block_property (identity, key)))
   | 16, Json.Array [|value|] ->
       let* identity = decode_identity ~page:true value in Ok (Get_page_blocks_tree identity)
   | 17, Json.Array [|value|] ->

@@ -748,7 +748,7 @@ function propertyValues(value: unknown, patch = false): PropertyPatch {
   const entries = Object.entries(copy)
   if (entries.length > 32) failure('Resource_limit')
   for (const [key, value] of entries) {
-    propertyKey(key)
+    propertyRef(key)
     if (value === null) {
       if (!patch) failure('Invalid_request')
     } else if (
@@ -829,6 +829,11 @@ function propertyKey(value: string): string {
     failure('Invalid_request')
   if (bytes(value) > 64) failure('Resource_limit')
   return value
+}
+
+function propertyRef(value: string): string {
+  if (typeof value !== 'string') failure('Invalid_request')
+  return value.includes('/') ? propertyIdent(value) : propertyKey(value)
 }
 
 function content(value: string): string {
@@ -2861,7 +2866,7 @@ export const logseq = surface({
         failure('Invalid_request')
       if (Object.keys(patch).length > 32) failure('Resource_limit')
       for (const [name, value] of Object.entries(patch)) {
-        propertyKey(name)
+        propertyRef(name)
         if (
           value !== null &&
           !['string', 'number', 'boolean'].includes(typeof value)
@@ -2883,7 +2888,7 @@ export const logseq = surface({
       opts?: { reset?: boolean; entityId?: boolean }
     ) {
       const target = identity(value),
-        name = propertyKey(key),
+        name = propertyRef(key),
         copy = data(property)
       if (copy === null) failure('Invalid_request')
       if (Array.isArray(copy) || opts?.reset || opts?.entityId) {
@@ -2906,7 +2911,7 @@ export const logseq = surface({
     },
     removeBlockProperty(value: Identity, key: string) {
       const target = identity(value),
-        name = propertyKey(key)
+        name = propertyRef(key)
       return call((host) => host.removeBlockProperty(target, name))
     },
     getPageLinkedReferences(value: Identity) {
