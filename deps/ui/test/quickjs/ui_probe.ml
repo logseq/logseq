@@ -1649,6 +1649,82 @@ let run path =
    | Error error -> failwith ("slice probe load: " ^ error_name error));
 
   progressive_stream_probe ();
+
+  (* Deep board UI tree + recoverable oversized setUiTree rejection through
+     Plugin_host / Plugin_runner. *)
+  let budget_id = success (plugin_id "ui-tree-budget-host-probe") in
+  let budget_source =
+    {|export async function run(host) {
+        await host.registerSurface({ key: "board", title: "Board", kind: "pane" });
+        const { slot } = await host.allocateCallback(async (eventHost, mode) => {
+          if (mode === "oversized") {
+            let deep = { type: "text", content: "too-deep" };
+            for (let i = 0; i < 140; i++) deep = { type: "column", children: [deep] };
+            let caught = null;
+            try { await eventHost.setUiTree("board", deep); } catch (e) { caught = e; }
+            if (caught !== "Resource_limit") throw new Error("expected Resource_limit, got " + String(caught));
+            await eventHost.setUiTree("board", { type: "text", content: "recovered" });
+          } else {
+            await eventHost.setUiTree("board", { type: "text", content: "alive:" + String(mode) });
+          }
+          return [];
+        });
+        let board = { type: "button", label: "Deep board", onPress: { slot } };
+        for (let i = 0; i < 14; i++) board = { type: "column", children: [board] };
+        await host.setUiTree("board", board);
+        return [];
+      }|} in
+  let budget_runner =
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:budget_id
+      ~grants:[Editor_command] ~source:budget_source) |> success in
+  let budget_surface () =
+    List.find (fun s -> s.Plugin_host.surface_id = "ui-tree-budget-host-probe")
+      (Plugin_host.portable_surfaces ()) in
+  let rec find_button_slot = function
+    | Plugin_ui.Button b -> Some b.on_press
+    | Plugin_ui.Column c -> Array.find_map find_button_slot c.children
+    | _ -> None in
+  let budget_slot =
+    match (budget_surface ()).Plugin_host.surface_tree |> Option.to_result ~none:"missing" with
+    | Ok tree -> (match find_button_slot tree with Some slot -> slot | None -> failwith "missing deep board button")
+    | Error _ -> failwith "deep board tree not stored" in
+  let budget_services, budget_reads, budget_writes = Plugin_read_services.capture_editor ~id:budget_id in
+  (match task (Plugin_host.invoke_surface_event ~writes:budget_writes
+                 ~id:"ui-tree-budget-host-probe" ~slot:budget_slot ~args:(Json.String "oversized")
+                 budget_services budget_reads) with
+   | Ok _ -> ()
+   | Error error -> failwith ("oversized recovery event: " ^ error_name error));
+  check "oversized setUiTree keeps host runner alive"
+    (Plugin_runner.current budget_runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error budget_runner.Plugin_host.runner)
+     && surface_text (budget_surface ()) = Some "recovered");
+  (match task (Plugin_host.invoke_surface_event ~writes:budget_writes
+                 ~id:"ui-tree-budget-host-probe" ~slot:budget_slot ~args:(Json.String "next")
+                 budget_services budget_reads) with
+   | Ok _ -> ()
+   | Error error -> failwith ("post-recovery event: " ^ error_name error));
+  check "subsequent render after oversized setUiTree succeeds"
+    (surface_text (budget_surface ()) = Some "alive:next");
+  Plugin_host.unload_command_plugin budget_runner;
+
+  let paint_id = success (plugin_id "paint-budget-probe") in
+  let paint_source =
+    {|export async function run(host) {
+        await host.registerSurface({key:"paint", title:"Paint", kind:"pane"});
+        const shapes = Array.from({length:2048}, (_,i)=>({type:"circle",cx:i,cy:0,r:2,fill:"#334455"}));
+        await host.setUiTree("paint", {type:"canvas",children:[{type:"layer",key:"dots",x:0,y:0,shapes}]});
+        return [];
+    }|} in
+  let paint_runner =
+    task (Plugin_host.load_command_plugin ~renderers:[] ~id:paint_id
+      ~grants:[Editor_command] ~source:paint_source) |> success in
+  check "large layer reaches native plugin surface"
+    (List.exists (fun s -> s.Plugin_host.surface_id = "paint-budget-probe" &&
+       match s.surface_tree with
+       | Some (Plugin_ui.Canvas { children = [| Canvas_layer layer |]; _ }) ->
+           Array.length layer.shapes = 2048
+       | _ -> false) (Plugin_host.portable_surfaces ()));
+  Plugin_host.unload_command_plugin paint_runner;
   print_endline "ui probe ok"
 
 let () = run Sys.argv.(1)
