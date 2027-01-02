@@ -6,7 +6,13 @@ let install registry =
   Browser_pane.register registry;
   Pane_plugins.register Browser ~icon:"world"
     ~create:(fun () -> Layout_model.Browser "") Browser_pane.view;
-  Herdr_pane.install ~attach:Terminal_pane.attach;
+  (* Only load native code explicitly supplied by the launching process.
+     Graph data and portable plugin packages cannot select a library. *)
+  Option.iter (fun path ->
+    if Filename.is_relative path then invalid_arg "LOGSEQ_NATIVE_PLUGIN must be absolute";
+    Dynlink.loadfile_private path;
+    Plugin_native.Entry.install ~attach:Terminal_pane.attach)
+    (Sys.getenv_opt "LOGSEQ_NATIVE_PLUGIN");
   Terminal_pane.register registry;
   Pane_plugins.register Terminal ~icon:"terminal"
     ~create:(fun () -> Layout_model.Terminal (Ui_services.env_random_uuid ()))

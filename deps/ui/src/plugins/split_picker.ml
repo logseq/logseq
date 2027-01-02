@@ -16,8 +16,8 @@ let result_label title =
 let extension_panes : (unit -> (string * string) list) ref = ref (fun () -> [])
 
 let plugins model query =
-  let items = Pane_plugins.available model |> List.map (fun ((p : C.plugin), icon, create) ->
-    { title = I18n.t p.label; icon; target = Launch create }, (if p.id = C.Chats then "Chats ChatGPT Claude Ollama" else C.name p.id)) in
+  let items = Pane_plugins.available model |> List.map (fun (id, title, icon, create) ->
+    { title; icon; target = Launch create }, (if id = C.Chats then "Chats ChatGPT Claude Ollama" else C.name id)) in
   let items = items @ List.map (fun (id, title) ->
     { title; icon = "puzzle"; target = Document (L.Plugin (id, None)) }, id) (!extension_panes ()) in
   let items = items @ List.map (fun (key, title) ->

@@ -374,6 +374,8 @@ module Handbook = struct
 end
 
 module I18n = struct
+  let current_lang = I18n.current_lang
+  let sub = I18n.sub
   let t = I18n.t
   let t1 = I18n.t1
   let tf = I18n.tf

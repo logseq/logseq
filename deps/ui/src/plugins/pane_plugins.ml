@@ -16,10 +16,10 @@ let register id ~icon ~create render =
   Hashtbl.replace providers id { icon; create; render }
 
 let available model =
-  C.available () |> List.filter_map (fun (plugin : C.plugin) ->
-    if not (C.enabled plugin.id model) then None else
-    Option.map (fun provider -> plugin, provider.icon, provider.create)
-      (Hashtbl.find_opt providers plugin.id))
+  C.pane_labels () |> List.filter_map (fun (id, title) ->
+    if not (C.enabled id model) then None else
+    Option.map (fun provider -> id, title, provider.icon, provider.create)
+      (Hashtbl.find_opt providers id))
 
 let unavailable () =
   column ~grow:1. ~main:`center ~cross:`center ~padding:16

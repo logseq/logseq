@@ -6,8 +6,9 @@ type plugin = {
   description : string;
   config : string;
 }
-val register_native : namespace:string -> key:string -> label:string -> description:string ->
-  config:string -> requires:id list -> title:(string option -> string) -> id
+val register_native : namespace:string -> label:(unit -> string) ->
+  requires:id list -> title:(string option -> string) -> id
+val pane_labels : unit -> (id * string) list
 val is_native : string -> bool
 val native_title : string -> string option -> string option
 val default_enabled : id -> bool

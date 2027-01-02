@@ -26,10 +26,9 @@ let catalog =
 
 let native = Hashtbl.create 4
 
-let register_native ~namespace ~key ~label ~description ~config ~requires ~title =
-  let id = Native namespace in
-  Hashtbl.replace native namespace ({id; key; label; description; config}, requires, title);
-  id
+let register_native ~namespace ~label ~requires ~title =
+  Hashtbl.replace native namespace (label, requires, title);
+  Native namespace
 
 let is_native namespace = Hashtbl.mem native namespace
 
@@ -45,16 +44,18 @@ let supported = function
   | Browser | Terminal -> Platform.desktop
 
 let available () =
-  let extras = Hashtbl.fold (fun _ (plugin, _, _) acc -> plugin :: acc) native [] in
-  List.filter (fun p -> supported p.id) (catalog @ extras)
+  List.filter (fun p -> supported p.id) catalog
+
+let pane_labels () =
+  let builtins = List.map (fun p -> p.id, I18n.t p.label) (available ()) in
+  Hashtbl.fold (fun key (label, _, _) acc -> (Native key, label ()) :: acc) native builtins
 
 let rec enabled id model =
   supported id &&
   match id with
   | Native key ->
-      let plugin, requires, _ = Hashtbl.find native key in
-      List.for_all (fun dep -> enabled dep model) requires &&
-      Wire.get model.Model.graph_config plugin.config = Some (Wire.Bool true)
+      let _, requires, _ = Hashtbl.find native key in
+      List.for_all (fun dep -> enabled dep model) requires
   | Left_sidebar -> Model.sidebar_enabled model
   | Flashcards -> Model.flashcards_enabled model
   | _ ->
