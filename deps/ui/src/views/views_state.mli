@@ -168,6 +168,9 @@ type vstate = {
   query_rows : string list;
   query_error : string option;
   asset_class : bool;
+  pdf_annotations : W.t Smap.t;
+  pdf_annotation_children : string list Smap.t;
+  pdf_expanded : Sset.t;
   query_idents : string list;
   is_advanced : bool;
   query_scalar_rows : W.t list;
