@@ -250,6 +250,39 @@ let create_order_list_delta_conn ?(other_list_size = 0) () =
                 let eid = 100 + i in
                 child eid 99 (Printf.sprintf "a%02d" i) (Some "number") eid))))
 
+let test_order_list_batch () =
+  let conn = create_order_list_delta_conn ~other_list_size:64 () in
+  let db = db_of conn in
+  let uuids = List.init 64 (fun i ->
+    Wire.Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" (100 + i))) in
+  let snapshot db ids =
+    Ldb.entity_lookups := 0;
+    let blocks = Wire.get_exn "blocks" (Render_snapshot.canonical_blocks db ids) in
+    blocks, !Ldb.entity_lookups
+  in
+  let verify db =
+    let blocks, lookups = snapshot db (List.rev uuids) in
+    let pairs = match blocks with Wire.Map pairs -> pairs | _ -> assert false in
+    List.iteri (fun i u ->
+      check "reverse-requested siblings keep their displayed position"
+        (Wire.get_exn "block.temp/order-list-index" (List.assoc u pairs) = Wire.Int (i + 1)))
+      uuids;
+    check "batch avoids a left chain per row" (lookups < 64 * 16)
+  in
+  verify db;
+  let crowded = List.init 70 (fun i ->
+    Add (Entity_id (200 + i), "block/order", String "a62V")) in
+  verify (Datascript.db_with crowded db)
+
+let test_linked_reference_descendants () =
+  let db = Datascript.conn_from_datoms ~schema:(Db_test_util.schema ())
+    (List.map (fun (e, parent) -> datom ~e ~a:"block/parent" ~v:(Ref parent) ())
+       [10, 11; 11, 10; 12, 11; 13, 12]) |> db_of in
+  check "overlapping and cyclic subtrees only contribute each descendant once"
+    (Db_view.descendant_ids db [10; 11] = [10; 11; 12; 13]);
+  check "unmatched include terminates on a parent cycle"
+    (Db_view.matched_ref_block_ids_under_top db [10] [99] [] [] = [])
+
 (* sibling_index_markers must agree with the per-child
    order_list_index/emitted value on every child *)
 let test_order_list_index_markers_match_per_child () =
@@ -4467,6 +4500,8 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "ordinary-sibling-skips-closed-value-property-children" `Quick test_ordinary_sibling_skips_closed_value_property_children;
     Alcotest.test_case "ordinary-sibling-ignores-stale-order-datoms" `Quick test_ordinary_sibling_ignores_stale_order_datoms;
     Alcotest.test_case "ordinary-sibling-preserves-parent-and-tie-order" `Quick test_ordinary_sibling_preserves_parent_and_tie_order;
+    Alcotest.test_case "linked-reference-descendants" `Quick test_linked_reference_descendants;
+    Alcotest.test_case "order-list-batch" `Quick test_order_list_batch;
     Alcotest.test_case "order-list-index-markers-match-per-child" `Quick test_order_list_index_markers_match_per_child;
     Alcotest.test_case "order-list-shifted-uuids-reports-displaced-sibling" `Quick test_order_list_shifted_uuids_reports_displaced_sibling;
     Alcotest.test_case "order-list-shifted-uuids-covers-descendants" `Quick test_order_list_shifted_uuids_covers_descendants;

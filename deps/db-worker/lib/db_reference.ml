@@ -69,6 +69,7 @@ let effective_refs_fn db =
     | Some r -> r
     | None ->
         let own = own_refs db eid in
+        Hashtbl.add memo eid own;
         let res =
           match datom_v db eid "block/parent" with
           | Some p -> IdSet.union own (eff p)
@@ -92,6 +93,7 @@ let allowed_subtree_refs_fn db eff excludes =
     match Hashtbl.find_opt memo eid with
     | Some r -> r
     | None ->
+        Hashtbl.add memo eid IdSet.empty;
         let res =
           if blocked eid then IdSet.empty
           else
@@ -105,15 +107,8 @@ let allowed_subtree_refs_fn db eff excludes =
   in
   sub
 
-(* matches-filters? — includes AND, excludes NONE (against
-   exclude-set). *)
-let matches_filters ~include_set ~exclude_set includes excludes =
-  (includes = [] || List.for_all (fun i -> IdSet.mem i include_set) includes)
-  && (excludes = []
-      || not (List.exists (fun e -> IdSet.mem e exclude_set) excludes))
-
-let filter_matched_ref_blocks db top_ref_block_ids includes excludes ~eff
-    ~class_ok ~can_satisfy_includes ~allowed_subrefs : IdSet.t =
+let filter_matched_ref_blocks db top_ref_block_ids excludes ~eff
+    ~class_ok ~can_satisfy_includes : IdSet.t =
   let rec loop stack visited out =
     match stack with
     | [] -> out
@@ -127,12 +122,9 @@ let filter_matched_ref_blocks db top_ref_block_ids includes excludes ~eff
           else if not (can_satisfy_includes eff_refs eid) then
             loop stack visited out
           else begin
-            let include_set = IdSet.union eff_refs (allowed_subrefs eid) in
-            let exclude_set = eff_refs in
             let out =
-              if matches_filters ~include_set ~exclude_set includes excludes
-              then IdSet.add eid out
-              else out
+              if List.exists (fun id -> IdSet.mem id eff_refs) excludes then out
+              else IdSet.add eid out
             in
             loop (child_ids db eid @ stack) visited out
           end
@@ -164,8 +156,8 @@ let matched_ref_block_ids_under_top db top_ref_block_ids includes excludes
             (fun cid -> has_datom db eid "block/tags" (Ref cid))
             class_ids')
   in
-  filter_matched_ref_blocks db top_ref_block_ids includes' excludes' ~eff
-    ~class_ok ~can_satisfy_includes ~allowed_subrefs
+  filter_matched_ref_blocks db top_ref_block_ids excludes' ~eff
+    ~class_ok ~can_satisfy_includes
 
 (* expand-to-top-refs — add ancestors of matched refs until reaching a
    top ref. *)
