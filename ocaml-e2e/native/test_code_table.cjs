@@ -35,21 +35,24 @@ async function tableFixture(fixture) {
     });
     const tree = await nodes();
     const header = ns => ns.find(n => n.identifier?.startsWith('vhc-') && n.identifier.endsWith('-' + column));
+    const view = tree.find(n => n.identifier?.startsWith('view-tab-'));
+    const uuid = view.identifier.slice(-36);
     const before = header(tree);
     const grip = tree.find(n => n.parent === before.id && n.dataAttrs?.includes('data-no-dnd'));
     await send('click', { target: { id: grip.id } });
     await send('click', { target: { id: grip.id } });
     await send('wait');
-    return waitFor('double-click resize of ' + column, 3000, async () => {
-      const w = header(await nodes())?.rect.width;
-      return w !== before.rect.width && w;
+    return waitFor('double-click resize of ' + column + ' from ' + before.rect.width, 5000, async () => {
+      const sizes = await pull({ uuid }, 'logseq.property.table/sized-columns');
+      const saved = sizes?.map.find(([key]) => key.kw === column)?.[1];
+      return saved && header(await nodes())?.rect.width === saved && saved;
     });
   };
   return { send, nodes, journal, kw, invoke, pull, insert, fit };
 }
 
 async function linkTable(fixture, cardinality) {
-  const { nodes, fit, kw, invoke, pull, insert } = await tableFixture(fixture);
+  const { send, nodes, fit, kw, invoke, pull, insert } = await tableFixture(fixture);
   const map = fields => ({ map: Object.entries(fields).map(([k, v]) => [kw(k), v]) });
   const apply = (op, ...args) =>
     invoke('apply-outliner-ops', [[kw(op), args]], map({ 'outliner-op': kw(op) }));
@@ -58,11 +61,20 @@ async function linkTable(fixture, cardinality) {
     'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/' + cardinality),
   }), map({ 'property-name': 'Link' }));
   const page = await pull(ident, 'block/uuid');
-  return { nodes, fit, kw, invoke, insert, map, apply, ident, page };
+  const open = async () => {
+    const path = '#/page/' + page.uuid;
+    // The first preview precedes creation of the default view. Wait for
+    // its tab so the cold restart loads the same persisted view.
+    await send('navigate', { path });
+    await waitFor('default property view', 10000, async () =>
+      (await nodes()).some(n => n.identifier?.startsWith('view-tab-')));
+    await fixture.restart({ initialHash: path });
+  };
+  return { nodes, fit, kw, invoke, insert, map, apply, ident, open };
 }
 
 test('property table fits the first named reference and count of a compact text cell', () => withHost(async fixture => {
-  const { nodes, fit, insert, map, apply, ident, page } = await linkTable(fixture, 'many');
+  const { nodes, fit, insert, map, apply, ident, open } = await linkTable(fixture, 'many');
   const row = { uuid: randomUUID() };
   const name = 'Quarterly notes';
   await insert([map({ 'block/uuid': row, 'block/title': name })]);
@@ -71,7 +83,7 @@ test('property table fits the first named reference and count of a compact text 
     map({ 'set-block-property?': true, 'new-block-id': { uuid } }));
   await add('[[' + name + ']]', '10000000-0000-4000-8000-000000000001');
   await add('Long hidden paragraph '.repeat(8), '20000000-0000-4000-8000-000000000002');
-  await fixture.restart({ initialHash: '#/page/' + page.uuid });
+  await open();
   await waitFor('compact property preview', 5000, async () => {
     const tree = await nodes();
     return tree.some(n => n.text === '+1') && tree.some(n => n.text === '[[');
@@ -83,7 +95,7 @@ test('property table fits the first named reference and count of a compact text 
 }));
 
 test('property table fits reference titles and Markdown labels on double-click', () => withHost(async fixture => {
-  const { nodes, fit, kw, invoke, insert, map, ident, page } = await linkTable(fixture, 'one');
+  const { nodes, fit, kw, invoke, insert, map, ident, open } = await linkTable(fixture, 'one');
   const target = { uuid: randomUUID() }, nested = { uuid: randomUUID() }, leaf = { uuid: randomUUID() };
   const rows = Array.from({ length: 120 }, () => ({ uuid: randomUUID() }));
   const owner = 'Quarterly planning notes';
@@ -105,7 +117,7 @@ test('property table fits reference titles and Markdown labels on double-click',
     return [op, [row, ident, value, map({ 'set-block-property?': true })]];
   });
   await invoke('apply-outliner-ops', values, map({ 'outliner-op': op }));
-  await fixture.restart({ initialHash: '#/page/' + page.uuid });
+  await open();
   await waitFor('rendered reference and link', 5000, async () => {
     const tree = await nodes();
     return tree.some(n => n.text === label) && tree.some(n => n.label === '[[' + owner + ']]');
