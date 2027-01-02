@@ -3900,6 +3900,32 @@ let test_blank_dsl_query_resource_renders_empty_result () =
   assert_resource_envelope db resource_key
     [ wkey [ kw "graph" ] ] expected (call_resource db resource_key)
 
+let test_query_resource_input_attribute () =
+  let conn, u = render_resource_fixture () in
+  let key = wire_of_edn
+    {|[:query {:kind :datalog :query [:find (pull ?b [:block/uuid])
+        :in $ ?a :where [?b :block/uuid ?u] [?b ?a "First child"]] :inputs [:block/title]}]|} in
+  let r = call_resource (db_of conn) key in
+  check "title input matches the selected child"
+    (get_in r.value [kw "rows"] = Some (Wire.Array [wu (u "journal-child-a")]));
+  check "a title edit invalidates the query"
+    (r.watch_all || wkey_has r.watch_keys (wkey [kw "attr"; kw "block/title"]));
+  let dynamic = wire_of_edn
+    {|[:query {:kind :datalog :query [:find (pull ?b [:block/uuid])
+        :where [?p :db/ident ?a] [?b ?a "right"]]}]|} in
+  let dynamic_result = call_resource (db_of conn) dynamic in
+  check "attribute resolved from another clause returns the matching block"
+    (get_in dynamic_result.value [kw "rows"] = Some (Wire.Array [wu (u "resource-block")]));
+  check "a property edit invalidates the dynamic query"
+    (dynamic_result.watch_all || wkey_has dynamic_result.watch_keys
+       (wkey [kw "attr"; kw "user.property/positioned"]));
+  let fixed = wire_of_edn
+    {|[:query {:kind :datalog :query [:find ?b :where [?b :block/title "First child"]]}]|} in
+  let fixed_result = call_resource (db_of conn) fixed in
+  check "a scalar projection keeps its fixed attribute watch"
+    (not fixed_result.watch_all &&
+     wkey_has fixed_result.watch_keys (wkey [kw "attr"; kw "block/title"]))
+
 (* query-resource-resolves-advanced-page-block-and-today-inputs-test *)
 let test_query_resource_resolves_advanced_inputs () =
   let conn, u = render_resource_fixture () in
@@ -5265,6 +5291,7 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_executes_dsl_with_only_serialized_context
   ; Alcotest.test_case "blank-dsl-query-resource-renders-an-empty-result-test" `Quick
       test_blank_dsl_query_resource_renders_empty_result
+  ; Alcotest.test_case "query-resource-attribute-input" `Quick test_query_resource_input_attribute
   ; Alcotest.test_case "query-resource-resolves-advanced-page-block-and-today-inputs-test" `Quick
       test_query_resource_resolves_advanced_inputs
   ; Alcotest.test_case "query-resource-keeps-escaped-paren-regex-inputs-test" `Quick
