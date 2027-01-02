@@ -1,12 +1,6 @@
 module S = Editor_state
 module W = Wire
-type prepared_asset = {
-  size : int;
-  checksum : string;
-  stage : unit -> bool Js.Promise.t;
-  write : name:string -> unit Js.Promise.t;
-  release : unit -> unit;
-}
+type prepared_asset
 val prepare_path_asset :
   repo:string ->
   (unit -> In_channel.t option) -> prepared_asset option Js.Promise.t

@@ -7289,7 +7289,9 @@ let install_asset_picker_fs : unit -> unit = [%mel.raw {|function () {
       return kind ? Promise.resolve({type: kind}) : Promise.reject(new Error('ENOENT: ' + path));
     },
     mkdir(path) { store.set(path, 'dir'); return Promise.resolve(); },
-    writeFile(path, _data) { store.set(path, 'file'); return Promise.resolve(); },
+    reads: [], writes: [],
+    readFile(path) { this.reads.push(path); return Promise.reject(this.error + ': ' + path); },
+    writeFile(path, _data) { this.writes.push(path); store.set(path, 'file'); return Promise.resolve(); },
     flush() { return Promise.resolve(); }
   };
   if (!globalThis.navigator.locks) {
@@ -7311,6 +7313,43 @@ let picker_file : unit -> Js.Json.t = [%mel.raw {|function () {
         payload.byteOffset + payload.byteLength));
     }};
 }|}]
+
+let test_duplicate_asset_repair (h : host) =
+  reset_editor ();
+  stage_page h [block "asset-target" ""];
+  let run error =
+    install_asset_picker_fs ();
+    let fs : Js.Json.t = [%mel.raw "window.pfs"] in
+    Stub_dom.set_field fs "error" error;
+    let retries = ref [] and selected = ref [] in
+    ops := [];
+    ignore (Fake_worker.install (fun name args ->
+      match name with
+      | "thread-api/q" -> W.Map [W.kw "block/uuid", W.Uuid "existing";
+          W.kw "block/title", W.String "Original"; W.kw "logseq.property.asset/type", W.String "txt"]
+      | "thread-api/db-sync-retry-asset-upload" -> retries := args :: !retries; W.Nil
+      | _ -> worker_handler h name args));
+    let upload = Option.get (A.capture_asset_upload ~drop_target:"asset-target" ()) in
+    let select ids = selected := ids; Js.Promise.resolve () in
+    let* _ = Js.Promise.make (fun ~resolve ~reject:_ ->
+      let saving busy = if not busy then resolve true [@u] in
+      Asset_dom.upload_files ~upload:{upload with upload_property = Some (select, saving)}
+        [| picker_file () |]) in
+    clear_asset_picker_fs ();
+    let reads : string array = Stub_dom.get_field fs "reads" in
+    let writes : string array = Stub_dom.get_field fs "writes" in
+    check "A duplicate inspects the original file and never inserts another asset"
+      (Array.length reads = 1 && String.ends_with ~suffix:"/existing.txt" reads.(0) && !ops = []);
+    Js.Promise.resolve (reads, writes, !selected, !retries)
+  in
+  let* _, writes, selected, retries = run "EIO" in
+  check "An unreadable duplicate fails without writing or selecting a new asset"
+    (writes = [||] && selected = [] && retries = []);
+  let* reads, writes, selected, retries = run "ENOENT" in
+  check "A missing duplicate repairs the original file and reuses its UUID"
+    (writes = reads && selected = ["existing"] && retries = [[W.String h.repo; W.String "existing"]]);
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
 
 let test_asset_insert_placement (h : host) =
   let* () = settle h 40 in
@@ -8328,6 +8367,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_page_block_deep_link h in
   let* () = test_favorite_toggle_uses_persisted_state h in
   let* () = test_asset_insert_placement h in
+  let* () = test_duplicate_asset_repair h in
   let* () = test_breadcrumb_parent_loading h in
   h.restore saved;
   Js.Promise.resolve ()

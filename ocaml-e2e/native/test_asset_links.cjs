@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { randomUUID, createHash } = require('node:crypto');
 const { dirname, join } = require('node:path');
-const { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync, readFileSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } = require('node:fs');
 const { fixtureText, request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function journalEditor(fixture) {
@@ -135,6 +135,40 @@ test('an image selected from autocomplete has a menu and an editable reference',
   assert.equal(multiple.filter(n => n.text === 'Lake').length, 1,
     'multiple references must not repeat the asset caption');
   assert.ok(multiple.some(n => n.text?.trim() === 'secondref'), 'adjacent text remains visible');
+}));
+
+test('duplicate drop restores the original asset file without creating a second asset', () => withHost(async fixture => {
+  const { state, nodes, input, add, finish, repo } = await journalEditor(fixture);
+  const dir = dirname(fixture.socketPath);
+  const source = join(dir, 'Report.png');
+  const payload = readFileSync(join(__dirname, '../../resources/icons/logseq.png'));
+  writeFileSync(source, payload);
+  await add();
+  await input('drop-files', { paths: [source] });
+  const asset = await waitFor('first upload', 5000, async () =>
+    (await state()).journals[0].blocks.find(b => b.title === 'Report'));
+  await finish();
+  const file = join(dir, 'graphs', repo.replace(/^logseq_db_/, ''), 'assets', asset.uuid + '.png');
+  assert.deepEqual(readFileSync(file), payload);
+  const retry = join(dir, 'Retry.md');
+  writeFileSync(retry, payload);
+  unlinkSync(file);
+  await fixture.restart();
+  await add();
+  const imageVisible = async () => (await nodes()).some(n => n.identifier === 'asset-img-' + asset.uuid);
+  assert.equal(await imageVisible(), false);
+  await input('drop-files', { paths: [retry] });
+  await waitFor('restored payload', 5000, () => existsSync(file) && readFileSync(file).equals(payload));
+  await waitFor('restored image without another edit', 3000, imageVisible);
+  await finish();
+  writeFileSync(file, 'Local edits');
+  await add();
+  await input('drop-files', { paths: [retry] });
+  await finish();
+  assert.equal(readFileSync(file, 'utf8'), 'Local edits');
+  const blocks = (await state()).journals[0].blocks;
+  assert.ok(!blocks.some(b => b.title === '[[' + asset.uuid + ']]'));
+  assert.deepEqual(blocks.filter(b => ['Report', 'Retry'].includes(b.title)).map(b => b.uuid), [asset.uuid]);
 }));
 
 async function remotePdf(fixture, repo, journal, url, uuid = randomUUID()) {

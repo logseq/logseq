@@ -575,19 +575,20 @@ external pfs_write_unlocked :
 external pfs_flush : pfs -> unit Js.Promise.t = "flush" [@@mel.send]
 
 external request_asset_lock :
-  string -> (Js.Json.t -> unit Js.Promise.t [@u]) -> unit Js.Promise.t =
+  string -> (Js.Json.t -> 'a Js.Promise.t [@u]) -> 'a Js.Promise.t =
   "request" [@@mel.scope "navigator.locks"]
 
 (* Coordinate uploads with the worker's create-only sync downloads. *)
-let pfs_write_file pfs path payload =
+let pfs_with_writer pfs path f =
   request_asset_lock ("logseq-asset:" ^ Filename.basename path)
     (fun [@u] _ ->
-       let* () = pfs_write_unlocked pfs path payload in
-       (* LightningFS persists file bytes immediately but serializes the
-          metadata superblock through a debounce. A visible asset must not
-          depend on that later timer, so flush the superblock before this
-          write reports success. *)
-       pfs_flush pfs)
+      f (fun payload ->
+        let* () = pfs_write_unlocked pfs path payload in
+        (* Persist the LightningFS directory entry before releasing the asset lock. *)
+        pfs_flush pfs))
+
+let pfs_write_file pfs path payload =
+  pfs_with_writer pfs path (fun write -> write payload)
 
 type subtle
 

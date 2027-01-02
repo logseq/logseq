@@ -5625,6 +5625,29 @@ let transact_test_asset conn asset_uuid checksum =
                ; "logseq.property.asset/type", One_value (String "png")
                ; "logseq.property.asset/checksum", One_value (String checksum) ] } ])
 
+let test_repair_asset_upload_queues_synced_asset () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let asset_uuid = fresh_uuid () in
+      transact_test_asset conn asset_uuid "sha-256-value";
+      let retry_key uuid = Sync_assets.upload_retry_key test_repo "graph-1" uuid "png" "sha-256-value" in
+      let repaired = retry_key asset_uuid and unrelated = retry_key (fresh_uuid ()) in
+      let repair () =
+        ignore (await_task (Dispatcher.invoke "thread-api/db-sync-retry-asset-upload"
+          [ Wire.String test_repo; Wire.String asset_uuid ])) in
+      with_datascript_conns conn (Some ops) (fun () ->
+          Fun.protect ~finally:(fun () -> Sync_assets.clear_upload_retries test_repo) (fun () ->
+              check "no asset op before repair" (Sync_client_op.queued_asset_ops ops = []);
+              List.iter Sync_assets.note_upload_failure [repaired; unrelated];
+              repair ();
+              repair ();
+              check "repair unblocks repaired asset" (not (Sync_assets.upload_retry_active repaired));
+              check "repair keeps unrelated asset backed off" (Sync_assets.upload_retry_active unrelated);
+              check "repeated repair queues one update for the existing asset"
+                (match Sync_client_op.queued_asset_ops ops with
+                 | [ { kind = Update_asset; uuid; _ } ] -> uuid = asset_uuid
+                 | _ -> false))))
+
 let test_upload_retry_timer_replacement () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
@@ -23178,6 +23201,8 @@ let () =
             "process-asset-ops-backs-off-missing-file-without-blocking-later-ops"
             `Quick
             test_process_asset_ops_backs_off_missing_file_without_blocking_later_ops
+        ; Alcotest.test_case "repair-asset-upload-queues-synced-asset" `Quick
+            test_repair_asset_upload_queues_synced_asset
         ; Alcotest.test_case
             "asset-upload-retry-timer-replacement" `Quick
             test_upload_retry_timer_replacement

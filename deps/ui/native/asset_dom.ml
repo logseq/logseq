@@ -42,31 +42,12 @@ let asset_block_map ~block_id ~title ~ext ~size ~checksum =
     ; W.String "logseq.property.asset/checksum", W.String checksum
     ; W.String "block/tags", W.Array [ W.Keyword "logseq.class/Asset" ] ]
 
-let find_by_checksum ~upload checksum k =
-  let repo = upload.Editor_actions.upload_repo in
-  (let* w =
-     Runtime.invoke2 "thread-api/q"
-       (W.String repo)
-       (W.Array
-          [ Editor_actions.asset_checksum_query upload
-          ; W.String checksum ])
-   in
-   let* v =
-     Js.Promise.resolve
-       (match
-          ( W.map_get_uuid w "block/uuid"
-          , W.map_get_string w "block/title" )
-        with
-        | Some u, Some t -> Some (u, t)
-        | _ -> None)
-   in
-   k v)
-
 type prepared_asset = {
   size : int;
   checksum : string;
   stage : unit -> bool Js.Promise.t;
   write : name:string -> unit Js.Promise.t;
+  repair : name:string -> bool Js.Promise.t;
   release : unit -> unit;
 }
 
@@ -102,7 +83,7 @@ let read_asset_input ?output input =
   in
   read 0 Digestif.SHA256.empty
 
-let stage_asset_input ~repo ~expected input =
+let stage_asset ~repo write =
   let directory = Asset_store.asset_dir repo in
   Daemon_client.mkdir_p directory;
   let staged, output = Mutex.protect staging_lock (fun () ->
@@ -112,9 +93,9 @@ let stage_asset_input ~repo ~expected input =
     Hashtbl.add staging_outputs path output;
     path, output) in
   try
-    let actual = read_asset_input ~output input in
+    let ready = write output in
     close_out output;
-    if actual = expected then Some staged
+    if ready then Some staged
     else (release_staged_asset staged; None)
   with error ->
     release_staged_asset staged;
@@ -166,6 +147,35 @@ let with_upload_lock upload work =
     (fun () -> finish (); Js.Promise.resolve ())
     (fun error -> finish (); Js.Promise.reject error)
 
+let matches_asset path size checksum =
+  let stat = Unix.lstat path in
+  stat.st_kind = Unix.S_REG && stat.st_size = size
+  && In_channel.with_open_bin path (fun input -> read_asset_input input = (size, checksum))
+
+let staged_asset ~repo ~size ~checksum prepare =
+  let staged = ref None in
+  let stage () =
+    let* path = prepare () in
+    staged := path;
+    Js.Promise.resolve (Option.is_some path) in
+  let release () =
+    Option.iter release_staged_asset !staged;
+    staged := None in
+  let write ~name =
+    let path = Option.get !staged in
+    Mutex.protect staging_lock (fun () ->
+      Unix.rename path (Asset_store.asset_path repo name);
+      Hashtbl.remove staging_outputs path);
+    staged := None;
+    Js.Promise.resolve () in
+  let repair ~name =
+    let path = Option.get !staged and target = Asset_store.asset_path repo name in
+    asset_io (fun () ->
+      (* A database checksum can outlive a local edit. Never replace an existing file. *)
+      Graph_assets.publish_staged_repair path target
+        (fun () -> matches_asset target size checksum)) in
+  {size; checksum; stage; write; repair; release}
+
 let prepare_path_asset ~repo open_input =
   let read_input work =
     asset_io (fun () ->
@@ -174,24 +184,9 @@ let prepare_path_asset ~repo open_input =
           (fun () -> work input))) in
   let* metadata = read_input (fun input -> Some (read_asset_input input)) in
   Js.Promise.resolve (Option.map (fun ((size, checksum) as expected) ->
-    let staged = ref None in
-    (* Check for duplicates before taking disk space. Read the confirmed path
-       again and verify its checksum before retaining the staged copy. *)
-    let stage () =
-      let* path = read_input (stage_asset_input ~repo ~expected) in
-      staged := path;
-      Js.Promise.resolve (Option.is_some path) in
-    let release () =
-      Option.iter release_staged_asset !staged;
-      staged := None in
-    let write ~name =
-      let path = Option.get !staged in
-      Mutex.protect staging_lock (fun () ->
-        Unix.rename path (Asset_store.asset_path repo name);
-        Hashtbl.remove staging_outputs path);
-      staged := None;
-      Js.Promise.resolve () in
-    {size; checksum; stage; write; release}) metadata)
+    staged_asset ~repo ~size ~checksum (fun () ->
+      read_input (fun input ->
+        stage_asset ~repo (fun output -> read_asset_input ~output input = expected)))) metadata)
 
 let prepare_bytes ~repo read () =
   let* payload = read () in
@@ -199,10 +194,46 @@ let prepare_bytes ~repo read () =
   | None -> Js.Promise.resolve None
   | Some u8 ->
       let* checksum = Asset_store.sha256_hex u8 in
-      Js.Promise.resolve (Some { size = Bytes.length u8; checksum
-        ; stage = (fun () -> Js.Promise.resolve true)
-        ; write = (fun ~name -> Asset_store.write_asset ~repo ~name ~u8)
-        ; release = (fun () -> ()) })
+      Js.Promise.resolve (Some (staged_asset ~repo ~size:(Bytes.length u8) ~checksum
+        (fun () -> asset_io (fun () ->
+          stage_asset ~repo (fun output -> output_bytes output u8; true)))))
+
+type pending_asset = { file : string; listeners : (unit -> unit) list }
+
+let pending_assets : ((string * string), pending_asset) Hashtbl.t = Hashtbl.create 8
+
+let local_asset_exists repo file =
+  Sys.file_exists (Asset_store.asset_path repo file)
+
+let on_asset_write_finish ~repo' ~asset_id =
+  let key = repo', asset_id in
+  let pending = Hashtbl.find_opt pending_assets key in
+  Hashtbl.remove pending_assets key;
+  Option.iter (fun pending -> List.iter (fun ready -> ready ()) pending.listeners) pending
+
+let repair_duplicate upload asset uuid ext =
+  let repo = upload.Editor_actions.upload_repo in
+  let name = uuid ^ "." ^ ext in
+  let target = Asset_store.asset_path repo name in
+  let reuse matches =
+    if matches then (
+      Editor_actions.retry_asset_upload upload uuid;
+      on_asset_write_finish ~repo':repo ~asset_id:uuid);
+    Js.Promise.resolve true in
+  let* existing = asset_io (fun () ->
+      try Some (matches_asset target asset.size asset.checksum)
+      with Unix.Unix_error (Unix.ENOENT, _, _) -> None) in
+  match existing with
+  | Some matches -> reuse matches
+  | None ->
+      Editor_actions.check_asset_upload upload;
+      let* ready = asset.stage () in
+      Editor_actions.check_asset_upload upload;
+      if not ready then Js.Promise.resolve false
+      else
+        let* repaired = asset.repair ~name in
+        asset.release ();
+        reuse repaired
 
 let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
   Editor_actions.check_asset_upload upload;
@@ -218,35 +249,32 @@ let prepare_asset_source ~upload ~seen ~retain (name, prepare) =
     match prepared with
     | None -> Js.Promise.resolve None
     | Some asset ->
+        retain asset;
+        Editor_actions.check_asset_upload upload;
         let checksum = asset.checksum in
-        let lookup = Js.Promise.then_ (fun () ->
+        if Hashtbl.mem seen checksum then Js.Promise.resolve (Some (`Duplicate checksum))
+        else
+          let* existing = Editor_actions.find_asset_by_checksum upload checksum in
           Editor_actions.check_asset_upload upload;
-          if Hashtbl.mem seen checksum then
-            Js.Promise.resolve (Some (`Duplicate checksum))
-          else find_by_checksum ~upload checksum (function
-            | Some (uuid, _) when Option.is_some upload.upload_property ->
+          match existing with
+          | None ->
+              let* ready = asset.stage () in
+              Editor_actions.check_asset_upload upload;
+              if not ready then Js.Promise.resolve None
+              else (
+                Hashtbl.add seen checksum ();
+                Js.Promise.resolve (Some (`Asset (title, ext, asset))))
+          | Some (uuid, previous_title, asset_type) ->
+              let* reuse = match asset_type with
+                | None | Some "" -> Js.Promise.resolve true
+                | Some ext -> repair_duplicate upload asset uuid ext in
+              Editor_actions.check_asset_upload upload;
+              if not reuse then Js.Promise.resolve None
+              else if Option.is_some upload.upload_property then
                 Js.Promise.resolve (Some (`Existing uuid))
-            | Some (uuid, previous_title) ->
-                if Editor_actions.asset_upload_current upload then
-                  Toast.warning (I18n.asset_already_exists previous_title uuid);
-                Js.Promise.resolve None
-            | None -> Js.Promise.resolve (Some (`Asset (title, ext, asset)))))
-          (Js.Promise.resolve ()) in
-        Js.Promise.chain lookup
-          (fun candidate ->
-            match candidate with
-            | Some (`Asset _) ->
-                Editor_actions.check_asset_upload upload;
-                let* ready = asset.stage () in
-                if ready then (
-                  Hashtbl.add seen checksum ();
-                  retain asset;
-                  Js.Promise.resolve candidate)
-                else (asset.release (); Js.Promise.resolve None)
-            | Some (`Duplicate _ | `Existing _) | None ->
-                asset.release ();
-                Js.Promise.resolve candidate)
-          (fun error -> asset.release (); Js.Promise.reject error)
+              else (
+                Toast.warning (I18n.asset_already_exists previous_title uuid);
+                Js.Promise.resolve None)
 
 (* cljs db-based-save-assets! — target = edit block when it exists, else
    current page, else today's journal *)
@@ -256,9 +284,9 @@ let upload_sources ?upload sources =
   match upload with
   | Some upload when sources <> [] && Editor_actions.asset_upload_current upload ->
     let seen = Hashtbl.create 8 in
-    let retained = ref [] in
-    let retain asset = retained := asset :: !retained in
-    let release () = List.iter (fun asset -> asset.release ()) !retained in
+    let releases = ref [] in
+    let retain asset = releases := asset.release :: !releases in
+    let release () = List.iter (fun cleanup -> cleanup ()) !releases in
     let rec prepare acc = function
       | [] -> Js.Promise.resolve (List.rev acc)
       | source :: tl ->
@@ -424,19 +452,6 @@ let pick_files () =
   Option.iter (fun upload -> Browser_ui.open_file_picker (fun files ->
     if Editor_actions.asset_upload_current upload then upload_files ~upload files))
     (Editor_actions.capture_asset_upload ())
-
-type pending_asset = { file : string; listeners : (unit -> unit) list }
-
-let pending_assets : ((string * string), pending_asset) Hashtbl.t = Hashtbl.create 8
-
-let local_asset_exists repo file =
-  Sys.file_exists (Asset_store.asset_path repo file)
-
-let on_asset_write_finish ~repo' ~asset_id =
-  let key = repo', asset_id in
-  let pending = Hashtbl.find_opt pending_assets key in
-  Hashtbl.remove pending_assets key;
-  Option.iter (fun pending -> List.iter (fun ready -> ready ()) pending.listeners) pending
 
 let request_asset_download repo uuid =
   ignore

@@ -1044,11 +1044,22 @@ let check_asset_restore file =
   Sys.remove root;
   let payload = "\000\128\255" in
   let paths = ["a/" ^ file; "b/" ^ file] in
+  let interrupted = "interrupted.bin" in
+  let interrupted_target = Filename.concat root interrupted in
+  let copying_marker = Filename.concat root ("." ^ interrupted ^ ".repair-copying") in
+  let complete_marker = Filename.concat root ("." ^ interrupted ^ ".repair-complete") in
   Fun.protect ~finally:(fun () ->
     List.iter (fun path -> Sys.remove (Filename.concat root path)) paths;
+    List.iter (fun path -> if Sys.file_exists path then Sys.remove path)
+      [interrupted_target; copying_marker; complete_marker];
     List.iter (fun name -> Unix.rmdir (Filename.concat root name)) ["a"; "b"];
     Unix.rmdir root) (fun () ->
     assert (Graph_assets.backup root = []);
+    assert (Graph_assets.repair root file payload);
+    assert (Graph_assets.repair root file payload);
+    assert (not (Graph_assets.repair root file "replacement"));
+    assert (Graph_assets.backup root = ["assets/" ^ file, payload]);
+    Sys.remove (Filename.concat root file);
     List.iter (fun path -> Graph_assets.restore root path payload) paths;
     Graph_assets.validate_paths root paths;
     let case_insensitive = Sys.file_exists (Filename.concat root "A") in
@@ -1063,6 +1074,22 @@ let check_asset_restore file =
      | () -> failwith "restore overwrote a file");
     List.iter (fun path -> assert (Graph_assets.read root path = payload)) paths;
     assert (Graph_assets.backup root = List.map (fun path -> "assets/" ^ path, payload) paths);
+    Out_channel.with_open_bin interrupted_target (fun output -> output_string output "\000");
+    Out_channel.with_open_bin copying_marker (fun output -> output_string output "copying");
+    assert (Graph_assets.repair root interrupted payload);
+    assert (Graph_assets.read root interrupted = payload);
+    assert (not (Sys.file_exists copying_marker));
+    assert (not (Sys.file_exists complete_marker));
+    Out_channel.with_open_bin interrupted_target (fun output -> output_string output "local edit");
+    Out_channel.with_open_bin copying_marker (fun output -> output_string output "copying");
+    Out_channel.with_open_bin complete_marker (fun output -> output_string output "complete");
+    assert (not (Graph_assets.repair root interrupted payload));
+    assert (Graph_assets.read root interrupted = "local edit");
+    Out_channel.with_open_bin copying_marker (fun output -> output_string output "copying");
+    assert (not (Graph_assets.repair root interrupted payload));
+    assert (Graph_assets.read root interrupted = "local edit");
+    Sys.remove interrupted_target;
+    List.iter (fun path -> if Sys.file_exists path then Sys.remove path) [copying_marker; complete_marker];
     let empty = Filename.temp_file "graph-create-cleanup" "" in
     Sys.remove empty;
     Unix.mkdir empty 0o700;

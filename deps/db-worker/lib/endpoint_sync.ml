@@ -105,7 +105,11 @@ let register_db_sync_download_missing_assets () =
 
 let register_db_sync_retry_asset_upload () =
   Dispatcher.register "thread-api/db-sync-retry-asset-upload" (fun args ->
-       Sync_client.retry_asset_upload (arg_str args 0)
+       (match args with
+        | [ Wire.String repo; Wire.String asset_uuid ] ->
+            Sync_client.repair_asset_upload repo asset_uuid
+        | _ ->
+            invalid_arg "db-sync-retry-asset-upload: expected repo and asset uuid")
        >>= fun () -> pure_nil)
 
 (* ---- remote graph management ---- *)

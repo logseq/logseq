@@ -735,8 +735,16 @@ let download_missing_assets repo graph_id =
     Db_worker_effect.pure Wire.Nil
   end else Sync_assets.download_missing_remote_assets repo graph_id
 
-let retry_asset_upload repo : unit Db_worker_effect.t =
-  Sync_assets.clear_upload_retries repo;
+let repair_asset_upload repo asset_uuid : unit Db_worker_effect.t =
+  (match Worker_state.datascript_conn repo with
+   | Some conn ->
+       let t = (Conn.db conn).max_tx + 1 in
+       Sync_client_op.add_asset_ops repo
+         [ Wire.Array
+             [ Wire.Keyword "update-asset"; Wire.Int t
+             ; Wire.Map [ Wire.Keyword "block-uuid", Wire.Uuid asset_uuid ] ] ]
+   | None -> ());
+  Sync_assets.clear_upload_retries_for_asset repo asset_uuid;
   (match current_client repo with
    | Some client ->
        Sync_assets.enqueue_asset_sync repo client
