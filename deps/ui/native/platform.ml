@@ -64,11 +64,28 @@ let keychain_sequence = ref 0
 exception Keychain_access_required
 exception Keychain_access_cancelled
 
-let keychain_pending :
-    (string, string * (string option -> unit) * (exn -> unit) * bool) Hashtbl.t = Hashtbl.create 4
+type credential_storage_tier =
+  | Os_encrypted
+  | Basic_text
+  | Unsupported
 
-let secret_operation ~operation ~service ~account ?(interactive = true) ?value
-    ?(unsupported_as_none = false) () =
+let credential_storage_tier_to_string = function
+  | Os_encrypted -> "os-encrypted"
+  | Basic_text -> "basic-text"
+  | Unsupported -> "unsupported"
+
+let credential_storage_tier_of_string = function
+  | "os-encrypted" -> Os_encrypted
+  | "basic-text" -> Basic_text
+  | "unsupported" -> Unsupported
+  | _ -> invalid_arg "Unknown keychain storage tier"
+
+let keychain_pending :
+    (string, string * (string option * credential_storage_tier -> unit) * (exn -> unit) * bool) Hashtbl.t =
+  Hashtbl.create 4
+
+let secret_operation_with_tier ~operation ~service ~account ?(interactive = true) ?value
+    ?(unsupported_as_none = false) ?(allow_basic_fallback = false) () =
   incr keychain_sequence;
   let id = string_of_int !keychain_sequence in
   Js.Promise.make (fun ~resolve ~reject ->
@@ -76,11 +93,20 @@ let secret_operation ~operation ~service ~account ?(interactive = true) ?value
       let fields =
         [ "request-id", `String id; "operation", `String operation;
           "service", `String service; "account", `String account;
-          "interactive", `Bool interactive ]
+          "interactive", `Bool interactive;
+          "allow-basic-fallback", `Bool allow_basic_fallback ]
         @ (match value with Some v -> [ "value", `String v ] | None -> [])
       in
       try request_host "keychain" (Yojson.Safe.to_string (`Assoc fields))
       with error -> Hashtbl.remove keychain_pending id; reject error)
+
+let secret_operation ~operation ~service ~account ?(interactive = true) ?value
+    ?(unsupported_as_none = false) ?(allow_basic_fallback = false) () =
+  let* value, _tier =
+    secret_operation_with_tier ~operation ~service ~account ~interactive ?value
+      ~unsupported_as_none ~allow_basic_fallback ()
+  in
+  Js.Promise.resolve value
 
 let note_keychain_result json =
   let fields = match json with
@@ -95,19 +121,37 @@ let note_keychain_result json =
     | None -> invalid_arg "Unknown keychain request"
     | Some (operation, resolve, reject, unsupported_as_none) ->
         Hashtbl.remove keychain_pending id;
-        try match string "status" with
-        | "ok" -> resolve (match operation, List.assoc_opt "value" fields with
-            | "get", Some (`String value) -> Some value
-            | ("add" | "set" | "delete"), None -> None
-            | _ -> invalid_arg "Invalid keychain value")
-        | "not-found" when operation = "get" || operation = "delete" -> resolve None
-        | "access-required" when operation = "get" -> reject Keychain_access_required
-        | "access-cancelled" when operation = "get" -> reject Keychain_access_cancelled
-        | "unsupported" when unsupported_as_none && operation = "get" -> resolve None
-        | "unsupported" -> reject Credential_storage_unsupported
-        | "error" -> reject (Credential_storage_error "OS keychain operation failed")
-        | "invalid-data" -> reject (Credential_storage_error "OS keychain data is invalid")
-        | _ -> invalid_arg "Unknown keychain result status"
+        try
+          let tier = credential_storage_tier_of_string (string "storage-tier") in
+          match string "status" with
+          | "ok" ->
+              if tier = Unsupported then invalid_arg "Inconsistent keychain storage tier";
+              resolve
+                ( (match operation, List.assoc_opt "value" fields with
+                   | "get", Some (`String value) -> Some value
+                   | ("add" | "set" | "delete"), None -> None
+                   | _ -> invalid_arg "Invalid keychain value")
+                , tier )
+          | "not-found" when operation = "get" || operation = "delete" ->
+              if tier = Unsupported then invalid_arg "Inconsistent keychain storage tier";
+              resolve (None, tier)
+          | "access-required" when operation = "get" ->
+              if tier = Unsupported then invalid_arg "Inconsistent keychain storage tier";
+              reject Keychain_access_required
+          | "access-cancelled" when operation = "get" ->
+              if tier = Unsupported then invalid_arg "Inconsistent keychain storage tier";
+              reject Keychain_access_cancelled
+          | "unsupported" ->
+              if tier <> Unsupported then invalid_arg "Inconsistent keychain storage tier";
+              if unsupported_as_none && operation = "get" then resolve (None, tier)
+              else reject Credential_storage_unsupported
+          | "error" ->
+              if tier = Unsupported then invalid_arg "Inconsistent keychain storage tier";
+              reject (Credential_storage_error "OS keychain operation failed")
+          | "invalid-data" ->
+              if tier = Unsupported then invalid_arg "Inconsistent keychain storage tier";
+              reject (Credential_storage_error "OS keychain data is invalid")
+          | _ -> invalid_arg "Unknown keychain result status"
         with error -> reject error)
 
 let cancel_keychain_requests () =
@@ -132,7 +176,9 @@ let keychain_request action payload =
           | Some text -> text
           | None -> invalid_arg "Missing encrypted E2EE password")
     | _ -> invalid_arg "Invalid E2EE keychain operation" in
-  let* text = secret_operation ~operation ~service:keychain_service ~account ?value () in
+  let* text =
+    secret_operation ~operation ~service:keychain_service ~account ?value
+      ~allow_basic_fallback:true () in
   Js.Promise.resolve (Wire.Map
     [ Wire.kw "supported?", Wire.Bool true;
       Wire.kw "encrypted-text", (match text with Some s -> Wire.String s | None -> Wire.Nil) ])
@@ -149,7 +195,8 @@ let windows_token_account key = auth_account ^ ":" ^ key
 let read_windows_saved_auth ~interactive =
   let read key =
     secret_operation ~operation:"get" ~service:auth_service
-      ~account:(windows_token_account key) ~interactive ~unsupported_as_none:true ()
+      ~account:(windows_token_account key) ~interactive ~unsupported_as_none:true
+      ~allow_basic_fallback:true ()
   in
   let* id = read "id-token" in
   let* access = read "access-token" in
@@ -164,7 +211,7 @@ let read_windows_saved_auth ~interactive =
 let read_saved_auth ~interactive =
   if Sys.win32 then read_windows_saved_auth ~interactive
   else secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive
-    ~unsupported_as_none:true ()
+    ~unsupported_as_none:true ~allow_basic_fallback:true ()
 
 let auth_storage_failure = function
   | Credential_storage_error _ | Incompatible_auth_record
@@ -216,13 +263,15 @@ let write_saved_auth ?(interactive = true) ?(operation = "set") tokens =
       | [] -> Js.Promise.resolve None
       | (key, value) :: rest ->
           let* _ = secret_operation ~operation ~service:auth_service
-              ~account:(windows_token_account key) ~interactive ~value:value () in
+              ~account:(windows_token_account key) ~interactive ~value:value
+              ~allow_basic_fallback:true () in
           write rest
     in
     write tokens
   else
     secret_operation ~operation ~service:auth_service ~account:auth_account
-      ~interactive ~value:(Yojson.Safe.to_string (auth_json tokens)) ()
+      ~interactive ~value:(Yojson.Safe.to_string (auth_json tokens))
+      ~allow_basic_fallback:true ()
 
 let restore_saved_auth () =
   let recovery = !saved_auth_recovery in
@@ -270,13 +319,13 @@ let delete_saved_auth () =
       | [] -> Js.Promise.resolve None
       | key :: rest ->
           let* _ = secret_operation ~operation:"delete" ~service:auth_service
-              ~account:(windows_token_account key) () in
+              ~account:(windows_token_account key) ~allow_basic_fallback:true () in
           delete rest
     in
     delete auth_token_keys
   else
     secret_operation ~operation:"delete" ~service:auth_service
-      ~account:auth_account ()
+      ~account:auth_account ~allow_basic_fallback:true ()
 
 let clear_auth_tokens () =
   with_auth_write `Logout (fun () ->
@@ -289,7 +338,7 @@ let clear_auth_tokens () =
       auth_managed := true;
       save_state_strict ();
       let* _ = secret_operation ~operation:"delete" ~service:keychain_service
-          ~account:"logseq-encrypted-password" () in
+          ~account:"logseq-encrypted-password" ~allow_basic_fallback:true () in
       let* _ = delete_saved_auth () in
       saved_auth_recovery := None;
       auth_tokens := [];

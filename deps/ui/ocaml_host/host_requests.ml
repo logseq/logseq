@@ -2203,46 +2203,83 @@ let basic_credential_call_safe code service account input =
     filelog "basic-text credential fallback failed";
     3, None
 
-let delete_credential_status native_status fallback_status =
+let delete_credential_result native_status fallback_status =
   let operation_error status = status <> 0 && status <> 1 && status <> 4 in
-  if operation_error native_status || operation_error fallback_status then 3
-  else if native_status = 0 || fallback_status = 0 then 0
-  else if native_status = 4 && fallback_status = 4 then 4
-  else 1
+  if operation_error native_status then 3, Platform.Os_encrypted
+  else if operation_error fallback_status then 3, Platform.Basic_text
+  else if native_status = 0 then 0, Platform.Os_encrypted
+  else if fallback_status = 0 then 0, Platform.Basic_text
+  else if native_status = 4 && fallback_status = 4 then 4, Platform.Unsupported
+  else if native_status = 4 then 1, Platform.Basic_text
+  else 1, Platform.Os_encrypted
 
-let credential_call_with_basic_fallback code service account input interactive =
-  let status, value = credential_call code service account input interactive in
-  if Platform_native.native_system <> "Linux" then status, value
+let credential_call_with_basic_fallback
+    ?(system = Platform_native.native_system)
+    ?(native_call = credential_call)
+    ?(basic_call = basic_credential_call_safe)
+    ~allow_basic_fallback code service account input interactive =
+  let status, value = native_call code service account input interactive in
+  if system <> "Linux" then
+    status, value, (if status = 4 then Platform.Unsupported else Platform.Os_encrypted)
   else if code = 2 then
-    let fallback_status, _ = basic_credential_call_safe code service account input in
-    delete_credential_status status fallback_status, None
-  else if status = 4 then basic_credential_call_safe code service account input
-  else status, value
+    if not allow_basic_fallback then
+      status, None, (if status = 4 then Platform.Unsupported else Platform.Os_encrypted)
+    else
+      let fallback_status, _ = basic_call code service account input in
+      let combined_status, tier = delete_credential_result status fallback_status in
+      combined_status, None, tier
+  else if status = 4 then
+    if not allow_basic_fallback then
+      4, None, Platform.Unsupported
+    else
+      let fallback_status, fallback_value = basic_call code service account input in
+      fallback_status, fallback_value,
+      (if fallback_status = 4 then Platform.Unsupported else Platform.Basic_text)
+  else
+    status, value, Platform.Os_encrypted
 
 let keychain payload =
-  let json = J.from_string payload in
-  let required key = match J.Util.member key json with
-    | `String value when value <> "" -> value
+  let fields = match J.from_string payload with
+    | `Assoc fields -> fields
+    | _ -> invalid_arg "Incomplete native keychain request" in
+  let required key = match List.assoc_opt key fields with
+    | Some (`String value) when value <> "" -> value
     | _ -> invalid_arg "Incomplete native keychain request" in
   let id = required "request-id" and service = required "service"
   and account = required "account" in
+  let value_field () = match List.assoc_opt "value" fields with
+    | Some (`String value) -> value
+    | _ -> invalid_arg "Invalid native keychain value" in
   let operation = match required "operation" with
     | "get" -> Get
-    | "set" -> Set (J.Util.member "value" json |> J.Util.to_string)
+    | "set" -> Set (value_field ())
     | "delete" -> Delete
-    | "add" -> Add (J.Util.member "value" json |> J.Util.to_string)
+    | "add" -> Add (value_field ())
     | _ -> invalid_arg "Unknown native keychain operation" in
   let code, input = match operation with
-    | Get -> 0,"" | Set value -> 1,value | Delete -> 2,"" | Add value -> 3,value in
-  let interactive = J.Util.member "interactive" json |> J.Util.to_bool in
-  let status, value = credential_call_with_basic_fallback code service account input interactive in
+    | Get -> 0, "" | Set value -> 1, value | Delete -> 2, "" | Add value -> 3, value in
+  let interactive = match List.assoc_opt "interactive" fields with
+    | Some (`Bool value) -> value
+    | _ -> invalid_arg "Invalid native keychain interactive flag" in
+  let allow_basic_fallback = match List.assoc_opt "allow-basic-fallback" fields with
+    | None -> false
+    | Some (`Bool value) -> value
+    | Some _ -> invalid_arg "Invalid native keychain allow-basic-fallback" in
+  let status, value, storage_tier =
+    credential_call_with_basic_fallback ~allow_basic_fallback
+      code service account input interactive in
   let status = match status with
     | 0 -> "ok" | 1 -> "not-found" | 2 -> "invalid-data"
     | 3 -> "error" | 4 -> "unsupported"
     | 5 -> "access-required" | 6 -> "access-cancelled"
     | _ -> invalid_arg "Unknown native credential status" in
-  reply "keychain-result" (`Assoc (["request-id",`String id; "status",`String status]
-    @ match value with Some value -> ["value",`String value] | None -> []))
+  reply "keychain-result"
+    (`Assoc
+       ([ "request-id", `String id
+        ; "status", `String status
+        ; "storage-tier", `String (Platform.credential_storage_tier_to_string storage_tier)
+        ]
+        @ match value with Some value -> [ "value", `String value ] | None -> []))
 
 let handle ?(keyboard_focus = false) (envelope : string) =
   match String.index_opt envelope '\n' with
