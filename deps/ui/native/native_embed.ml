@@ -583,6 +583,8 @@ let workspace_request ~titles op id before =
       let invalid = Error Plugin_protocol.Invalid_request in
       (match op with
        | "snapshot" -> Ok (snapshot ())
+       | "openPane" when List.mem_assoc id (Plugin_popup_view.destinations ()) ->
+           apply (fun () -> S.open_tool st (Core_plugins.sdk_pane id))
        | "newTab" when id = key layout.active_ws -> apply (fun () -> S.open_in_new_workspace st L.Home)
        | "split" when id = key active.focus && S.can_split active -> apply (fun () -> S.pick_split st)
        | "activateTab" | "moveTab" | "closeTab" ->
@@ -624,6 +626,7 @@ let plugin_host_info () =
                mirrored into settings state — the config-file key is a
                fallback only *)
             , Json.String (Settings_state.value ()).Settings_state.date_format )
+          ; "language", Json.String (Ui_services.doc_preferred_lang ())
           ; ( "themeMode"
             (* Model.theme_dark is never maintained; the applied
                effective mode lives in Settings_view.last_theme_mode *)

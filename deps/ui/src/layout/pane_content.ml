@@ -134,10 +134,8 @@ let payload_title item payload =
   | L.Plugin _ when payload = Core_plugins.cards -> t "settings.features/enable-flashcards"
   | L.Plugin ("logseq.sdk-pane", Some key) ->
       Option.value (List.assoc_opt key (Plugin_popup_view.destinations ())) ~default:key
-  | L.Plugin (id, data) ->
-      match Core_plugins.native_title id data with
-      | Some title -> title
-      | None -> Option.value (List.assoc_opt id (!Split_picker.extension_panes ())) ~default:id
+  | L.Plugin (id, _) ->
+      Option.value (List.assoc_opt id (!Split_picker.extension_panes ())) ~default:id
 
 (* tab titles clip to a fixed budget: weighted length with CJK
    counting double — fixed-width clipping rather than measurement *)
@@ -331,7 +329,5 @@ let hosted_pane_content st ~main_content ~frame id =
             | L.Terminal session -> Pane_plugins.view ~frame Terminal id session
             | payload when payload = Core_plugins.chats -> Pane_plugins.view ~frame Chats id ""
             | payload when payload = Core_plugins.cards -> Pane_plugins.view ~frame Flashcards id ""
-            | L.Plugin (key, data) when Core_plugins.is_native key ->
-                Pane_plugins.view ~frame (Native key) id (Option.value data ~default:"")
             | _ -> frame None (pane_body st leaf))
       source)

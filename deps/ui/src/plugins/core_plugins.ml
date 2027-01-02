@@ -1,6 +1,6 @@
 (* Built-ins are part of the application. Their graph preferences are
    independent of the switch for third-party plugin runtimes. *)
-type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal | Native of string
+type id = Layout | Left_sidebar | Flashcards | Chats | Browser | Terminal
 
 type plugin = {
   id : id;
@@ -24,37 +24,16 @@ let catalog =
   ; { id = Terminal; key = "terminal"; label = "settings.core-plugins/terminal";
       description = "settings.core-plugins/terminal-desc"; config = "feature/enable-terminal?" } ]
 
-let native = Hashtbl.create 4
-
-let register_native ~namespace ~key ~label ~description ~config ~requires ~title =
-  let id = Native namespace in
-  Hashtbl.replace native namespace ({id; key; label; description; config}, requires, title);
-  id
-
-let is_native namespace = Hashtbl.mem native namespace
-
-let native_title namespace data =
-  Option.map (fun (_, _, title) -> title data) (Hashtbl.find_opt native namespace)
-
-let default_enabled = function Native _ -> false | _ -> true
-
 let supported = function
-  | Native key -> Platform.desktop && Hashtbl.mem native key
   | Layout | Left_sidebar | Flashcards -> true
   | Chats -> Platform.supports_chats ()
   | Browser | Terminal -> Platform.desktop
 
-let available () =
-  let extras = Hashtbl.fold (fun _ (plugin, _, _) acc -> plugin :: acc) native [] in
-  List.filter (fun p -> supported p.id) (catalog @ extras)
+let available () = List.filter (fun p -> supported p.id) catalog
 
-let rec enabled id model =
+let enabled id model =
   supported id &&
   match id with
-  | Native key ->
-      let plugin, requires, _ = Hashtbl.find native key in
-      List.for_all (fun dep -> enabled dep model) requires &&
-      Wire.get model.Model.graph_config plugin.config = Some (Wire.Bool true)
   | Left_sidebar -> Model.sidebar_enabled model
   | Flashcards -> Model.flashcards_enabled model
   | _ ->
@@ -62,7 +41,6 @@ let rec enabled id model =
       Wire.get model.Model.graph_config plugin.config <> Some (Wire.Bool false)
 
 let name = function
-  | Native key -> key
   | Left_sidebar -> "Left sidebar"
   | Chats -> "Chats"
   | Flashcards -> "Flashcards" | Browser -> "Browser" | Terminal -> "Terminal" | Layout -> "Layout"
@@ -89,6 +67,5 @@ let terminal_ids layout =
 
 let sdk_pane key = Layout_model.Plugin ("logseq.sdk-pane", Some key)
 let owns_pane = function
-  | Layout_model.Plugin (key, _) when is_native key -> true
   | Layout_model.Plugin ("logseq.sdk-pane", Some _) -> true
   | payload -> is_handbook payload || payload = chats || payload = picker || payload = cards || Layout_model.is_tool_payload payload

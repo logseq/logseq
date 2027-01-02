@@ -88,7 +88,6 @@ module Layout_state = struct
   let minimize_leaf = Layout_state.minimize_leaf
   let new_workspace = Layout_state.new_workspace
   let open_beside = Layout_state.open_beside
-  let open_tool = Layout_state.open_tool
   let open_split = Layout_state.open_split
   let persist_when_hidden = Layout_state.persist_when_hidden
   let pick_split = Layout_state.pick_split
@@ -146,7 +145,6 @@ module Slots = struct
 end
 
 module Panes = struct
-  let register_terminal = Pane_plugins.register_terminal
   let register = Pane_plugins.register
   let unavailable = Pane_plugins.unavailable
   let available = Pane_plugins.available
@@ -154,7 +152,6 @@ module Panes = struct
 end
 
 module Catalog = struct
-  let register_native = Core_plugins.register_native
   let enabled = Core_plugins.enabled
   let cards = Core_plugins.cards
   let chats = Core_plugins.chats

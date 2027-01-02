@@ -172,7 +172,8 @@ let rec fingerprint node buffer =
       opt color style.color; chr ',';
       str (if style.mono then "1" else "0"); chr ',';
       opt str style.align
-  | Button { variant; icon; children; _ } ->
+  | Button { variant; icon; children; on_navigate; _ } ->
+      if Option.is_some on_navigate then chr 'N';
       chr 'B'; chr (match variant with
         | Plugin_ui.Default -> 'd' | Primary -> 'p' | Secondary -> 's' | Outline -> 'o'
         | Ghost -> 'g' | Destructive -> 'x'
@@ -880,12 +881,16 @@ let content_sized_button children elem =
   else elem
 
 
-let render_button ?(sidebar = false) ~label ~variant ~icon ~on_press children =
+let render_button ?(sidebar = false) ?navigate ~label ~variant ~icon ~on_press children =
   let text = if children = [] && icon = None then label else "" in
   let icon = Option.map (fun name -> `app name) icon in
   let tooltip = if children = [] && Option.is_some icon then Some label else None in
+  let on_navigate = Option.map (fun send -> function
+    | Previous -> send "ArrowUp"
+    | Next -> send "ArrowDown"
+    | Key {key; _} -> send key) navigate in
   let standard variant =
-    Ui_components.button ~text ~label ~variant ~size:`sm ?icon ?tooltip ~text_alignment:`center
+    Ui_components.button ?on_navigate ~text ~label ~variant ~size:`sm ?icon ?tooltip ~text_alignment:`center
       ?padding:(if children = [] then None else Some 0) ~on_press children in
   match variant with
   | Plugin_ui.Toned tone -> Ui_components.toned_button ~tone ~text ~label ?icon ?tooltip ~on_press children
@@ -1234,10 +1239,12 @@ let rec render_signaled ?(sidebar = false) dispatch tree_s path node =
           | Some (Navigation nav) -> nav
           | _ -> initial) tree_s) in
         render_navigation ~sidebar dispatch nav)
-  | Button { label; variant; icon; children; _ } ->
+  | Button { label; variant; icon; children; on_navigate; _ } ->
+      let navigate = Option.map (fun _ key ->
+        fire (function Button button -> button.on_navigate | _ -> None) (json_string "key" key)) on_navigate in
       let render label =
         content_sized_button children
-          (render_button ~sidebar ~label ~variant ~icon
+          (render_button ~sidebar ?navigate ~label ~variant ~icon
             ~on_press:(fun () ->
               fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
             (List.mapi (fun index child -> render_signaled ~sidebar dispatch tree_s (path @ [Child_index index]) child)
@@ -1664,9 +1671,11 @@ let render dispatch node =
           ?text_alignment:(text_align_of style.align) []
     | Navigation nav ->
         scoped (fun ctx -> render_navigation dispatch (Signal.constant ctx.ui_scheduler nav))
-    | Button { label; on_press; variant; icon; children; _ } ->
+    | Button { label; on_press; on_navigate; variant; icon; children; _ } ->
+        let navigate = Option.map (fun slot key ->
+          dispatch ~slot ~args:(json_string "key" key)) on_navigate in
         content_sized_button children
-          (render_button ~label ~variant ~icon
+          (render_button ?navigate ~label ~variant ~icon
             ~on_press:(fun () -> dispatch ~slot:on_press ~args:Json.Null)
             (List.map static (Array.to_list children)))
     | Text_input { search; multiline; value; placeholder; on_change; on_submit } ->

@@ -824,7 +824,9 @@ test('native-split-selects-in-any-pane', () => withHost(async fixture => {
     await send('click', { target: { id: add.id } });
     for (const text of texts[pane]) {
       await typeInEmptyRow(send, visible, text);
-      await send('key', { key: 'Return' });
+      // Let the row insertion settle before sending input to the next editor.
+      const { frame } = await send('key', { key: 'Return' });
+      await send('wait', { afterFrame: frame });
     }
     await key('Escape');
     await key('Escape');

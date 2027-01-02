@@ -86,6 +86,7 @@ type node =
   | Button of {
       label : string;
       on_press : callback_ref;
+      on_navigate : callback_ref option;
       variant : button_variant;
       icon : string option;
       children : node array;
@@ -797,9 +798,11 @@ and decode_kind budget depth kind obj =
       finish ["items"; "onSelect"; "selected"; "heading"; "headingActions"; "emptyLabel"; "onClose"; "onReorder"]
         (decode_navigation budget Tab_list obj)
   | "button" ->
-      finish [ "label"; "onPress"; "variant"; "icon"; "children" ]
+      finish [ "label"; "onPress"; "onNavigate"; "variant"; "icon"; "children" ]
         (match get_string "label" obj, get_callback "onPress" obj with
          | Some label, Ok (Some on_press) -> (
+             let ( let* ) = Result.bind in
+             let* on_navigate = get_callback "onNavigate" obj in
              let variant = match List.assoc_opt "variant" obj with
                | None -> Some Default
                | Some (Json.String "default") -> Some Default
@@ -821,7 +824,7 @@ and decode_kind budget depth kind obj =
              in
              match variant, icon, decode_children_opt budget depth obj with
              | Some variant, Some icon, Ok children ->
-                 Ok (Button { label; on_press; variant; icon; children })
+                 Ok (Button { label; on_press; on_navigate; variant; icon; children })
              | Some _, Some _, Error error -> Error error
              | _ -> Error (Invalid_field "variant"))
          | Some _, Ok None -> Error (Invalid_field "onPress")
@@ -1228,7 +1231,7 @@ let rec callbacks node =
   | Navigation nav ->
       nav.on_select :: (option_callbacks nav.on_close @ option_callbacks nav.on_reorder
         @ List.map (fun action -> action.action_slot) nav.heading_actions)
-  | Button button -> [ button.on_press ]
+  | Button button -> button.on_press :: Option.to_list button.on_navigate
   | Slider slider -> [ slider.on_change ]
   | Text_input input ->
       input.on_change :: (match input.on_submit with Some s -> [ s ] | None -> [])
