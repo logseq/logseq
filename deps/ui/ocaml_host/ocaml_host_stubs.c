@@ -5220,6 +5220,10 @@ static const char LOGSEQ_PORTAL_MATCH_RULE[] =
     "type='signal',sender='org.freedesktop.portal.Desktop',"
     "interface='org.freedesktop.portal.Settings',member='SettingChanged',"
     "path='/org/freedesktop/portal/desktop'";
+static const char LOGSEQ_PORTAL_OWNER_MATCH_RULE[] =
+    "type='signal',sender='org.freedesktop.DBus',"
+    "interface='org.freedesktop.DBus',member='NameOwnerChanged',"
+    "path='/org/freedesktop/DBus',arg0='org.freedesktop.portal.Desktop'";
 
 typedef struct {
   void *handle;
@@ -5243,6 +5247,7 @@ typedef struct {
   int (*message_get_type)(LogseqDBusMessage *);
   int (*message_is_signal)(LogseqDBusMessage *, const char *, const char *);
   const char *(*message_get_path)(LogseqDBusMessage *);
+  const char *(*message_get_sender)(LogseqDBusMessage *);
   int (*message_iter_init)(LogseqDBusMessage *, LogseqDBusMessageIter *);
   int (*message_iter_get_arg_type)(LogseqDBusMessageIter *);
   void (*message_iter_get_basic)(LogseqDBusMessageIter *, void *);
@@ -5260,6 +5265,7 @@ typedef struct {
   int color_scheme;    /* -1 = unknown/no preference, 0 = light, 1 = dark */
   int reduced_motion;  /* -1 = unknown, 0 = no preference, 1 = reduced motion */
   bool use_legacy_read;
+  char owner[256];     /* Unique D-Bus name currently owning org.freedesktop.portal.Desktop */
   LogseqDBusConnection *conn;
 } LogseqPortalState;
 
@@ -5308,6 +5314,7 @@ static bool portal_load_dbus_locked(void) {
   portal_dbus.message_get_type = dlsym(handle, "dbus_message_get_type");
   portal_dbus.message_is_signal = dlsym(handle, "dbus_message_is_signal");
   portal_dbus.message_get_path = dlsym(handle, "dbus_message_get_path");
+  portal_dbus.message_get_sender = dlsym(handle, "dbus_message_get_sender");
   portal_dbus.message_iter_init = dlsym(handle, "dbus_message_iter_init");
   portal_dbus.message_iter_get_arg_type = dlsym(handle, "dbus_message_iter_get_arg_type");
   portal_dbus.message_iter_get_basic = dlsym(handle, "dbus_message_iter_get_basic");
@@ -5335,6 +5342,7 @@ static bool portal_load_dbus_locked(void) {
       !portal_dbus.message_get_type ||
       !portal_dbus.message_is_signal ||
       !portal_dbus.message_get_path ||
+      !portal_dbus.message_get_sender ||
       !portal_dbus.message_iter_init ||
       !portal_dbus.message_iter_get_arg_type ||
       !portal_dbus.message_iter_get_basic ||
@@ -5354,11 +5362,72 @@ static bool portal_load_dbus_locked(void) {
   return true;
 }
 
+static void portal_set_owner_locked(const char *owner) {
+  if (!owner || !*owner) {
+    portal_state.owner[0] = '\0';
+    return;
+  }
+  size_t len = strlen(owner);
+  if (len >= sizeof(portal_state.owner)) {
+    portal_state.owner[0] = '\0';
+    return;
+  }
+  memcpy(portal_state.owner, owner, len + 1);
+}
+
 static void portal_close_connection_locked(void) {
+  portal_state.owner[0] = '\0';
   if (!portal_state.conn) return;
   portal_dbus.connection_close(portal_state.conn);
   portal_dbus.connection_unref(portal_state.conn);
   portal_state.conn = NULL;
+}
+
+static void portal_query_owner_locked(LogseqDBusConnection *conn) {
+  LogseqDBusMessage *call = portal_dbus.message_new_method_call(
+      "org.freedesktop.DBus",
+      "/org/freedesktop/DBus",
+      "org.freedesktop.DBus",
+      "GetNameOwner");
+  if (!call) {
+    portal_set_owner_locked(NULL);
+    return;
+  }
+
+  const char *name = LOGSEQ_PORTAL_BUS_NAME;
+  LogseqDBusMessageIter it = {0};
+  portal_dbus.message_iter_init_append(call, &it);
+  if (!portal_dbus.message_iter_append_basic(&it, LOGSEQ_DBUS_TYPE_STRING, &name)) {
+    portal_dbus.message_unref(call);
+    portal_set_owner_locked(NULL);
+    return;
+  }
+
+  LogseqDBusError err = {0};
+  portal_dbus.error_init(&err);
+  LogseqDBusMessage *reply = portal_dbus.connection_send_with_reply_and_block(
+      conn, call, LOGSEQ_PORTAL_TIMEOUT_MS, &err);
+  portal_dbus.message_unref(call);
+  portal_dbus.error_free(&err);
+
+  if (!reply) {
+    portal_set_owner_locked(NULL);
+    return;
+  }
+
+  const char *sender = portal_dbus.message_get_sender(reply);
+  LogseqDBusMessageIter reply_it = {0};
+  if (sender && strcmp(sender, "org.freedesktop.DBus") == 0 &&
+      portal_dbus.message_get_type(reply) == LOGSEQ_DBUS_MESSAGE_TYPE_METHOD_RETURN &&
+      portal_dbus.message_iter_init(reply, &reply_it) &&
+      portal_dbus.message_iter_get_arg_type(&reply_it) == LOGSEQ_DBUS_TYPE_STRING) {
+    const char *owner = NULL;
+    portal_dbus.message_iter_get_basic(&reply_it, &owner);
+    portal_set_owner_locked(owner);
+  } else {
+    portal_set_owner_locked(NULL);
+  }
+  portal_dbus.message_unref(reply);
 }
 
 /* color-scheme: 1 = prefer dark, 2 = prefer light, 0/other = no preference. */
@@ -5459,9 +5528,44 @@ static int portal_read_setting_locked(LogseqDBusConnection *conn,
   return portal_call_read_locked(conn, "Read", key, 1, 2, out);
 }
 
+static void portal_handle_name_owner_changed_locked(LogseqDBusMessage *msg) {
+  const char *sender = portal_dbus.message_get_sender(msg);
+  if (!sender || strcmp(sender, "org.freedesktop.DBus") != 0) return;
+  const char *path = portal_dbus.message_get_path(msg);
+  if (!path || strcmp(path, "/org/freedesktop/DBus") != 0) return;
+
+  LogseqDBusMessageIter it = {0};
+  if (!portal_dbus.message_iter_init(msg, &it)) return;
+  if (portal_dbus.message_iter_get_arg_type(&it) != LOGSEQ_DBUS_TYPE_STRING) return;
+  const char *name = NULL;
+  portal_dbus.message_iter_get_basic(&it, &name);
+  if (!name || strcmp(name, LOGSEQ_PORTAL_BUS_NAME) != 0) return;
+
+  /* Skip old_owner (arg 1). */
+  if (!portal_dbus.message_iter_next(&it)) return;
+  if (portal_dbus.message_iter_get_arg_type(&it) != LOGSEQ_DBUS_TYPE_STRING) return;
+
+  /* Read new_owner (arg 2). */
+  if (!portal_dbus.message_iter_next(&it)) return;
+  if (portal_dbus.message_iter_get_arg_type(&it) != LOGSEQ_DBUS_TYPE_STRING) return;
+  const char *new_owner = NULL;
+  portal_dbus.message_iter_get_basic(&it, &new_owner);
+  portal_set_owner_locked(new_owner);
+}
+
 static void portal_handle_message_locked(LogseqDBusMessage *msg) {
   if (portal_dbus.message_get_type(msg) != LOGSEQ_DBUS_MESSAGE_TYPE_SIGNAL) return;
+  if (portal_dbus.message_is_signal(msg, "org.freedesktop.DBus", "NameOwnerChanged")) {
+    portal_handle_name_owner_changed_locked(msg);
+    return;
+  }
   if (!portal_dbus.message_is_signal(msg, LOGSEQ_PORTAL_SETTINGS_IFACE, "SettingChanged"))
+    return;
+  /* Directed (unicast) signals bypass AddMatch; verify the sender actually owns
+     org.freedesktop.portal.Desktop to reject spoofed updates from peer clients. */
+  const char *sender = portal_dbus.message_get_sender(msg);
+  if (!sender || portal_state.owner[0] == '\0' ||
+      strcmp(sender, portal_state.owner) != 0)
     return;
   const char *path = portal_dbus.message_get_path(msg);
   if (!path || strcmp(path, LOGSEQ_PORTAL_OBJECT_PATH) != 0) return;
@@ -5535,9 +5639,12 @@ static void portal_ensure_initialized(void) {
             portal_dbus.bus_register(conn, &err) &&
             !portal_dbus.error_is_set(&err)) {
           portal_state.conn = conn;
-          /* Subscribe before reading initial values so live updates cannot race. */
+          /* Subscribe before querying owner/values so live updates cannot race. */
+          portal_dbus.bus_add_match(conn, LOGSEQ_PORTAL_OWNER_MATCH_RULE, NULL);
           portal_dbus.bus_add_match(conn, LOGSEQ_PORTAL_MATCH_RULE, NULL);
           portal_dbus.connection_flush(conn);
+
+          portal_query_owner_locked(conn);
 
           uint32_t raw = 0;
           int status = portal_read_setting_locked(conn, "color-scheme", &raw);
@@ -5552,6 +5659,9 @@ static void portal_ensure_initialized(void) {
                 LOGSEQ_PORTAL_READ_OK) {
               __atomic_store_n(&portal_state.reduced_motion,
                                portal_decode_reduced_motion(raw), __ATOMIC_RELAXED);
+            }
+            if (portal_state.owner[0] == '\0') {
+              portal_query_owner_locked(conn);
             }
           }
           if (!portal_dbus.connection_get_is_connected(conn)) {

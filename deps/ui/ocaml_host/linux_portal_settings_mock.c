@@ -222,10 +222,167 @@ static void on_name_lost(GDBusConnection *connection, const gchar *name, gpointe
   g_main_loop_quit(state->loop);
 }
 
+static int run_spoof(int color_scheme, int reduced_motion) {
+  const char *addr = getenv("DBUS_SESSION_BUS_ADDRESS");
+  if (!addr || !*addr) {
+    fprintf(stderr, "spoof: DBUS_SESSION_BUS_ADDRESS not set\n");
+    return 2;
+  }
+
+  GError *err = NULL;
+  GDBusConnection *conn = g_dbus_connection_new_for_address_sync(
+      addr,
+      (GDBusConnectionFlags)(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
+                             G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+      NULL,
+      NULL,
+      &err);
+  if (!conn) {
+    fprintf(stderr, "spoof: connect failed: %s\n", err ? err->message : "unknown");
+    if (err) g_error_free(err);
+    return 2;
+  }
+
+  const gchar *self_name = g_dbus_connection_get_unique_name(conn);
+  gchar *portal_owner = NULL;
+  GVariant *owner_res = g_dbus_connection_call_sync(
+      conn,
+      "org.freedesktop.DBus",
+      "/org/freedesktop/DBus",
+      "org.freedesktop.DBus",
+      "GetNameOwner",
+      g_variant_new("(s)", "org.freedesktop.portal.Desktop"),
+      G_VARIANT_TYPE("(s)"),
+      G_DBUS_CALL_FLAGS_NONE,
+      1000,
+      NULL,
+      NULL);
+  if (owner_res) {
+    g_variant_get(owner_res, "(s)", &portal_owner);
+    g_variant_unref(owner_res);
+  }
+
+  GVariant *names_res = g_dbus_connection_call_sync(
+      conn,
+      "org.freedesktop.DBus",
+      "/org/freedesktop/DBus",
+      "org.freedesktop.DBus",
+      "ListNames",
+      NULL,
+      G_VARIANT_TYPE("(as)"),
+      G_DBUS_CALL_FLAGS_NONE,
+      1000,
+      NULL,
+      &err);
+  if (!names_res) {
+    fprintf(stderr, "spoof: ListNames failed: %s\n", err ? err->message : "unknown");
+    if (err) g_error_free(err);
+    g_free(portal_owner);
+    g_object_unref(conn);
+    return 2;
+  }
+
+  GVariantIter *iter = NULL;
+  g_variant_get(names_res, "(as)", &iter);
+  const gchar *peer = NULL;
+  int directed_targets = 0;
+  while (g_variant_iter_loop(iter, "&s", &peer)) {
+    if (!peer || peer[0] != ':') continue;
+    if (self_name && g_strcmp0(peer, self_name) == 0) continue;
+    if (portal_owner && g_strcmp0(peer, portal_owner) == 0) continue;
+    directed_targets++;
+
+    /* Attempt to spoof NameOwnerChanged directly to the peer. */
+    if (self_name) {
+      g_dbus_connection_emit_signal(
+          conn,
+          peer,
+          "/org/freedesktop/DBus",
+          "org.freedesktop.DBus",
+          "NameOwnerChanged",
+          g_variant_new("(sss)", "org.freedesktop.portal.Desktop", "", self_name),
+          NULL);
+    }
+
+    /* Send directed (unicast) spoofed SettingChanged signals bypassing AddMatch. */
+    if (color_scheme >= 0) {
+      g_dbus_connection_emit_signal(
+          conn,
+          peer,
+          "/org/freedesktop/portal/desktop",
+          "org.freedesktop.portal.Settings",
+          "SettingChanged",
+          g_variant_new("(ssv)",
+                        "org.freedesktop.appearance",
+                        "color-scheme",
+                        g_variant_new_uint32((guint32)color_scheme)),
+          NULL);
+    }
+    if (reduced_motion >= 0) {
+      g_dbus_connection_emit_signal(
+          conn,
+          peer,
+          "/org/freedesktop/portal/desktop",
+          "org.freedesktop.portal.Settings",
+          "SettingChanged",
+          g_variant_new("(ssv)",
+                        "org.freedesktop.appearance",
+                        "reduced-motion",
+                        g_variant_new_uint32((guint32)reduced_motion)),
+          NULL);
+    }
+  }
+  g_variant_iter_free(iter);
+  g_variant_unref(names_res);
+
+  /* Also emit broadcast spoofed signals. */
+  if (color_scheme >= 0) {
+    g_dbus_connection_emit_signal(
+        conn,
+        NULL,
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+        "SettingChanged",
+        g_variant_new("(ssv)",
+                      "org.freedesktop.appearance",
+                      "color-scheme",
+                      g_variant_new_uint32((guint32)color_scheme)),
+        NULL);
+  }
+  if (reduced_motion >= 0) {
+    g_dbus_connection_emit_signal(
+        conn,
+        NULL,
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+        "SettingChanged",
+        g_variant_new("(ssv)",
+                      "org.freedesktop.appearance",
+                      "reduced-motion",
+                      g_variant_new_uint32((guint32)reduced_motion)),
+        NULL);
+  }
+
+  g_dbus_connection_flush_sync(conn, NULL, NULL);
+  g_free(portal_owner);
+  g_dbus_connection_close_sync(conn, NULL, NULL);
+  g_object_unref(conn);
+
+  if (directed_targets == 0) {
+    fprintf(stderr, "spoof: found no target peer connections\n");
+    return 1;
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) {
-    fprintf(stderr, "Usage: %s <v2|v1|hang> <color-scheme|-1> <reduced-motion|-1>\n", argv[0]);
+    fprintf(stderr, "Usage: %s <v2|v1|hang|spoof> <color-scheme|-1> <reduced-motion|-1>\n", argv[0]);
     return 2;
+  }
+
+  if (strcmp(argv[1], "spoof") == 0) {
+    return run_spoof(atoi(argv[2]), atoi(argv[3]));
   }
 
   MockState state = {0};

@@ -184,6 +184,47 @@ let run_probe = function
         check "pump_settings false must still pump portal reduced-motion SettingChanged"
           (wait_until ~pump (fun _ -> Native_window.reduced_motion ())))
 
+  | "owner-and-spoof" ->
+      sdl_ok (Lui_sdl3.init Lui_sdl3.Init.events);
+      Fun.protect ~finally:Lui_sdl3.quit (fun () ->
+        check "owner-and-spoof initial color-scheme must be dark"
+          (Native_window.portal_prefers_dark () = Some true);
+        check "owner-and-spoof initial reduced-motion must be true"
+          (Native_window.reduced_motion ());
+        ignore (drain_theme_events ());
+
+        (* Step 1: spoofed unicast NameOwnerChanged + SettingChanged while portal runs *)
+        sync_step ();
+        let spoof_events_1 = pump_for 0.05 in
+        check "Spoofed SettingChanged from non-portal connection must be ignored"
+          (Native_window.portal_prefers_dark () = Some true
+           && Native_window.reduced_motion ()
+           && spoof_events_1 = 0);
+
+        (* Step 2: portal exits (owner cleared) and peer spoofs while unowned *)
+        sync_step ();
+        let spoof_events_2 = pump_for 0.05 in
+        check "Spoofed SettingChanged while portal has no owner must be ignored"
+          (Native_window.portal_prefers_dark () = Some true
+           && Native_window.reduced_motion ()
+           && spoof_events_2 = 0);
+
+        (* Step 3: new portal owner starts (NameOwnerChanged) and emits real SettingChanged *)
+        sync_step ();
+        check "Restarted portal owner updates color-scheme and pushes SDL theme event"
+          (wait_until (fun events ->
+             Native_window.portal_prefers_dark () = Some false
+             && not (Native_window.reduced_motion ())
+             && events >= 1));
+
+        (* Step 4: peer spoofs again after portal restart; must still be rejected *)
+        sync_step ();
+        let spoof_events_3 = pump_for 0.05 in
+        check "Spoofed SettingChanged after portal restart must be ignored"
+          (Native_window.portal_prefers_dark () = Some false
+           && not (Native_window.reduced_motion ())
+           && spoof_events_3 = 0))
+
   | "disconnect" ->
       check "Disconnect probe initial color-scheme must be dark"
         (Native_window.portal_prefers_dark () = Some true);
@@ -249,7 +290,30 @@ let with_dbus_daemon f =
     check "dbus-daemon printed empty address" (addr <> "");
     f addr)
 
-let with_mock_portal ~mock_exe ~addr ~mode ~color ~reduced f =
+let run_spoof ~mock_exe ~addr ~color ~reduced =
+  let env = env_with [ "DBUS_SESSION_BUS_ADDRESS", Some addr ] in
+  let pid =
+    Unix.create_process_env mock_exe
+      [| mock_exe; "spoof"; string_of_int color; string_of_int reduced |]
+      env Unix.stdin Unix.stdout Unix.stderr
+  in
+  match Unix.waitpid [] pid with
+  | _, Unix.WEXITED 0 -> ()
+  | _, Unix.WEXITED code ->
+      failwith (Printf.sprintf "Mock spoof helper exited with code %d" code)
+  | _, Unix.WSIGNALED sig_ ->
+      failwith (Printf.sprintf "Mock spoof helper killed by signal %d" sig_)
+  | _, Unix.WSTOPPED sig_ ->
+      failwith (Printf.sprintf "Mock spoof helper stopped by signal %d" sig_)
+
+type mock_portal = {
+  pid : int;
+  oc : out_channel;
+  ic : in_channel;
+  mutable stopped : bool;
+}
+
+let start_mock_portal ~mock_exe ~addr ~mode ~color ~reduced =
   let p_in_r, p_in_w = Unix.pipe () in
   let p_out_r, p_out_w = Unix.pipe () in
   let env = env_with [ "DBUS_SESSION_BUS_ADDRESS", Some addr ] in
@@ -263,19 +327,35 @@ let with_mock_portal ~mock_exe ~addr ~mode ~color ~reduced f =
   in
   let oc = Unix.out_channel_of_descr p_in_w in
   let ic = Unix.in_channel_of_descr p_out_r in
-  Fun.protect ~finally:(fun () ->
-    (try output_string oc "quit\n"; flush oc with _ -> ());
-    close_out_noerr oc;
-    close_in_noerr ic;
-    kill_and_reap pid) (fun () ->
-    check "Mock portal did not become ready" (String.trim (input_line ic) = "READY");
-    let emit cmd =
-      output_string oc (cmd ^ "\n");
-      flush oc;
-      check ("Mock portal did not confirm emit: " ^ cmd)
-        (String.trim (input_line ic) = "EMITTED")
-    in
-    f emit)
+  let mock = { pid; oc; ic; stopped = false } in
+  (try
+     check "Mock portal did not become ready" (String.trim (input_line ic) = "READY")
+   with exn ->
+     close_out_noerr oc;
+     close_in_noerr ic;
+     kill_and_reap pid;
+     raise exn);
+  mock
+
+let emit_mock_portal mock cmd =
+  output_string mock.oc (cmd ^ "\n");
+  flush mock.oc;
+  check ("Mock portal did not confirm emit: " ^ cmd)
+    (String.trim (input_line mock.ic) = "EMITTED")
+
+let stop_mock_portal mock =
+  if not mock.stopped then begin
+    mock.stopped <- true;
+    (try output_string mock.oc "quit\n"; flush mock.oc with _ -> ());
+    close_out_noerr mock.oc;
+    close_in_noerr mock.ic;
+    kill_and_reap mock.pid
+  end
+
+let with_mock_portal ~mock_exe ~addr ~mode ~color ~reduced f =
+  let mock = start_mock_portal ~mock_exe ~addr ~mode ~color ~reduced in
+  Fun.protect ~finally:(fun () -> stop_mock_portal mock) (fun () ->
+    f (emit_mock_portal mock))
 
 let run_child ~self ~env ~scenario ~steps =
   let c_in_r, c_in_w = Unix.pipe () in
@@ -423,7 +503,35 @@ let run_all ~mock_exe =
       run_child ~self ~env ~scenario:"pump-no-glib" ~steps:
         [ (fun () -> emit "emit org.freedesktop.appearance color-scheme u 1")
         ; (fun () -> emit "emit org.freedesktop.appearance reduced-motion u 1") ]));
-  print_endline "linux portal settings (pump with pump_glib=false): OK"
+  print_endline "linux portal settings (pump with pump_glib=false): OK";
+
+  (* 8. Verify sender verification: spoofed unicast/broadcast SettingChanged and
+        spoofed NameOwnerChanged from non-portal connections are rejected, while
+        legitimate portal restarts (via org.freedesktop.DBus NameOwnerChanged) work. *)
+  with_dbus_daemon (fun addr ->
+    let mock1 = start_mock_portal ~mock_exe ~addr ~mode:"v2" ~color:1 ~reduced:1 in
+    let mock2 = ref None in
+    Fun.protect ~finally:(fun () ->
+      stop_mock_portal mock1;
+      Option.iter stop_mock_portal !mock2) (fun () ->
+      let env =
+        env_with
+          [ "DBUS_SESSION_BUS_ADDRESS", Some addr
+          ; "DISPLAY", None
+          ; "WAYLAND_DISPLAY", None ]
+      in
+      run_child ~self ~env ~scenario:"owner-and-spoof" ~steps:
+        [ (fun () -> run_spoof ~mock_exe ~addr ~color:2 ~reduced:0)
+        ; (fun () ->
+             stop_mock_portal mock1;
+             run_spoof ~mock_exe ~addr ~color:2 ~reduced:0)
+        ; (fun () ->
+             let m2 = start_mock_portal ~mock_exe ~addr ~mode:"v2" ~color:2 ~reduced:0 in
+             mock2 := Some m2;
+             emit_mock_portal m2 "emit org.freedesktop.appearance color-scheme u 2";
+             emit_mock_portal m2 "emit org.freedesktop.appearance reduced-motion u 0")
+        ; (fun () -> run_spoof ~mock_exe ~addr ~color:1 ~reduced:1) ]));
+  print_endline "linux portal settings (sender verification + portal restart): OK"
 
 let () =
   match Array.to_list Sys.argv with
