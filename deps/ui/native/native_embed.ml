@@ -531,7 +531,7 @@ let maybe_autoload_plugins () =
   if Domain.is_main_domain () && Option.exists ((<>) (Runtime.repo ())) !plugin_graph then begin
     plugin_graph := None;
     plugins_booted := false;
-    Plugin_packages.release_graph ()
+    Plugin_packages.release_graph ~shutdown:false
   end;
   if not !plugins_booted && Domain.is_main_domain ()
      && (Runtime.model ()).Model.repo <> None then begin
@@ -1385,7 +1385,7 @@ let dispose () =
   with_entry_lock (fun () ->
     Agent_host.invalidate ();
     plugin_graph := None;
-    Plugin_packages.release_graph ();
+    Plugin_packages.release_graph ~shutdown:true;
     Native_plugins.shutdown ();
     Daemon_client.dispose ();
     Native_backup.stop ();

@@ -34,8 +34,12 @@ let install registry =
       (Lui_elements.column ~grow:1. ~min_height:0 ~min_width:0 ~padding_horizontal:12
         ~padding_vertical:6 [Terminal_pane.view id session]))
 
+(* A layout can mount before the previous layout finishes disposing. *)
+let stop_completions = ref (fun () -> ())
+
 (* A service request has no pane grant, tools, files or conversation history. *)
 let observe_completions context ms =
+  !stop_completions ();
   let module C = Chats_client in
   let open Plugin_protocol in
   let complete input =
@@ -78,7 +82,15 @@ let observe_completions context ms =
   let observer = Signal.subscribe ~emit_initial:true enabled (fun (active, _) ->
     clear ();
     if active then unregister := Plugin_local.register_service "chats/llm/1/complete" complete) in
-  Signal.on_dispose context.ui_scope (fun () -> Signal.dispose_subscription observer; clear ())
+  let stop () =
+    Signal.dispose_subscription observer;
+    clear () in
+  stop_completions := stop;
+  Signal.on_dispose context.ui_scope (fun () ->
+    if !stop_completions == stop then begin
+      stop_completions := ignore;
+      stop ()
+    end)
 
 let observe_layout context ms (layout : Layout_state.t) =
   observe_completions context ms;
