@@ -1817,7 +1817,7 @@ let () =
   let asset = Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf" in
   let bounds = { top = 48; width = 420; height = 640 } in
   let finder = { empty_finder with draft = "ridge"; match_case = true } in
-  let view = { asset; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
+  let view = { asset; path = asset.pdf_url; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
     page_request = 0; pager_layout = None; toolbar_layout = None; scale = "auto";
     ref_hl = None; panel = Finder (bounds, finder); command = None; rev = 0 } in
   let pending = search_view view ~previous:false ~toggle_case:false in
@@ -3876,11 +3876,23 @@ let test_pdf_asset_link () =
             (!windows = 1 && current_uuid () = None
              && Runtime.signal_get layout.layout = original);
           let target = Native_embed.ext_snapshot (Lui_app.runtime app) id in
-          Platform.emit_event "auxclick"
-            (Js.Json.JObject
-               [ "nodeId", Js.Json.JNumber (float_of_int id)
-               ; "target", target
-               ; "button", Js.Json.JNumber 1. ]);
+          let middle_click () =
+            Platform.emit_event "auxclick"
+              (Js.Json.JObject
+                 [ "nodeId", Js.Json.JNumber (float_of_int id)
+                 ; "target", target
+                 ; "button", Js.Json.JNumber 1. ]) in
+          layout.enabled <- false;
+          middle_click ();
+          check "Without Layout the PDF replaces the only pane"
+            (match (Layout_model.active (Runtime.signal_get layout.layout)).root with
+             | Leaf leaf -> leaf.payload = Layout_model.Pdf uuid
+             | Split _ -> false);
+          Pdf.close_viewer ();
+          check "Closing a failed PDF restores the source pane without closing its window"
+            (Layout_model.active (Runtime.signal_get layout.layout) = Layout_model.active original);
+          layout.enabled <- true;
+          middle_click ();
           let after = Runtime.signal_get layout.layout in
           check "Middle-click opens a dedicated PDF tab without a new window"
             (!windows = 1 && after.active_ws <> original.active_ws

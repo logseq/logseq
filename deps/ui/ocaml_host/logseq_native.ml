@@ -1695,7 +1695,7 @@ let () =
      the init patches are applied. *)
   let moved_row = ref None in
   Lazy_children.enable_windowed_rows ~before_move:(fun node -> moved_row := node);
-  Pdf.needs_password := Host_pdf.needs_password;
+  Pdf.prepare_document := Host_pdf.prepare_document;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
   let initialize () =
     Virt_list.enable_table_windows ();
