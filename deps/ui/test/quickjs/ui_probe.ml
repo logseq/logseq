@@ -926,6 +926,7 @@ let hover_styles_probe application scheduler =
       ; border_width = 1
       ; corner_radius = 6
       ; shadow = false
+      ; on_press = None; on_context_menu = None
       ; hover_background
       ; hover_border_color
       ; hover_opacity
@@ -959,6 +960,7 @@ let hover_styles_probe application scheduler =
       ; border_width = 1
       ; corner_radius = 6
       ; shadow = false
+      ; on_press = None; on_context_menu = None
       ; hover_background
       ; hover_border_color
       ; hover_opacity
@@ -1989,6 +1991,8 @@ let container_events_probe application scheduler =
       ; corner_radius = 0; shadow = false; width = None; min_width = None; max_width = None; height = None
       ; min_height = None; max_height = None; width_viewport = None; height_viewport = None
       ; grow = None; shrink = None; flex_basis = None
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
       ; on_press; on_context_menu; children }
   in
   let mk_row ~on_press ~on_context_menu children =
@@ -1998,6 +2002,8 @@ let container_events_probe application scheduler =
       ; corner_radius = 0; shadow = false; width = None; min_width = None; max_width = None; height = None
       ; min_height = None; max_height = None; width_viewport = None; height_viewport = None
       ; grow = None; shrink = None; flex_basis = None; flex_wrap = false
+      ; hover_background = None; hover_border_color = None; hover_opacity = None
+      ; pressed_background = None; pressed_opacity = None; cursor = None
       ; on_press; on_context_menu; children }
   in
   let tree1 =
