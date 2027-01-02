@@ -1386,6 +1386,7 @@ let dispose () =
     plugin_graph := None;
     Plugin_packages.shutdown ();
     Native_plugins.shutdown ();
+    Platform_native.flush_preferences ();
     Daemon_client.dispose ();
     Native_backup.stop ();
     Editor_actions.cancel_clipboard_actions ();
