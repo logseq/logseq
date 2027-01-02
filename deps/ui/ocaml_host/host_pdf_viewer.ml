@@ -644,6 +644,15 @@ let trim_image_cache ~before =
     evict older
   end
 
+(* PDF rasters are opaque RGBA. Invert the RGB channels in one word and
+   preserve the alpha byte, as in the dark theme's CSS invert filter. *)
+let invert_rgb pixels =
+  for i = 0 to Bytes.length pixels / 4 - 1 do
+    let offset = i * 4 in
+    let rgba = Bytes.get_int32_le pixels offset in
+    Bytes.set_int32_le pixels offset (Int32.logxor rgba 0x00ff_ffffl)
+  done
+
 let page_image attrs page raster_scale =
   let dark_theme = attrs.theme = "dark" in
   let key = (attrs.path, page, int_of_float (raster_scale *. 1000.), dark_theme) in
@@ -657,16 +666,7 @@ let page_image attrs page raster_scale =
          let ppm = Host_pdf.render_ppm attrs.path page raster_scale in
          match Host_image.decode ppm with
          | Ok image ->
-             if dark_theme then begin
-               (* cljs applies filter: invert(100%) to .pdfViewer .page in
-                  the dark PDF theme. PDF rasters are opaque, so channel
-                  inversion preserves the premultiplied representation. *)
-               for offset = 0 to Bytes.length image.ipix - 1 do
-                 if offset mod 4 <> 3 then
-                   Bytes.set image.ipix offset
-                     (Char.chr (255 - Char.code (Bytes.get image.ipix offset)))
-               done
-             end;
+             if dark_theme then invert_rgb image.ipix;
              Hashtbl.add image_cache key { image; used_at = !image_cache_clock };
              image_cache_bytes := !image_cache_bytes + Bytes.length image.ipix;
              Some image

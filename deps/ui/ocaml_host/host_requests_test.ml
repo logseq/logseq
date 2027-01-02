@@ -1901,6 +1901,10 @@ let () =
 let () =
   let module Pdf = Host_pdf_viewer in
   let store = Lui_store.create () in
+  let pixels = Bytes.of_string "\x00\x20\xff\xff\xf1\x8a\x45\xff" in
+  Pdf.invert_rgb pixels;
+  check "Dark PDF pages invert each RGB channel and keep alpha"
+    (Bytes.to_string pixels = "\xff\xdf\x00\xff\x0e\x75\xba\xff");
   let path = "shared-raster-fixture.pdf" in
   let mount id =
     Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
@@ -3432,6 +3436,20 @@ let () =
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label);
   check "No-wrap painting reuses the measured display layout"
     (Lui_text.Cache.stats engine.layouts = (hits + 1, misses));
+  let check_range () =
+    let first = List.length scene.glyphs in
+    let ops = Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) label in
+    check "Text ranges cover exactly the glyphs appended to the current scene"
+      (match ops with
+       | [Lui_scene.Glyphs span] ->
+           span.gstart = first && span.gend > first && span.gend = List.length scene.glyphs
+       | _ -> false)
+  in
+  check_range ();
+  scene.glyphs <- List.hd scene.glyphs :: scene.glyphs;
+  check_range ();
+  scene.glyphs <- [];
+  check_range ();
   Lui_store.apply_op store (SetProp (1, TextOverflow, StringValue "ellipsis"));
   scene.glyphs <- [];
   ignore (Text_engine.text_ops engine 1 rect (Lui_scene.color 0 0 0 255) text);
