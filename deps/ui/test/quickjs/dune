@@ -49,6 +49,12 @@
  (libraries unicode_samples logseq_ui_native unix threads.posix))
 
 (test
+ (name popup_safe_area_test)
+ (modules popup_safe_area_test)
+ (modes native)
+ (libraries logseq_ui_native lui.store unix threads.posix))
+
+(test
  (name popup_chrome_test)
  (modules popup_chrome_test)
  (modes native)

@@ -172,7 +172,49 @@ let sidebar ~key =
   Ui_components.with_props [Ui_components.Prop.overflow `hidden]
     (embedded Plugin_protocol.Sidebar_surface ~leaf:None ~key ~unavailable:(fun () -> Logseq_el.nothing))
 
-let popup_overlay ctx =
+type sized_popup_geometry = {
+  popup_x : float;
+  popup_y : float;
+  popup_width : int option;
+  popup_height : int option;
+}
+
+let usable_viewport_height ~viewport_height ~top_inset =
+  Float.max 0. (Float.max 0. viewport_height -. Float.max 0. top_inset)
+
+let pixel_clamped fraction available =
+  let available = Float.max 0. available in
+  let max_px = int_of_float (Float.floor available) in
+  let target = int_of_float (Float.round (available *. fraction)) in
+  max 0 (min max_px target)
+
+let sized_popup_geometry ~viewport_width ~viewport_height ~top_inset
+    ~width_fraction ~height_fraction =
+  let viewport_width = Float.max 0. viewport_width in
+  let viewport_height = Float.max 0. viewport_height in
+  let top_inset = Float.min (Float.max 0. top_inset) viewport_height in
+  let usable_height = usable_viewport_height ~viewport_height ~top_inset in
+  let popup_width =
+    Option.map (fun fraction -> pixel_clamped fraction viewport_width) width_fraction
+  in
+  let popup_height =
+    Option.map (fun fraction -> pixel_clamped fraction usable_height) height_fraction
+  in
+  let width_for_center =
+    match popup_width with
+    | Some width -> float_of_int width
+    | None -> Float.min 300. (viewport_width *. 0.8)
+  in
+  let height_for_center =
+    match popup_height with
+    | Some height -> float_of_int height
+    | None -> Float.min 240. (usable_height *. 0.8)
+  in
+  let popup_x = Float.max 0. ((viewport_width -. width_for_center) /. 2.) in
+  let popup_y = top_inset +. Float.max 0. ((usable_height -. height_for_center) /. 2.) in
+  { popup_x; popup_y; popup_width; popup_height }
+
+let popup_overlay ?top_inset ctx =
   let visible_s = Plugin_host.popup_visible_value ctx.Lui_ui.ui_scheduler in
   keyed
     ~source:(reactive
@@ -199,132 +241,182 @@ let popup_overlay ctx =
         let height_fraction = Plugin_protocol.surface_height_of descriptor in
         let frameless = Plugin_protocol.surface_chrome_of descriptor = Plugin_protocol.Frameless in
         let sized = width_fraction <> None || height_fraction <> None in
-        (* anchored below the toolbar button that opened it — same
-           placement as the original v-calendar popup; the popover
-           dismisses on outside clicks. Surfaces that declare a viewport
-           fraction size (mindmaps and other canvas-scale content) instead
-           float centered over the window at that size — a 300px anchored
-           popover makes them unusable. *)
-        let pixel fraction viewport =
-          int_of_float (Float.round (viewport *. fraction)) in
+        (* Anchored popups sit below the toolbar button that opened them
+           and dismiss on outside clicks. Surfaces declaring viewport
+           fractions instead float centered within the usable viewport
+           below any host titlebar safe-area inset so native window
+           controls are never overlapped. *)
+        let top_inset_s =
+          match top_inset with
+          | Some signal -> signal
+          | None -> Signal.constant scope_ctx.Lui_ui.ui_scheduler 0.
+        in
+        let viewport_w, viewport_h, initial_geometry =
+          if sized then
+            let w =
+              Ui_services.viewport_width_signal
+                ~scheduler:scope_ctx.Lui_ui.ui_scheduler
+                ~scope:scope_ctx.Lui_ui.ui_scope
+            and h =
+              Ui_services.viewport_height_signal
+                ~scheduler:scope_ctx.Lui_ui.ui_scheduler
+                ~scope:scope_ctx.Lui_ui.ui_scope
+            in
+            let geom =
+              sized_popup_geometry
+                ~viewport_width:(Ui_services.dom_viewport_width ())
+                ~viewport_height:(Ui_services.dom_viewport_height ())
+                ~top_inset:(Signal.get top_inset_s)
+                ~width_fraction ~height_fraction
+            in
+            Some w, Some h, Some geom
+          else None, None, None
+        in
         let static_width =
-          match width_fraction with
-          | Some fraction -> Some (pixel fraction (Ui_services.dom_viewport_width ()))
-          | None when not sized -> Some 300
-          | None -> None in
+          match initial_geometry with
+          | Some geom -> geom.popup_width
+          | None -> Some 300
+        in
         let static_height =
-          match height_fraction with
-          | Some fraction -> Some (pixel fraction (Ui_services.dom_viewport_height ()))
-          | None -> None in
+          match initial_geometry with
+          | Some geom -> geom.popup_height
+          | None -> None
+        in
+        let panel_children =
+          [ surface_panel ~fill:sized ~frameless
+              (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
+        in
         (* Sized popups are point-positioned rather than Cover-positioned.
            Cover is a fullscreen surface mode: its child is stretched by
            platform popup rules and then laid out before the reactive size
-           props land, which is exactly how the mindmap became a wide but
-           content-height blank strip. A point target makes the declared
-           size authoritative at creation; the signal recenters it if the
-           viewport itself changes. *)
-        let anchored, target, target_signal =
-          if sized then
-            let centered =
-              Logseq_el.own scope_ctx
-                (Signal.map2
-                   (fun viewport_width viewport_height ->
-                     let width =
-                       match width_fraction with
-                       | Some fraction -> viewport_width *. fraction
-                       | None -> Float.min 300. (viewport_width *. 0.8) in
-                     let height =
-                       match height_fraction with
-                       | Some fraction -> viewport_height *. fraction
-                       | None -> Float.min 240. (viewport_height *. 0.8) in
-                     At (Float.max 0. ((viewport_width -. width) /. 2.),
-                         Float.max 0. ((viewport_height -. height) /. 2.)))
-                   (Ui_services.viewport_width_signal
-                      ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)
-                   (Ui_services.viewport_height_signal
-                      ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)) in
-            true, None, Some centered
-          else
-            let key = Plugin_protocol.surface_key descriptor in
-            match Plugin_host.popup_anchor_rect id key with
-            | Some rect ->
-                true,
-                Some (Anchor { side = `above;
-                  source = Rect { x = rect.Plugin_protocol.anchor_x; y = rect.Plugin_protocol.anchor_y;
-                    width = rect.Plugin_protocol.anchor_width; height = rect.Plugin_protocol.anchor_height };
-                  align = `center; offset = 8.; align_offset = 0. }), None
-            | None ->
-                (match Plugin_host.popup_anchor_target id chrome_key with
-                 | Some target ->
-                     (* Keep the retained target even before it mounts. The
-                        backend resolves it reactively; while unresolved its
-                        anchor rect is empty, so the surface is absent rather
-                        than a Cover-mode fullscreen layer. *)
-                     true,
-                     Some (Anchor { side = `below; source = Target target;
-                       align = `end_; offset = 4.; align_offset = 0. }), None
-                 | None ->
-                     (* Never degrade a plugin popup to Cover: Cover stretches
-                        across the viewport and can become an invisible
-                        input-eating layer. An unanchored plugin surface is
-                        simply absent until its real anchor exists. *)
-                     false, None, None) in
-        let frame =
-          popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
-            (* Plugin popups are non-modal floating cards. In particular the
-               link-preview hover card must not acquire dialog/modal scrim
-               semantics; upstream hover cards have no backdrop at all. *)
-            ?target ?target_signal
-            ?width:static_width ?height:static_height
-            ~padding:(if frameless then 0 else 8)
-            ~border_width:(if frameless then 0 else 1)
-            ~border_color:"var(--ls-border-color, hsl(var(--border)))"
-            ~corner_radius:(if frameless then 0 else 8)
-            ~background:(if frameless then "transparent"
-                         else "var(--ls-primary-background-color, hsl(var(--background)))")
-            ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
-            [ surface_panel ~fill:sized ~frameless
-                (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
-        in
-        let frame =
-          match width_fraction with
-          | None -> frame
-          | Some fraction ->
-              Ui_parts.int_prop Lui_protocol.WidthValue
-                ~value_signal:(Logseq_el.own scope_ctx
-                  (Signal.map
-                     (fun viewport -> int_of_float (Float.round (viewport *. fraction)))
-                     (Ui_services.viewport_width_signal
-                        ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)))
-                frame
-        in
-        let frame =
-          match height_fraction with
-          | None -> frame
-          | Some fraction ->
-              Ui_parts.int_prop Lui_protocol.HeightValue
-                ~value_signal:(Logseq_el.own scope_ctx
-                  (Signal.map
-                     (fun viewport -> int_of_float (Float.round (viewport *. fraction)))
-                     (Ui_services.viewport_height_signal
-                        ~scheduler:scope_ctx.Lui_ui.ui_scheduler ~scope:scope_ctx.Lui_ui.ui_scope)))
-                frame
+           props land. A point target makes the declared size authoritative
+           at creation, clamped below top_inset, and recenters reactively
+           when the viewport or titlebar inset changes. *)
+        let anchored, frame =
+          match viewport_w, viewport_h with
+          | Some w_s, Some h_s ->
+              let frame =
+                popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
+                  (* Plugin popups are non-modal floating cards. In particular the
+                     link-preview hover card must not acquire dialog/modal scrim
+                     semantics; upstream hover cards have no backdrop at all. *)
+                  ~target:(reactive
+                    (fun viewport_width viewport_height top_inset ->
+                      let geom =
+                        sized_popup_geometry
+                          ~viewport_width ~viewport_height ~top_inset
+                          ~width_fraction ~height_fraction
+                      in
+                      At (geom.popup_x, geom.popup_y))
+                    w_s h_s top_inset_s)
+                  ?width:static_width ?height:static_height
+                  ~padding:(if frameless then 0 else 8)
+                  ~border_width:(if frameless then 0 else 1)
+                  ~border_color:"var(--ls-border-color, hsl(var(--border)))"
+                  ~corner_radius:(if frameless then 0 else 8)
+                  ~background:(if frameless then "transparent" else "var(--ls-primary-background-color, hsl(var(--background)))")
+                  ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
+                  panel_children
+              in
+              let frame =
+                match width_fraction with
+                | None -> frame
+                | Some fraction ->
+                    Ui_parts.int_prop Lui_protocol.WidthValue
+                      ~value:(reactive
+                        (fun viewport_width -> pixel_clamped fraction viewport_width)
+                        w_s)
+                      frame
+              in
+              let frame =
+                match height_fraction with
+                | None -> frame
+                | Some fraction ->
+                    Ui_parts.int_prop Lui_protocol.HeightValue
+                      ~value:(reactive
+                        (fun viewport_height top_inset ->
+                          pixel_clamped fraction
+                            (usable_viewport_height ~viewport_height ~top_inset))
+                        h_s top_inset_s)
+                      frame
+              in
+              true, frame
+          | _ ->
+              let key = Plugin_protocol.surface_key descriptor in
+              let target =
+                match Plugin_host.popup_anchor_rect id key with
+                | Some rect ->
+                    Some
+                      (Anchor
+                         { side = `above
+                         ; source =
+                             Rect
+                               { x = rect.Plugin_protocol.anchor_x
+                               ; y = rect.Plugin_protocol.anchor_y
+                               ; width = rect.Plugin_protocol.anchor_width
+                               ; height = rect.Plugin_protocol.anchor_height
+                               }
+                         ; align = `center
+                         ; offset = 8.
+                         ; align_offset = 0.
+                         })
+                | None ->
+                    (match Plugin_host.popup_anchor_target id chrome_key with
+                     | Some target ->
+                         (* Keep the retained target even before it mounts. The
+                            backend resolves it reactively; while unresolved its
+                            anchor rect is empty, so the surface is absent rather
+                            than a Cover-mode fullscreen layer. *)
+                         Some
+                           (Anchor
+                              { side = `below
+                              ; source = Target target
+                              ; align = `end_
+                              ; offset = 4.
+                              ; align_offset = 0.
+                              })
+                     | None ->
+                         (* Never degrade a plugin popup to Cover: Cover stretches
+                            across the viewport and can become an invisible
+                            input-eating layer. An unanchored plugin surface is
+                            simply absent until its real anchor exists. *)
+                         None)
+              in
+              (match target with
+               | Some target ->
+                   true,
+                   popover ~key:"plugin-popup" ~style_class:"cp__plugin-popup"
+                     (* Plugin popups are non-modal floating cards. In particular the
+                        link-preview hover card must not acquire dialog/modal scrim
+                        semantics; upstream hover cards have no backdrop at all. *)
+                     ~target
+                     ?width:static_width ?height:static_height
+                     ~padding:(if frameless then 0 else 8)
+                     ~border_width:(if frameless then 0 else 1)
+                     ~border_color:"var(--ls-border-color, hsl(var(--border)))"
+                     ~corner_radius:(if frameless then 0 else 8)
+                     ~background:(if frameless then "transparent" else "var(--ls-primary-background-color, hsl(var(--background)))")
+                     ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
+                     panel_children
+               | None ->
+                   (* A logically-open popup that cannot anchor renders nothing, yet
+                      it still owns a keyed surface entry and — worse — stays open
+                      forever because no visible surface exists to dismiss. Close it
+                      on appear so the popup state cannot persist as an invisible
+                      zombie layer. on_appear fires after mount, outside view
+                      construction, so mutating the popup signal here is safe. *)
+                   false,
+                   spacer ~key:"plugin-popup-unanchored"
+                     ~on_appear:(fun _ -> Plugin_host.close_popup ()) [])
         in
         if not anchored then
-          (* A logically-open popup that cannot anchor renders nothing, yet
-             it still owns a keyed surface entry and — worse — stays open
-             forever because no visible surface exists to dismiss. Close it
-             on appear so the popup state cannot persist as an invisible
-             zombie layer. on_appear fires after mount, outside view
-             construction, so mutating the popup signal here is safe. *)
-          spacer ~key:"plugin-popup-unanchored"
-            ~on_appear:(fun _ -> Plugin_host.close_popup ()) []
+          frame
         else if frameless then
           (* Anchored frameless popups are plugin-owned hover/preview cards:
              upstream paints them with filter:drop-shadow(0 0 12px
              rgba(0,0,0,.2)) and no frame of their own. Viewport-fraction
-             surfaces (mindmap-scale content) fill the window instead, where
-             a surrounding shadow would only clip at the screen edges. *)
+             surfaces fill the usable window instead, where a surrounding
+             shadow would only clip at the edges. *)
           if sized then frame
           else
             Ui_components.with_props
@@ -379,7 +471,7 @@ let context_menu_overlay ctx =
     ~cmp:Int.compare
     ~mount:(fun entry -> context_menu_view (Signal.get entry))
 
-let overlay ctx =
+let overlay ?top_inset ctx =
   Logseq_el.fragment
-    [ popup_overlay ctx
+    [ popup_overlay ?top_inset ctx
     ; context_menu_overlay ctx ]

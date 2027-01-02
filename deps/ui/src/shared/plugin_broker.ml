@@ -516,7 +516,7 @@ let rec authorize_tree session node =
               (function
                 | Canvas_node child ->
                     Canvas_node { child with child = authorize_tree session child.child }
-                | Canvas_path _ as path -> path)
+                | (Canvas_path _ | Canvas_layer _) as vector -> vector)
               record.children }
   | Rich_text { runs } ->
       Rich_text
@@ -534,7 +534,15 @@ let rec authorize_tree session node =
       Drop_target { target with target_child = authorize_tree session target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = authorize_tree session source.source_child }
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Math _ | Circle _ | Slider _
+  | Popover record ->
+      Popover { record with
+        trigger = authorize_tree session record.trigger;
+        content = authorize_tree session record.content }
+  | Split record ->
+      Split { record with
+        first = authorize_tree session record.first;
+        second = authorize_tree session record.second }
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ -> node
 
 (* Media redirect resolution. Images never follow redirects (the platform
@@ -935,11 +943,16 @@ let rec collect_media_sources acc node =
         (fun acc item ->
           match item with
           | Canvas_node child -> collect_media_sources acc child.child
-          | Canvas_path _ -> acc)
+          | Canvas_path _ | Canvas_layer _ -> acc)
         acc record.children
   | Drop_target target -> collect_media_sources acc target.target_child
   | Drag_source source -> collect_media_sources acc source.source_child
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Popover record ->
+      let acc = collect_media_sources acc record.trigger in
+      if record.open_ then collect_media_sources acc record.content else acc
+  | Split record ->
+      collect_media_sources (collect_media_sources acc record.first) record.second
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> acc
 
 let rec rewrite_media_sources mapping node =
@@ -968,13 +981,21 @@ let rec rewrite_media_sources mapping node =
               (function
                 | Canvas_node child ->
                     Canvas_node { child with child = rewrite_media_sources mapping child.child }
-                | Canvas_path _ as path -> path)
+                | (Canvas_path _ | Canvas_layer _) as vector -> vector)
               record.children }
   | Drop_target target ->
       Drop_target { target with target_child = rewrite_media_sources mapping target.target_child }
   | Drag_source source ->
       Drag_source { source with source_child = rewrite_media_sources mapping source.source_child }
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Math _ | Circle _ | Slider _
+  | Popover record ->
+      Popover { record with
+        trigger = rewrite_media_sources mapping record.trigger;
+        content = rewrite_media_sources mapping record.content }
+  | Split record ->
+      Split { record with
+        first = rewrite_media_sources mapping record.first;
+        second = rewrite_media_sources mapping record.second }
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Math _ | Circle _ | Slider _
   | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> node
 
 (* Resolution is asynchronous, so tree updates for one surface can overlap.
@@ -1142,8 +1163,14 @@ let service t invocation request =
   | Release_window id ->
       Hashtbl.remove invocation.session.query_windows id;
       Ui_task.resolve (Ok (Query_result Json.Null))
-  | Get_plugin_info -> Ui_task.resolve (Ok (Plugin_info
-        (invocation.session.plugin, invocation.session.capabilities)))
+  | Get_plugin_info ->
+      Ui_task.resolve
+        (Ok
+           (Plugin_info
+              { info_plugin = invocation.session.plugin
+              ; info_capabilities = invocation.session.capabilities
+              ; workspace_open_pane = Option.is_some !workspace_hook
+              }))
   | Mutate mutation ->
       if invocation.session.registering then Ui_task.resolve (Error Unsupported)
       else (match invocation.writes with

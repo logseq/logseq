@@ -285,6 +285,15 @@ let window_padding = 8
 let tab_min_width = 50
 let actions_padding = 6
 let divider_width = 1
+let controls_top_inset buttons row_height =
+  match buttons with
+  | Native { width = 0; height = 0 } -> 0
+  | Native _ | Drawn _ -> if row_height > 0 then row_height else header_height
+
+let mac_top_inset left top =
+  if left <= 0 && top <= 0 then 0
+  else max header_height top
+
 let controls_row_height buttons available =
   (* Reserve Home, More and Split so navigation doesn't change the frame layout. *)
   let actions = 3 * button_size in
@@ -678,6 +687,8 @@ let shell_contents (ms : Model.t Signal.signal) : t =
   let st = Sidebar.ensure ms in
   let titlebar_left = Host.titlebar_left_signal
     ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
+  let titlebar_top = Host.titlebar_top_signal
+    ~scheduler:context.Lui_ui.ui_scheduler ~scope:context.Lui_ui.ui_scope in
   let inset = Logseq_el.own context (Signal.map (max 12) titlebar_left) in
   let layout = Layout_state.ensure ms in
   Native_plugins.observe_layout context ms layout;
@@ -704,6 +715,25 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     let available = Signal.state context.ui_scheduler infinity in
     let row_height = Logseq_el.own context (Signal.map2 controls_row_height buttons (Signal.value available)) in
     {buttons; available; row_height}) !controls in
+  (* Reserve the overlay titlebar strip when native window controls (macOS
+     traffic lights or custom desktop caption buttons) occupy the top edge,
+     using layout-unit insets so zoomed-out plugin popups never obscure
+     native window controls. *)
+  let mac_inset =
+    Logseq_el.own context (Signal.map2 mac_top_inset titlebar_left titlebar_top)
+  in
+  let popup_top_inset =
+    match separate_controls with
+    | None ->
+        Logseq_el.own context (Signal.map float_of_int mac_inset)
+    | Some { buttons; row_height; _ } ->
+        let controls_inset =
+          Logseq_el.own context (Signal.map2 controls_top_inset buttons row_height)
+        in
+        Logseq_el.own context
+          (Signal.map2 (fun mac controls -> float_of_int (max mac controls))
+             mac_inset controls_inset)
+  in
   (* Fixed sidebar elements are positioned relative to the window, outside the panes. *)
   let floating_left, titlebar = match separate_controls with
     | None -> Signal.constant context.ui_scheduler 0, []
@@ -755,7 +785,8 @@ let shell_contents (ms : Model.t Signal.signal) : t =
     ; Block_selection.marquee
     ; Drag_drop.Preview.view ~flush:Runtime.flush
         ~font_family:Settings_state.application_font_family ~text_width:Platform.text_width
-    ; Lui_elements.scoped (fun popup_ctx -> Plugin_popup_view.overlay popup_ctx)
+    ; Lui_elements.scoped (fun popup_ctx ->
+        Plugin_popup_view.overlay ~top_inset:popup_top_inset popup_ctx)
     ; help_area ms
     ; reactive ~equal:(fun (a : Model.t) (b : Model.t) ->
               match a.route, b.route with

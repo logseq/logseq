@@ -236,9 +236,11 @@ Store view state locally and let the app persist the workspace.
 Use the opaque IDs from the current snapshot. `activateTab`, `closeTab`
 and `moveTab(id, before?)` operate on tabs. Omitting `before` appends.
 `newTab(activeTabId)` opens Home. `focusPane` and `closePane` work in the
-active tab. `split(focusedPaneId)` opens the app's split picker. Refresh
-after a stale ID or focus change. The last tab and last pane cannot be
-closed with these commands. The layout must be enabled and ready.
+active tab. `split(focusedPaneId)` opens the app's split picker.
+`openPane(key)` opens or focuses a pane registered by this plugin via
+`UI.pane` or `UI.paneFactory` when `workspace?.operations.includes('Workspace.openPane')`
+is true. Refresh after a stale ID or focus change. The last tab and last
+pane cannot be closed with these commands. The layout must be enabled and ready.
 
 Use `Workspace.addSidebarWidget`, `App.registerToolbarItem` and
 `Flashcards.addReviewWidget` during activation for additive contributions.
@@ -265,14 +267,19 @@ the host into QuickJS. Use selective queries even with a small limit.
 
 ## Workspace panes
 
-Register a pane during activation to make it searchable in the split picker.
-Use a stable key so saved workspaces can find it after a restart.
+Use `logseq.UI.pane` or `logseq.UI.paneFactory` paired with
+`logseq.Workspace.openPane` for full-canvas and full-page workspace views
+(such as mindmaps, boards, and graphs). Register a pane during activation
+to make it searchable in the split picker, and open or focus it from a
+toolbar item or command when
+`logseq.baseInfo.workspace?.operations.includes('Workspace.openPane')` is
+true. Use a stable key so saved workspaces can find it after a restart.
 
 ```ts
 import { logseq, ui } from '@logseq/libs/quickjs'
 export { activate as run } from '@logseq/libs/quickjs'
 
-void logseq.ready(async () => {
+void logseq.ready(async (info) => {
   const count = logseq.state(0)
   await logseq.UI.pane({ key: 'counter', title: 'Counter' }, () =>
     ui.column([
@@ -280,13 +287,23 @@ void logseq.ready(async () => {
       ui.button({ label: 'Add', onPress: () => { count.value += 1 } }),
     ])
   )
+  if (info.workspace?.operations.includes('Workspace.openPane')) {
+    await logseq.App.registerToolbarItem(
+      { key: 'open-counter', label: 'Counter', icon: 'layout-board' },
+      () => logseq.Workspace.openPane('counter')
+    )
+  }
 })
 ```
 
 The host owns the pane title, size, drag handle and navigation controls.
 Each plugin ID and surface key identifies one reactive tree shared by all
-openings when using `UI.pane`. A pane and popup cannot share a key.
-Popup visibility and anchor operations reject pane keys.
+openings when using `UI.pane`. Reserve `logseq.UI.popup` for transient
+anchored popovers or modal overlays rather than full-canvas views;
+viewport-fraction popups (`width`/`height` in `(0, 1]`) are clamped and
+centered within the host window's usable viewport below the titlebar safe
+area so native window controls are never covered. A pane and popup cannot
+share a key. Popup visibility and anchor operations reject pane keys.
 
 ### Lay out the children of a column
 
@@ -510,6 +527,66 @@ and `minHeight` take precedence over the host's canvas-ancestor flex fill.
 `whiteSpace` (`'normal' | 'nowrap' | 'pre-wrap'`), and `ellipsis` (boolean;
 clips overflow to enable single-line or clamped ellipsis). Inline text runs
 in `ui.richText` also accept `strikethrough`.
+
+### Declarative hover and pressed styling
+
+`ui.column` and `ui.row` accept optional host-managed interaction-state props:
+`hoverBackground`, `hoverBorderColor`, `hoverOpacity`, `pressedBackground`,
+`pressedOpacity`, and `cursor` (`'default' | 'pointer' | 'text'`). Colors accept
+semantic tokens or `#rrggbb`/`#rrggbbaa` literals, and opacities lie in `[0, 1]`.
+The host applies these states locally on both native and web without any QuickJS
+round-trip or tree re-render. Reserve `ui.hoverable` for cases that genuinely
+need plugin-side state changes on pointer enter/leave.
+
+### Batch vector shapes on a canvas
+
+Use `ui.paintLayer({ key, shapes, x?, y? })` inside `ui.canvas` to draw
+many vector shapes (`circle`, `rect`, `line`, `path`) in a single host
+paint node instead of mounting one canvas child per node or edge.
+
+```ts
+ui.canvas({ panEnabled: true, zoomEnabled: true }, [
+  ui.paintLayer({
+    key: 'graph',
+    shapes: [
+      { type: 'line', x1: 0, y1: 0, x2: 120, y2: 60, stroke: 'border', strokeWidth: 1.5 },
+      { type: 'circle', cx: 0, cy: 0, r: 10, fill: 'accent', stroke: 'background', strokeWidth: 2 },
+      { type: 'rect', x: 100, y: 44, width: 40, height: 32, radius: 6, fill: 'surface-raised', stroke: 'border' },
+      { type: 'path', commands: [{ type: 'move', x: 20, y: 10 }, { type: 'line', x: 40, y: 20 }, { type: 'close' }], fill: 'accent' },
+    ],
+  }),
+])
+```
+
+Each layer accepts up to 2,048 `UiPaintShape` entries in world coordinates
+(with optional layer origin `x`/`y`, defaulting to `0`). `circle`, `rect`
+and `path` require at least one of `fill` or `stroke`; `strokeWidth`
+defaults to `1` and must be in `(0, 64]`. Panning, zooming and updating
+`shapes` update the mounted paint node in place without remounting, and
+SVG export emits native `<circle>`, `<rect>`, `<line>` and `<path>`
+elements. The entire tree must still fit the host’s `setUiTree` wire budget.
+
+### Select menus, anchored popovers and split panes
+
+- `ui.select({ value?, placeholder?, label?, disabled?, options, onChange })`
+  renders the host select trigger and anchored option menu. Pass up to 256
+  options with unique nonempty `value` strings (at most 256 UTF-8 bytes),
+  nonempty `label` strings, optional lowercase app `icon` names and optional
+  `disabled` flags. Selecting an option calls `onChange({ value })`; changing
+  `value`, `placeholder` or `disabled` updates the mounted control in place.
+- `ui.popover({ open, side?, align?, offset?, trigger, content, onDismiss })`
+  anchors a pane-local floating card to `trigger` (`side`: `'above' | 'below' |
+  'left' | 'right'`, default `'below'`; `align`: `'start' | 'center' | 'end'`,
+  default `'start'`; `offset`: `0..64`, default `4`). Outside press and Escape
+  call `onDismiss()`. Toggling `open` or updating `content` reconciles inside
+  the popover without remounting `trigger` or the enclosing pane.
+- `ui.split({ fraction? | firstWidth?, gap?, label?, first, second, onResize? })`
+  renders a resizable two-pane split container. `fraction` (`0.05..0.95`,
+  default `0.5`) and `firstWidth` (integer `40..4096` px) are mutually
+  exclusive. `gap` is an integer in `0..64` (default `4`). When supplied,
+  `onResize` receives `{ fraction }` in fraction mode (clamped to `0.05..0.95`)
+  or `{ firstWidth }` in pixel mode (rounded and clamped to `40..4096`), and
+  updating the sizing value keeps both panes mounted.
 
 ### Render a custom sidebar
 
