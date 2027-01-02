@@ -157,6 +157,7 @@ let parse text =
 
 let cache = Hashtbl.create 128
 let cache_mutex = Mutex.create ()
+let insertion_order = Queue.create ()
 
 let max_tex_length = 2048
 let max_extent_em = 128.
@@ -196,7 +197,8 @@ let layout ~tex ~display =
     | Some result -> result
     | None ->
         let result = layout_uncached ~tex ~display in
-        if Hashtbl.length cache >= 256 then Hashtbl.reset cache;
+        if Hashtbl.length cache >= 256 then Hashtbl.remove cache (Queue.take insertion_order);
+        Queue.add key insertion_order;
         Hashtbl.add cache key result;
         result)
 

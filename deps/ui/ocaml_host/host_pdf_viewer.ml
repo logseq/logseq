@@ -663,14 +663,11 @@ let page_image attrs page raster_scale =
       Some cached.image
   | None ->
       (try
-         let ppm = Host_pdf.render_ppm attrs.path page raster_scale in
-         match Host_image.decode ppm with
-         | Ok image ->
-             if dark_theme then invert_rgb image.ipix;
-             Hashtbl.add image_cache key { image; used_at = !image_cache_clock };
-             image_cache_bytes := !image_cache_bytes + Bytes.length image.ipix;
-             Some image
-         | Error _ -> None
+         let image = Host_pdf.render_image attrs.path page raster_scale in
+         if dark_theme then invert_rgb image.ipix;
+         Hashtbl.add image_cache key { image; used_at = !image_cache_clock };
+         image_cache_bytes := !image_cache_bytes + Bytes.length image.ipix;
+         Some image
        with _ -> None)
 
 let solid_fill fill_color r alpha =
@@ -2251,32 +2248,29 @@ let area_png attrs raster_scale page_number page x0 y0 x1 y1 =
   if right -. left < 0.005 || bottom -. top < 0.005 then None
   else
     try
-      let ppm = Host_pdf.render_ppm attrs.path page_number raster_scale in
-      match Host_image.decode ppm with
-      | Error _ -> None
-      | Ok source ->
-          let sx = int_of_float (left *. float source.iw) in
-          let sy = int_of_float (top *. float source.ih) in
-          let sw = max 1 (int_of_float ((right -. left) *. float source.iw)) in
-          let sh = max 1 (int_of_float ((bottom -. top) *. float source.ih)) in
-          let width = min sw (source.iw - sx) and height = min sh (source.ih - sy) in
-          if width <= 0 || height <= 0 then None
-          else
-            let image = Image.create_rgb ~alpha:true ~max_val:255 width height in
-            Image.fill_rgb ~alpha:0 image 0 0 0;
-            for y = 0 to height - 1 do
-              for x = 0 to width - 1 do
-                let offset = (((sy + y) * source.iw) + sx + x) * 4 in
-                let r = Char.code (Bytes.get source.ipix offset) in
-                let g = Char.code (Bytes.get source.ipix (offset + 1)) in
-                let b = Char.code (Bytes.get source.ipix (offset + 2)) in
-                let a = Char.code (Bytes.get source.ipix (offset + 3)) in
-                Image.write_rgba image x y r g b a
-              done
-            done;
-            let encoded = Buffer.create 1024 in
-            ImageLib.PNG.write (ImageUtil.chunk_writer_of_buffer encoded) image;
-            Some (base64_encode (Buffer.to_bytes encoded))
+      let source = Host_pdf.render_image attrs.path page_number raster_scale in
+      let sx = int_of_float (left *. float source.iw) in
+      let sy = int_of_float (top *. float source.ih) in
+      let sw = max 1 (int_of_float ((right -. left) *. float source.iw)) in
+      let sh = max 1 (int_of_float ((bottom -. top) *. float source.ih)) in
+      let width = min sw (source.iw - sx) and height = min sh (source.ih - sy) in
+      if width <= 0 || height <= 0 then None
+      else
+        let image = Image.create_rgb ~alpha:true ~max_val:255 width height in
+        Image.fill_rgb ~alpha:0 image 0 0 0;
+        for y = 0 to height - 1 do
+          for x = 0 to width - 1 do
+            let offset = (((sy + y) * source.iw) + sx + x) * 4 in
+            let r = Char.code (Bytes.get source.ipix offset) in
+            let g = Char.code (Bytes.get source.ipix (offset + 1)) in
+            let b = Char.code (Bytes.get source.ipix (offset + 2)) in
+            let a = Char.code (Bytes.get source.ipix (offset + 3)) in
+            Image.write_rgba image x y r g b a
+          done
+        done;
+        let encoded = Buffer.create 1024 in
+        ImageLib.PNG.write (ImageUtil.chunk_writer_of_buffer encoded) image;
+        Some (base64_encode (Buffer.to_bytes encoded))
     with _ -> None
 
 

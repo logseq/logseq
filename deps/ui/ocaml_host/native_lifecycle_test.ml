@@ -8,6 +8,13 @@ let math_layout tex =
   | Error message -> failwith message
 
 let () =
+  let first = math_layout "x_{1001}" in
+  let second = math_layout "x_{1002}" in
+  for i = 1003 to 1257 do ignore (math_layout (Printf.sprintf "x_{%d}" i)) done;
+  check "One layout beyond capacity evicts only the oldest formula"
+    (second == math_layout "x_{1002}" && first != math_layout "x_{1001}")
+
+let () =
   let single = math_layout "\\text{👩}" in
   let joined = math_layout ("\\text{" ^ U.woman_technologist ^ "}") in
   check "Native math should reserve one visible cell per fallback grapheme"
