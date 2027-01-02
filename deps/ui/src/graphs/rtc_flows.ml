@@ -181,6 +181,13 @@ let remember_uploaded_graph ~repo ~uuid =
   db_rtc_uuid := Some uuid;
   publish_rtc_repo ()
 
+let forget_remote_graph repo =
+  if !db_rtc_repo = Some repo then begin
+    db_rtc_request := None;
+    db_rtc_uuid := None;
+    publish_rtc_repo ()
+  end
+
 let refresh_db_rtc_uuid (repo : string option) =
   match repo, graph_session (), !Runtime.worker with
   | Some r, Some session, Some _

@@ -1057,6 +1057,9 @@ let download_snapshot ?repair ~fresh repo graph_id graph_e2ee
            Sync_state.with_graph_access (fun () ->
                Sync_client_op.mark_snapshot_assets_pending repo graph_id;
                Sync_assets.resume_pending_snapshot_assets repo graph_id);
+         (match Sync_util.auth_user_uuid () with
+          | Some user -> Sync_client_op.update_sync_user repo user
+          | None -> ());
          log
            (Wire.Map
               [ Wire.Keyword "sub-type", Wire.Keyword "download-completed"

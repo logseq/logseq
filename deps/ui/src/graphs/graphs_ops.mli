@@ -55,7 +55,11 @@ val is_pending_auto_open : string -> int -> bool
 val delete_graph : string -> unit Js.Promise.t
 val ask_delete : string -> unit
 val ask_delete_remote :
-  name:string -> uuid:string -> refresh:(unit -> unit) -> unit
+  name:string ->
+  uuid:string ->
+  repo:string option ->
+  refresh:(unit -> unit) ->
+  unit
 val ask_upload :
   ?initial_e2ee:bool -> ?after_upload:(unit -> unit) -> string -> unit
 val delete_remote_http : string -> bool Js.Promise.t

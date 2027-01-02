@@ -65,7 +65,7 @@ val advance_publication :
   reload_origin -> publication_receipt -> reload_origin option
 val publication_current : reload_origin -> publication_receipt -> bool
 val reload_result_current : reload_result -> bool
-val remote_graph_gone : (unit -> unit) ref
+val remote_graph_gone : (string option -> unit) ref
 val add_repo : (string -> unit) ref
 val local_graph_gone : (string -> unit) ref
 val on_navigate : (Model.route option -> unit) ref

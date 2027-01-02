@@ -11499,6 +11499,248 @@ let test_reconnect_fences_a_preparing_upload ~encrypted () =
              && Db_sync_checksum.recompute_checksum (Conn.db confirmed)
                 = Db_sync_checksum.recompute_checksum (Conn.db server))))
 
+let test_remote_delete_close_converts_graph_to_local () =
+  with_remote_upload (fun display _confirmed _server client _sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      let timeout_calls = ref 0 in
+      Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ ->
+          incr timeout_calls;
+          { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          raw_transact_string display
+            [ db_add (Wire.Int child.id) "block/title"
+                (Wire.String "local edit before remote deletion") ];
+          let pending_before = List.length (Sync_apply.pending_txs test_repo ()) in
+          check "fixture records the local edit as pending" (pending_before > 0);
+          check "fixture starts with a server projection"
+            (Option.is_some (Sync_state.server_conn test_repo));
+          client.ws <- None;
+          ignore
+            (Sync_client.connect test_repo client "wss://sync.test/graph"
+               (Some "test-token"));
+          client.ws <- Some (fake_ws ());
+          let receive = Option.get !on_event in
+          receive Web_socket.Open;
+          let timeouts_before_close = !timeout_calls in
+          receive (Web_socket.Close (1000, "graph deleted"));
+          check "terminal close does not schedule reconnect"
+            (!timeout_calls = timeouts_before_close);
+          check "terminal close removes the active sync client"
+            (!Sync_state.db_sync_client = None);
+          check "terminal close drops the server projection"
+            (Sync_state.server_conn test_repo = None);
+          let local_conn = Option.get (Worker_state.datascript_conn test_repo) in
+          let local_db = Conn.db local_conn in
+          check "the local conn keeps the unconfirmed edit"
+            (Ldb.string_value
+               (Option.get (ent_by_block_uuid local_db (ent_block_uuid child)))
+               "block/title"
+             = Some "local edit before remote deletion");
+          check "the graph is no longer marked remote"
+            (Ldb.get_key_value local_db "logseq.kv/graph-remote?" = None);
+          check "the old graph identity cannot block re-upload"
+            (Sync_util.get_graph_id test_repo = None
+             && Sync_client_op.get_local_tx test_repo = None);
+          check "pending local operation rows survive conversion"
+            (List.length (Sync_apply.pending_txs test_repo ()) = pending_before)))
+
+let test_remote_delete_explicit_ignores_mismatched_graph () =
+  with_remote_upload (fun _display _confirmed _server _client _sent _parent _child _c2 _c3 ->
+      Sync_client_op.update_graph_uuid test_repo (Some "graph-2");
+      Sync_client.remote_graph_deleted test_repo "graph-1";
+      check "mismatched deletion keeps the local sync identity"
+        (Sync_util.get_graph_id test_repo = Some "graph-2");
+      check "mismatched deletion keeps the server projection"
+        (Option.is_some (Sync_state.server_conn test_repo));
+      check "mismatched deletion leaves no recovery marker"
+        (Sync_client_op.remote_deleted_graph_id test_repo = None))
+
+let test_remote_absence_probe_converts_graph_to_local () =
+  with_remote_upload (fun display _confirmed _server client _sent _parent child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      let timer_records = ref [] in
+      Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+      Sync_client_op.update_sync_user test_repo "user-a";
+      Worker_state.merge_state
+        (wire_map [ "auth/id-token", Wire.String (jwt_with_sub "user-a") ]);
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      Native_test_hooks.install_http
+        ~send:(fun (_request : Native_test_hooks.http_req) ->
+          Db_worker_effect.pure
+            { Native_test_hooks.status = 200; headers = []
+            ; body = {|{"graphs":[]}|} })
+        ~send_binary:(fun _ -> Db_worker_effect.pure "");
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun ms _ ->
+          let timer = { Native_test_hooks.cancelled = false } in
+          timer_records := (ms, timer) :: !timer_records;
+          timer)
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ();
+          Native_test_hooks.restore_http ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          raw_transact_string display
+            [ db_add (Wire.Int child.id) "block/title"
+                (Wire.String "offline edit before reconnect") ];
+          let pending_before = List.length (Sync_apply.pending_txs test_repo ()) in
+          client.ws <- None;
+          ignore
+            (Sync_client.connect test_repo client "wss://sync.test/graph"
+               (Some (jwt_with_sub "user-a")));
+          client.ws <- Some (fake_ws ());
+          let receive = Option.get !on_event in
+          receive Web_socket.Open;
+          receive (Web_socket.Close (1006, ""));
+          let reconnect_timers =
+            List.filter (fun (ms, _) -> ms >= 1000) !timer_records
+          in
+          check "authoritative absence cancels the reconnect timer"
+            (reconnect_timers <> []
+             && List.for_all
+                  (fun (_, timer) -> timer.Native_test_hooks.cancelled)
+                  reconnect_timers);
+          check "authoritative absence removes the active sync client"
+            (!Sync_state.db_sync_client = None);
+          check "authoritative absence drops the server projection"
+            (Sync_state.server_conn test_repo = None);
+          let local_conn = Option.get (Worker_state.datascript_conn test_repo) in
+          let local_db = Conn.db local_conn in
+          check "the local conn keeps the offline edit"
+            (Ldb.string_value
+               (Option.get (ent_by_block_uuid local_db (ent_block_uuid child)))
+               "block/title"
+             = Some "offline edit before reconnect");
+          check "the graph identity is detached after confirmed absence"
+            (Sync_util.get_graph_id test_repo = None
+             && Sync_client_op.get_local_tx test_repo = None);
+          check "pending rows survive confirmed absence"
+            (List.length (Sync_apply.pending_txs test_repo ()) = pending_before)))
+
+let test_remote_absence_probe_requires_sync_account () =
+  with_remote_upload (fun _display _confirmed _server client _sent _parent _child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+      Sync_client_op.update_sync_user test_repo "user-a";
+      Worker_state.merge_state
+        (wire_map [ "auth/id-token", Wire.String (jwt_with_sub "user-b") ]);
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      Native_test_hooks.install_http
+        ~send:(fun (_request : Native_test_hooks.http_req) ->
+          Db_worker_effect.pure
+            { Native_test_hooks.status = 200; headers = []
+            ; body = {|{"graphs":[]}|} })
+        ~send_binary:(fun _ -> Db_worker_effect.pure "");
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ();
+          Native_test_hooks.restore_http ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          client.ws <- None;
+          ignore
+            (Sync_client.connect test_repo client "wss://sync.test/graph"
+               (Some (jwt_with_sub "user-b")));
+          client.ws <- Some (fake_ws ());
+          let receive = Option.get !on_event in
+          receive Web_socket.Open;
+          receive (Web_socket.Close (1006, ""));
+          check "another account cannot detach a live graph"
+            (Sync_util.get_graph_id test_repo = Some "graph-1"
+             && Option.is_some (Sync_state.server_conn test_repo));
+          check "another account leaves no deletion marker"
+            (Sync_client_op.remote_deleted_graph_id test_repo = None)))
+
+let test_remote_absence_probe_uses_deletion_tombstone_without_sync_account () =
+  with_remote_upload (fun _display _confirmed _server client _sent _parent _child _c2 _c3 ->
+      let original_connect = !Sync_client.websocket_connect_fn in
+      let on_event = ref None in
+      let requested_urls = ref [] in
+      Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+      Worker_state.merge_state
+        (wire_map [ "auth/id-token", Wire.String (jwt_with_sub "user-a") ]);
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.test" ]);
+      Native_test_hooks.install_http
+        ~send:(fun (request : Native_test_hooks.http_req) ->
+          requested_urls := request.url :: !requested_urls;
+          if String.length request.url >= String.length "/access"
+             && String.sub request.url
+                  (String.length request.url - String.length "/access")
+                  (String.length "/access")
+                = "/access"
+          then
+            Db_worker_effect.pure
+              { Native_test_hooks.status = 410; headers = []
+              ; body = {|{"error":"graph deleted"}|} }
+          else
+            Db_worker_effect.pure
+              { Native_test_hooks.status = 200; headers = []
+              ; body = {|{"graphs":[]}|} })
+        ~send_binary:(fun _ -> Db_worker_effect.pure "");
+      Native_test_hooks.install_timers
+        ~set_timeout:(fun _ _ -> { Native_test_hooks.cancelled = false })
+        ~set_interval:(fun _ _ -> { Native_test_hooks.cancelled = false });
+      Fun.protect
+        ~finally:(fun () ->
+          Sync_client.stop_client client;
+          Sync_client.websocket_connect_fn := original_connect;
+          Native_test_hooks.restore_timers ();
+          Native_test_hooks.restore_http ())
+        (fun () ->
+          Sync_client.websocket_connect_fn := (fun ~url:_ ~on_event:receive ->
+              on_event := Some receive;
+              fst (Db_worker_effect.wait ()));
+          client.ws <- None;
+          ignore
+            (Sync_client.connect test_repo client "wss://sync.test/graph"
+               (Some (jwt_with_sub "user-a")));
+          client.ws <- Some (fake_ws ());
+          let receive = Option.get !on_event in
+          receive Web_socket.Open;
+          receive (Web_socket.Close (1006, ""));
+          check "legacy deletion probes the graph access endpoint"
+            (List.exists
+               (fun url ->
+                  String.length url >= String.length "/access"
+                  && String.sub url
+                       (String.length url - String.length "/access")
+                       (String.length "/access")
+                     = "/access")
+               !requested_urls);
+          check "a deletion tombstone converts a legacy graph"
+            (Sync_util.get_graph_id test_repo = None
+             && Sync_state.server_conn test_repo = None)))
+
 let test_hello_watchdog_and_journal_admission () =
   with_remote_upload (fun display confirmed _server client sent _parent child _c2 _c3 ->
       let original_connect = !Sync_client.websocket_connect_fn in
@@ -21026,6 +21268,62 @@ let test_reopen_during_snapshot_staging ~via_reconnect () =
                     (title display = Some "Edited during staging"
                      && Sync_client_op.get_pending_local_tx_ids test_repo () = !pending_after_capture)))))
 
+let test_deleted_snapshot_publication_can_be_retried () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, parent, _, _, _ = setup_parent_child () in
+      let uuid = ent_block_uuid parent in
+      let graph_ids = ref [] in
+      let edit conn title =
+        ignore (Db_transact.transact conn
+          [ db_add (block_uuid_lookup (Wire.Uuid uuid)) "block/title" (Wire.String title) ]
+          [ "outliner-op", Keyword "save-block" ])
+      in
+      Worker_state.set_db_sync_config
+        (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+      Sync_util.auth_token_fn := (fun () -> Some snapshot_test_token);
+      Sync_deps.preflight_upload_e2ee := Some (fun _ _ -> Db_worker_effect.pure ());
+      Sync_deps.fetch_json :=
+        Some (fun url ?(meth = "GET") ?headers:_ ?body ?response_schema:_ ?error_schema:_ () ->
+            if Sync_transport.ends_with url "/graphs" then
+              if meth = "GET" then
+                Db_worker_effect.pure (wire_map [ "graphs", Wire.Array [] ])
+              else
+                let id, graph = snapshot_test_create_response body in
+                graph_ids := id :: !graph_ids;
+                Db_worker_effect.pure graph
+            else if meth = "POST" then begin
+              check "snapshot upload targets a reserved graph"
+                (List.exists (fun id -> contains_sub url ("/sync/" ^ id)) !graph_ids);
+              if List.length !graph_ids = 1 then
+                Db_worker_effect.error
+                  (Sync_util.ex_info "db-sync request failed"
+                     [ Wire.keyword "status", Wire.Int 403
+                     ; Wire.keyword "body", wire_map [ "error", Wire.String "forbidden" ] ])
+              else
+                Db_worker_effect.pure (wire_map [ "ok", Wire.Bool true; "count", Wire.Int 1 ])
+            end else Db_worker_effect.error (Failure "Unexpected upload request"));
+      with_journal_files (fun reopen ->
+          reopen (fun sql _ops ->
+              let conn = persist_journal_test_graph sql source in
+              raw_transact_string conn
+                [ wire_map [ "db/ident", kw "logseq.kv/graph-rtc-e2ee?"; "kv/value", Wire.Bool false ] ];
+              with_datascript_conns conn (Some _ops) (fun () ->
+                  edit conn "Captured before remote deletion";
+                  let captured = Sync_client_op.get_pending_local_tx_ids test_repo () in
+                  ignore (await_error (Sync_upload.upload_graph test_repo));
+                  check "deleting the staged remote clears the publication"
+                    (Sync_client_op.snapshot_publication test_repo = None);
+                  check "captured edits become ordinary pending edits again"
+                    (Sync_client_op.get_pending_local_tx_ids test_repo () = captured);
+                  let result = await_task (Sync_upload.upload_graph ~graph_e2ee:false test_repo) in
+                  check "an explicit retry reserves a fresh remote graph"
+                    (List.length !graph_ids = 2
+                     && List.hd !graph_ids <> List.nth !graph_ids 1
+                     && Wire.get "graph-id" result = Some (Wire.String (List.hd !graph_ids)));
+                  check "the retry clears the preserved outbox"
+                    (Sync_client_op.get_pending_local_tx_ids test_repo () = [])))))
+
 let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -22602,6 +22900,8 @@ let () =
             (test_reopen_during_snapshot_staging ~via_reconnect:false)
         ; Alcotest.test_case "reconnect finishes a staged snapshot before opening the journal" `Quick
             (test_reopen_during_snapshot_staging ~via_reconnect:true)
+        ; Alcotest.test_case "explicit retry replaces a snapshot deleted during upload" `Quick
+            test_deleted_snapshot_publication_can_be_retried
         ; Alcotest.test_case "reopen retries graph creation after losing its response" `Quick
             (test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_attach:false)
         ; Alcotest.test_case "reopen finishes attaching a reserved graph after a local write failure" `Quick
@@ -22811,6 +23111,16 @@ let () =
             (test_reconnect_fences_a_preparing_upload ~encrypted:true)
         ; Alcotest.test_case "reconnect-fences-a-preparing-plaintext-upload" `Quick
             (test_reconnect_fences_a_preparing_upload ~encrypted:false)
+        ; Alcotest.test_case "remote-delete-close-converts-graph-to-local" `Quick
+            test_remote_delete_close_converts_graph_to_local
+        ; Alcotest.test_case "remote-delete-explicit-ignores-mismatched-graph" `Quick
+            test_remote_delete_explicit_ignores_mismatched_graph
+        ; Alcotest.test_case "remote-absence-probe-converts-graph-to-local" `Quick
+            test_remote_absence_probe_converts_graph_to_local
+        ; Alcotest.test_case "remote-absence-probe-requires-sync-account" `Quick
+            test_remote_absence_probe_requires_sync_account
+        ; Alcotest.test_case "remote-absence-probe-uses-deletion-tombstone" `Quick
+            test_remote_absence_probe_uses_deletion_tombstone_without_sync_account
         ; Alcotest.test_case "hello-watchdog-and-journal-admission" `Quick
             test_hello_watchdog_and_journal_admission
         ; Alcotest.test_case "unanswered-pull-expires-despite-other-messages" `Quick

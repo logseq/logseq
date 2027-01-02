@@ -2459,6 +2459,81 @@ let split_off_server_if_remote ?(unapply_pending = true) ?(listen = true) repo :
            raise exn)
       end
 
+let sync_identity_retractions db : tx_op list =
+  List.filter_map
+    (fun ident ->
+      match Datascript.entid db "db/ident" (Keyword ident) with
+      | Some eid -> Some (RetractEntity (Entity_id eid))
+      | None -> None)
+    Graph_import_identity.remote_idents
+
+(* Inverse of split_off_server_if_remote for a graph whose remote copy is
+   gone. The display projection is the only db containing both confirmed
+   state and pending local edits. Publish that projection back to the
+   graph storage as one local conn before retiring the two sync conns.
+   The pure transaction only rewrites sync metadata; it is intentionally
+   adopted as the new local base. *)
+let collapse_remote_projection_to_local repo : bool =
+  match Worker_state.datascript_conn repo, Sync_state.server_conn repo with
+  | Some display, Some server ->
+      let display_db = Conn.db display in
+      let storage_ref = (Conn.db server).storage_ref in
+      let tx_ops = sync_identity_retractions display_db in
+      let local_db =
+        if tx_ops = [] then display_db
+        else (Datascript.with_tx display_db tx_ops).db_after
+      in
+      let publish () =
+        Datascript.conn_from_db { local_db with storage_ref }
+      in
+      let local_conn =
+        match Worker_state.sqlite_conn repo, storage_ref with
+        | Some sqlite, Some _ -> Sync_journal_store.with_durable_write sqlite publish
+        | _ -> publish ()
+      in
+      let had_pipeline = Outliner_db_pipeline.has_listener display in
+      Datascript.unlisten display "listen-db-changes!";
+      Datascript.unlisten display "pipeline-updates";
+      Datascript.unlisten server "listen-db-sync-checksum";
+      Worker_state.set_datascript_conn repo local_conn;
+      Sync_state.drop_server_conn repo;
+      (* Positions, digests, and confirmed-write ledgers describe the
+         deleted remote journal. Keeping them would leak that journal into
+         a later explicit upload of the local copy. *)
+      Hashtbl.remove Sync_apply.repo_latest_remote_tx repo;
+      Hashtbl.remove Sync_apply.repo_latest_remote_checksum repo;
+      Hashtbl.remove Sync_apply.repo_upload_stopped repo;
+      Hashtbl.remove Sync_state.remote_asserted_keys repo;
+      Hashtbl.remove Sync_state.remote_retracted_keys repo;
+      Hashtbl.remove Sync_state.remote_touched_entities repo;
+      Db_listener.listen_db_changes repo local_conn;
+      if had_pipeline then Outliner_db_pipeline.add_listener local_conn;
+      Db_tx.release_flags display;
+      true
+  | _ -> false
+
+(* Finish an interrupted detach after reopening a graph. The deletion
+   marker is written before either local store changes; both steps are
+   idempotent, so repeating them converges without relying on the original
+   websocket close still being available. *)
+let recover_deleted_remote_graph repo : unit =
+  if Sync_client_op.remote_deleted_graph_id repo <> None then begin
+    let collapsed = collapse_remote_projection_to_local repo in
+    let already_local =
+      match Worker_state.datascript_conn repo with
+      | Some conn ->
+          Ldb.get_key_value (Conn.db conn) "logseq.kv/graph-remote?"
+          <> Some (Bool true)
+      | None -> false
+    in
+    (* A crash can occur after the graph publish but before metadata
+       cleanup; in that state the collapse is already complete. If the
+       graph is still remote and no collapse happened, keep the marker
+       instead of discarding the only recovery evidence. *)
+    if collapsed || already_local then
+      Sync_client_op.detach_remote_sync_state repo
+  end
+
 
 (* ---- conflicts ---- *)
 

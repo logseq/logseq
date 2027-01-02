@@ -93,7 +93,8 @@ let invoke t name args =
   | "thread-api/import-db-binary", _ ->
       Js.Promise.reject (Failure "Invalid native SQLite import request")
   | ("thread-api/import-file-graph" | "thread-api/cancel-import-file-graph"
-    | "ui/finish-file-graph-import" | "thread-api/unsafe-unlink-db"), Wire.String repo :: _ ->
+    | "ui/finish-file-graph-import" | "thread-api/unsafe-unlink-db"
+    | "thread-api/db-sync-remote-graph-deleted"), Wire.String repo :: _ ->
       post ~repo t name args
   | ("thread-api/scan-file-graph" | "thread-api/discard-file-graph-scan"
     | "thread-api/validate-export"), _

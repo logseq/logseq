@@ -63,6 +63,7 @@ val db_rtc_repo : string option ref
 val resolved_rtc_repo_signal :
   Lui_ui.ui_context -> string option Signal.signal
 val remember_uploaded_graph : repo:string -> uuid:string -> unit
+val forget_remote_graph : string -> unit
 val refresh_db_rtc_uuid : string option -> unit
 val download_log : Wire.t option ref
 val upload_log : Wire.t option ref

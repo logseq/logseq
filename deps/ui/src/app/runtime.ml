@@ -174,7 +174,7 @@ let reload_result_current = function
 (* set by graphs_ops (avoids a Worker_events -> Graphs_ops -> Boot
    module cycle): remote-graph-gone broadcast refreshes the remote
    list and the all-graphs view *)
-let remote_graph_gone : (unit -> unit) ref = ref (fun () -> ())
+let remote_graph_gone : (string option -> unit) ref = ref (fun _ -> ())
 
 (* set by graphs_ops (same cycle-avoidance): worker add-repo broadcast
    appends a downloaded graph to the local list *)

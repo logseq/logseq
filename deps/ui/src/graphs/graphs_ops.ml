@@ -356,7 +356,14 @@ let on_repos_changed : (unit -> unit) ref = ref (fun () -> ())
 (* remote-graph-gone broadcast hookup (same cycle-avoidance trick) *)
 let () =
   Runtime.remote_graph_gone :=
-    (fun () ->
+    (fun gone_repo ->
+      (match gone_repo with
+       | Some repo when (Runtime.model ()).Model.repo = Some repo ->
+           Rtc_flows.forget_remote_graph repo;
+           Worker_events.reset_rtc ();
+           Runtime.send Action.Rtc_state_clear;
+           Runtime.flush ()
+       | _ -> ());
       ignore
         (let* _ = list_remote_graphs () in
         !on_repos_changed ();
@@ -635,7 +642,7 @@ let ask_delete repo =
     ~on_confirm:(fun () -> ignore (delete_graph repo))
     ()
 
-let ask_delete_remote ~name ~uuid ~refresh =
+let ask_delete_remote ~name ~uuid ~repo ~refresh =
   Dialogs_state.ask
     ~title:(T.delete_remote_confirm name)
     ~desc:(T.t "graph/delete-warning")
@@ -645,12 +652,36 @@ let ask_delete_remote ~name ~uuid ~refresh =
       ignore (run_remote_removal
         ~remove:(fun () -> delete_remote_http uuid)
         ~on_result:(fun deleted ->
-          if deleted then begin
-            if !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
-            refresh ()
+          if not deleted then begin
+            Toast.error (T.t "graph/delete-remote-server-error");
+            Js.Promise.resolve ()
           end
-          else Toast.error (T.t "graph/delete-remote-server-error");
-          Js.Promise.resolve ())))
+          else begin
+            let local_repo =
+              match repo with
+              | Some _ as explicit -> explicit
+              | None -> Graphs_meta.repo_of_uuid uuid
+            in
+            let* notified =
+              match local_repo with
+              | Some repo ->
+                  Runtime.invoke2 "thread-api/db-sync-remote-graph-deleted"
+                    (Wire.String repo) (Wire.String uuid)
+                  |> Js.Promise.then_ (fun w ->
+                         if Rtc_error.is_error w then begin
+                           Ui_services.log_error ("Remote graph detach failed", w);
+                           Js.Promise.resolve false
+                         end
+                         else Js.Promise.resolve true)
+                  |> Js.Promise.catch (fun error ->
+                         Ui_services.log_error ("Remote graph detach failed", error);
+                         Js.Promise.resolve false)
+              | None -> Js.Promise.resolve false
+            in
+            if (not notified) && !Rtc_flows.db_rtc_uuid = Some uuid then Rtc_ops.stop ();
+            refresh ();
+            Js.Promise.resolve ()
+          end)))
     ()
 
 (* cljs sync.cljs <rtc-upload-graph!: sync-auth-state ->

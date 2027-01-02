@@ -342,6 +342,15 @@ let update_graph_uuid repo graph_uuid =
 
 let get_graph_uuid repo = get_meta (store repo) "graph-uuid"
 
+let sync_user_key = "sync-user"
+
+let update_sync_user repo user =
+  if get_meta (store repo) sync_user_key <> Some user then
+    Sync_journal_store.with_durable_write (store repo) (fun () ->
+        set_meta (store repo) sync_user_key user)
+
+let get_sync_user repo = get_meta (store repo) sync_user_key
+
 let get_local_tx repo : int option =
   match get_meta (store repo) "local-tx" with
   | Some s -> Common_util.parse_long ~radix:10 s
@@ -452,6 +461,37 @@ let reset_detached_graph_state repo =
         (fun table -> run db ("delete from " ^ table) [])
         [ "client_ops"; "history_dependencies"; "history_receipts"
         ; "sync_upload_fragments"; "sync_conflicts"; "sync_meta" ]);
+  drop_conflicts_cache db;
+  Worker_state.drop_pending_local_tx_count repo
+
+let remote_deleted_graph_key = "remote-deleted-graph-id"
+
+(* Record the terminal server close before mutating either local store. A
+   restart can then finish the detach even if the process dies between the
+   graph publish and this metadata cleanup. *)
+let mark_remote_graph_deleted repo graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      set_meta db remote_deleted_graph_key graph_id)
+
+let remote_deleted_graph_id repo =
+  get_meta (store repo) remote_deleted_graph_key
+
+(* Detaching a deleted remote graph preserves the operation rows: confirmed
+   rows remain undo history and pending rows are exactly the local edits a
+   later explicit upload must stage. Remote receipts, fragments, conflicts,
+   and journal metadata belong to the deleted graph, so they cannot survive
+   into the new local identity. Rows frozen by an interrupted publication
+   become ordinary pending rows again. *)
+let detach_remote_sync_state repo =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          run db "update client_ops set pending = 1 where kind = 'tx' and pending = 2" [];
+          List.iter
+            (fun table -> run db ("delete from " ^ table) [])
+            [ "history_receipts"; "sync_upload_fragments"; "sync_conflicts"
+            ; "sync_meta" ]));
   drop_conflicts_cache db;
   Worker_state.drop_pending_local_tx_count repo
 
@@ -653,6 +693,17 @@ let discard_retired_creation repo ~graph_id =
           | Some { graph_id = target; phase = Creating _ } when target = graph_id ->
               run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
           | _ -> ()))
+
+(* Discard only after deletion of this exact target is authoritative for the
+   graph owner. This mirrors remote deletion cleanup: publication metadata is
+   cleared and rows frozen into the attempted snapshot become ordinary
+   pending edits again, so a later explicit upload can reserve a fresh graph. *)
+let discard_deleted_snapshot_publication repo ~graph_id =
+  match snapshot_publication repo with
+  | Some { graph_id = target; _ } when target = graph_id ->
+      detach_remote_sync_state repo;
+      true
+  | _ -> false
 
 let finish_empty_graph_creation repo ~graph_id =
   let db = store repo in

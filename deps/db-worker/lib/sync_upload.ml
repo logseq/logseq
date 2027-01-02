@@ -183,41 +183,6 @@ let finalize_snapshot_upload endpoint ~checksum ~receipt =
        confirms_snapshot_publication endpoint receipt >>= fun confirmed ->
        if confirmed then Db_worker_effect.pure () else Db_worker_effect.error error)
 
-let resume_snapshot_finalization repo ~graph_id ~is_current =
-  let pending, ops, base_conn = Sync_state.with_graph_access (fun () ->
-      Sync_client_op.snapshot_publication repo, Sync_state.client_ops_conn_opt repo,
-      Sync_state.confirmed_conn repo)
-  in
-  match pending, http_base () with
-  | None, _ -> Db_worker_effect.pure true
-  | Some { graph_id = target; phase = Finalizing pending }, Some base when target = graph_id ->
-      let receipt = pending.receipt in
-      let endpoint = snapshot_upload_endpoint base graph_id in
-      let current () =
-        is_current ()
-        && Option.equal ( == ) ops (Sync_state.client_ops_conn_opt repo)
-        && Option.equal ( == ) base_conn (Sync_state.confirmed_conn repo)
-        && Option.for_all
-             (fun db -> Sync_journal_store.checkpoint db ~graph_id ~generation:receipt = Some 0)
-             (Worker_state.sqlite_conn repo)
-      in
-      (if not (Sync_state.with_graph_access current) then Db_worker_effect.pure false
-       else match pending.checksum with
-       | Some checksum ->
-           Db_worker_effect.catch
-             (finalize_snapshot_upload endpoint ~receipt ~checksum
-              >>= fun () -> Db_worker_effect.pure true)
-             (fun _ -> Db_worker_effect.pure false)
-       | None -> confirms_snapshot_publication endpoint receipt)
-      >>= fun confirmed ->
-      Sync_state.with_graph_access (fun () ->
-          if confirmed && current () then begin
-            Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt;
-            Db_worker_effect.pure (Sync_client_op.snapshot_publication repo = None)
-          end
-          else Db_worker_effect.pure false)
-  | _ -> Db_worker_effect.pure false
-
 (* <upload-snapshot-rows-batches! *)
 let upload_snapshot_rows_batches (rows_batches : Wire.t list list) ~endpoint ~first_batch ~receipt ~attempt
     ~(auth_fetch : string -> (string * string) list -> string ->
@@ -404,7 +369,12 @@ let set_graph_sync_metadata repo graph_id graph_e2ee =
       write display_conn
 
 let ensure_client_graph_uuid repo graph_id =
-  if graph_id <> "" then Sync_client_op.update_graph_uuid repo (Some graph_id)
+  if graph_id <> "" then begin
+    Sync_client_op.update_graph_uuid repo (Some graph_id);
+    match Sync_util.auth_user_uuid () with
+    | Some user -> Sync_client_op.update_sync_user repo user
+    | None -> ()
+  end
 
 let persist_upload_graph_identity repo ~mode graph_id graph_e2ee =
   let graph_id = Unicode.trim graph_id in
@@ -555,6 +525,30 @@ let create_remote_graph_aux repo ~graph_e2ee ~graph_ready_for_use ~reservation
            [ Wire.Keyword "repo", Wire.String repo
            ; Wire.Keyword "field", Wire.Keyword "http-base" ])
 
+type remote_graph_access =
+  | Remote_accessible
+  | Remote_deleted
+  | Remote_access_unknown
+
+let remote_graph_access graph_id : remote_graph_access Db_worker_effect.t =
+  match http_base () with
+  | Some base when base <> "" && graph_id <> "" ->
+      (try
+         Sync_util.require_auth_token
+           (Wire.Map [ (Wire.Keyword "op", Wire.Keyword "graph-access") ]);
+         Db_worker_effect.catch
+           (Sync_util.fetch_json
+              (base ^ "/graphs/" ^ Sync_transport.uri_encode graph_id ^ "/access")
+              ~response_schema:"graphs/access" ()
+            >>= fun _ -> Db_worker_effect.pure Remote_accessible)
+           (fun error ->
+             if Wire.get "status" (Sync_util.ex_data error) = Some (Wire.Int 410) then
+               Db_worker_effect.pure Remote_deleted
+             else
+               Db_worker_effect.pure Remote_access_unknown)
+       with error -> Db_worker_effect.error error)
+  | _ -> Db_worker_effect.pure Remote_access_unknown
+
 let list_remote_graphs () : Wire.t list Db_worker_effect.t =
   match http_base () with
   | Some base when base <> "" ->
@@ -590,6 +584,97 @@ let graph_name_of (g : Wire.t) : string option =
   match Wire.get "graph-name" g with
   | Some (Wire.String s) -> Some s
   | _ -> None
+
+let remote_listed_graph_id (g : Wire.t) : string option =
+  match Wire.get "graph-id" g with
+  | Some (Wire.String id) -> Some id
+  | _ -> (match Wire.get "graph-uuid" g with
+          | Some (Wire.String id) -> Some id
+          | _ -> None)
+
+(* A snapshot publication is created by this account and has not yet opened a
+   journal, so its absence from the account-scoped list is authoritative even
+   on servers that predate the deletion tombstone endpoint. The 410 probe
+   remains the fallback for a publication restored without its sync owner. *)
+let snapshot_upload_target_deleted repo graph_id =
+  let same_owner =
+    match Sync_client_op.get_sync_user repo, Sync_util.auth_user_uuid () with
+    | Some publication_owner, Some auth_owner -> publication_owner = auth_owner
+    | _ -> false
+  in
+  (if not same_owner then Db_worker_effect.pure false
+   else
+     Db_worker_effect.catch
+       (list_remote_graphs () >>= fun graphs ->
+        Db_worker_effect.pure
+          (not (List.exists (fun graph -> remote_listed_graph_id graph = Some graph_id) graphs)))
+       (fun _ -> Db_worker_effect.pure false))
+  >>= fun absent ->
+  if absent then Db_worker_effect.pure true
+  else
+    Db_worker_effect.catch
+      (remote_graph_access graph_id)
+      (fun _ -> Db_worker_effect.pure Remote_access_unknown)
+    >>= fun access ->
+    Db_worker_effect.pure (access = Remote_deleted)
+
+let abandoned_snapshot_publications = Hashtbl.create 1
+
+let snapshot_publication_abandoned repo graph_id =
+  Hashtbl.find_opt abandoned_snapshot_publications repo = Some graph_id
+
+let discard_deleted_snapshot_publication repo graph_id =
+  Sync_state.with_graph_access (fun () ->
+      ignore (Sync_replay.collapse_remote_projection_to_local repo);
+      if Sync_client_op.discard_deleted_snapshot_publication repo ~graph_id then
+        Hashtbl.replace abandoned_snapshot_publications repo graph_id)
+
+let resume_snapshot_finalization repo ~graph_id ~is_current =
+  let pending, ops, base_conn = Sync_state.with_graph_access (fun () ->
+      Sync_client_op.snapshot_publication repo, Sync_state.client_ops_conn_opt repo,
+      Sync_state.confirmed_conn repo)
+  in
+  match pending, http_base () with
+  | None, _ -> Db_worker_effect.pure true
+  | Some { graph_id = target; phase = Finalizing pending }, Some base when target = graph_id ->
+      let receipt = pending.receipt in
+      let endpoint = snapshot_upload_endpoint base graph_id in
+      let current () =
+        is_current ()
+        && Option.equal ( == ) ops (Sync_state.client_ops_conn_opt repo)
+        && Option.equal ( == ) base_conn (Sync_state.confirmed_conn repo)
+        && Option.for_all
+             (fun db -> Sync_journal_store.checkpoint db ~graph_id ~generation:receipt = Some 0)
+             (Worker_state.sqlite_conn repo)
+      in
+      (if not (Sync_state.with_graph_access current) then Db_worker_effect.pure (false, None)
+       else match pending.checksum with
+       | Some checksum ->
+           Db_worker_effect.catch
+             (finalize_snapshot_upload endpoint ~receipt ~checksum
+              >>= fun () -> Db_worker_effect.pure (true, None))
+             (fun error -> Db_worker_effect.pure (false, Some error))
+       | None ->
+           confirms_snapshot_publication endpoint receipt
+           >>= fun confirmed -> Db_worker_effect.pure (confirmed, None))
+      >>= fun (confirmed, failure) ->
+      let rejected = match Option.bind failure (fun error -> Wire.get "status" (Sync_util.ex_data error)) with
+        | Some (Wire.Int status) -> status = 403 || status = 404 || status = 410
+        | _ -> false
+      in
+      (if confirmed || not rejected then Db_worker_effect.pure ()
+       else
+         snapshot_upload_target_deleted repo graph_id >>= fun deleted ->
+         if deleted then discard_deleted_snapshot_publication repo graph_id;
+         Db_worker_effect.pure ())
+      >>= fun () ->
+      Sync_state.with_graph_access (fun () ->
+          if confirmed && current () then begin
+            Sync_client_op.complete_snapshot_publication repo ~graph_id ~receipt;
+            Db_worker_effect.pure (Sync_client_op.snapshot_publication repo = None)
+          end
+          else Db_worker_effect.pure false)
+  | _ -> Db_worker_effect.pure false
 
 let remote_graph_already_exists repo graph_name =
   Sync_util.ex_info
@@ -752,6 +837,17 @@ let stage_snapshot repo ~base ~graph_id =
        | Some db -> Sync_temp_sqlite.cleanup_temp_sqlite graph_id db
        | None -> Db_worker_effect.pure ())
 
+let stage_snapshot_recovering_deleted_target repo ~base ~graph_id =
+  Db_worker_effect.catch
+    (stage_snapshot repo ~base ~graph_id)
+    (fun error ->
+       match Wire.get "status" (Sync_util.ex_data error) with
+       | Some (Wire.Int status) when status = 403 || status = 404 || status = 410 ->
+           snapshot_upload_target_deleted repo graph_id >>= fun deleted ->
+           if deleted then discard_deleted_snapshot_publication repo graph_id;
+           Db_worker_effect.error error
+       | _ -> Db_worker_effect.error error)
+
 let resume_graph_creation repo ~base ~graph_id (creation : Sync_client_op.graph_creation) =
   check_graph_creation base creation;
   Db_worker_effect.catch
@@ -772,7 +868,7 @@ let resume_graph_creation repo ~base ~graph_id (creation : Sync_client_op.graph_
        | _ -> Db_worker_effect.error error)
   >>= fun result ->
   match creation.mode with
-  | Snapshot -> stage_snapshot repo ~base ~graph_id
+  | Snapshot -> stage_snapshot_recovering_deleted_target repo ~base ~graph_id
   | Empty_graph -> Db_worker_effect.pure result
 
 let reserve_graph_creation repo ~base ~mode ~e2ee conn =
@@ -854,7 +950,7 @@ let run_graph_setup repo ~mode ~requested_e2ee ~start : Wire.t Db_worker_effect.
                     | Some { graph_id; phase = Creating creation } when creation.mode = mode ->
                         resume_graph_creation repo ~base ~graph_id creation
                     | Some { graph_id; phase = Staging _ } when mode = Snapshot ->
-                        stage_snapshot repo ~base ~graph_id
+                        stage_snapshot_recovering_deleted_target repo ~base ~graph_id
                     | Some { graph_id; phase = Finalizing _ } when mode = Snapshot ->
                         resume_snapshot_finalization repo ~graph_id ~is_current:(fun () -> true)
                         >>= fun ready ->
