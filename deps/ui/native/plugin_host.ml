@@ -169,7 +169,12 @@ module Context_menu = State_cell.Make (struct
   let name = "plugin context menu"
 end)
 
-let active_context_menu_ref : active_context_menu option ref = ref None
+type owned_context_menu = {
+  menu : active_context_menu;
+  owner_generation : int;
+}
+
+let active_context_menu_ref : owned_context_menu option ref = ref None
 let context_menu_epoch = ref 0
 let prepare_context_menu_hook : (unit -> unit) ref = ref (fun () -> ())
 let restore_context_menu_focus_hook : (unit -> unit) ref = ref (fun () -> ())
@@ -179,11 +184,14 @@ let install_context_menu_hooks ~prepare ~restore_focus =
   restore_context_menu_focus_hook := restore_focus
 
 let context_menu_value owner =
-  Signal.value (Context_menu.get_or_init owner !active_context_menu_ref)
+  Signal.value
+    (Context_menu.get_or_init owner
+       (Option.map (fun owned -> owned.menu) !active_context_menu_ref))
 
 let set_context_menu next =
   active_context_menu_ref := next;
-  Option.iter (fun cell -> Runtime.signal_set cell next) !(Context_menu.st);
+  let value = Option.map (fun owned -> owned.menu) next in
+  Option.iter (fun cell -> Runtime.signal_set cell value) !(Context_menu.st);
   bump ()
 
 
@@ -489,13 +497,15 @@ let retire_command_plugin shutdown plugin =
       Option.iter (fun cell ->
         match Runtime.signal_get cell with
         | Some (open_id, _, _) when open_id = plugin.id -> Runtime.signal_set cell None
-        | _ -> ()) !(Popup_visible.st);
-      (match !active_context_menu_ref with
-       | Some menu when menu.menu_plugin_id = plugin.id ->
-           set_context_menu None;
-           !restore_context_menu_focus_hook ()
-       | Some _ | None -> ())
+        | _ -> ()) !(Popup_visible.st)
   | Some _ | None -> ());
+  (match !active_context_menu_ref with
+   | Some owned
+     when owned.menu.menu_plugin_id = plugin.id
+          && owned.owner_generation = plugin.generation ->
+       set_context_menu None;
+       !restore_context_menu_focus_hook ()
+   | Some _ | None -> ());
   bump ()
 
 let close_command_plugin = retire_command_plugin Plugin_runner.close
@@ -1182,20 +1192,27 @@ let surface_instance id =
       | Some _ | None -> None)
   | None -> None
 
+let surface_instance_for_generation id generation =
+  match surface_instance id with
+  | Some plugin when plugin.generation = generation -> Some plugin
+  | Some _ | None -> None
+
+let invoke_plugin_event ?writes plugin ~slot ~args services reads =
+  let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
+  Ui_task.create ~cancel:(fun () ->
+    Ui_task.cancel invocation;
+    if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
+    (fun ~resolve ~reject ->
+      ignore (Ui_task.catch
+        (Ui_task.bind invocation (fun result ->
+          if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
+          resolve result; Ui_task.resolve ()))
+        (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
+
 let invoke_surface_event ?writes ~id ~slot ~args services reads =
   match surface_instance id with
   | None -> Ui_task.resolve (Error Plugin_protocol.Cancelled)
-  | Some plugin ->
-      let invocation = Plugin_runner.invoke_event ?writes plugin.runner ~slot ~args services reads in
-      Ui_task.create ~cancel:(fun () ->
-        Ui_task.cancel invocation;
-        if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin)
-        (fun ~resolve ~reject ->
-          ignore (Ui_task.catch
-            (Ui_task.bind invocation (fun result ->
-              if not (Plugin_runner.current plugin.runner) then close_command_plugin plugin;
-              resolve result; Ui_task.resolve ()))
-            (fun error -> close_command_plugin plugin; reject error; Ui_task.resolve ())))
+  | Some plugin -> invoke_plugin_event ?writes plugin ~slot ~args services reads
 
 let send_pane_event plugin (slot, key, event) =
   (* Failed creations have no instance to suspend or resume. Only Retry
@@ -1263,50 +1280,68 @@ let () =
     let services, reads, writes = Plugin_read_services.capture_editor ~id:plugin in
     ignore (invoke_surface_event ~writes ~id ~slot ~args services reads))
 
-let dispatch_context_menu_event ~id ~slot ~args =
-  match Plugin_protocol.plugin_id id with
-  | Error _ -> ()
-  | Ok pid ->
+let dispatch_context_menu_event ~id ~generation ~slot ~args =
+  match Plugin_protocol.plugin_id id, surface_instance_for_generation id generation with
+  | Ok pid, Some plugin ->
       let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
-      ignore (invoke_surface_event ~writes ~id ~slot ~args services reads)
+      ignore (invoke_plugin_event ~writes plugin ~slot ~args services reads)
+  | _ -> ()
 
 let dismiss_context_menu_without_focus () =
   match !active_context_menu_ref with
-  | Some menu ->
+  | Some owned ->
       set_context_menu None;
       Option.iter (fun slot ->
-        dispatch_context_menu_event ~id:menu.menu_plugin_id ~slot ~args:Json.Null)
-        menu.menu_request.Plugin_protocol.menu_on_dismiss
+        dispatch_context_menu_event
+          ~id:owned.menu.menu_plugin_id
+          ~generation:owned.owner_generation
+          ~slot ~args:Json.Null)
+        owned.menu.menu_request.Plugin_protocol.menu_on_dismiss
   | None -> ()
 
 let select_context_menu ~epoch ~id =
   match !active_context_menu_ref with
-  | Some menu when menu.menu_epoch = epoch ->
+  | Some owned when owned.menu.menu_epoch = epoch ->
       set_context_menu None;
       !restore_context_menu_focus_hook ();
-      dispatch_context_menu_event ~id:menu.menu_plugin_id
-        ~slot:menu.menu_request.Plugin_protocol.menu_on_select
+      dispatch_context_menu_event
+        ~id:owned.menu.menu_plugin_id
+        ~generation:owned.owner_generation
+        ~slot:owned.menu.menu_request.Plugin_protocol.menu_on_select
         ~args:(Json.Object [ "id", Json.String id ])
   | Some _ | None -> ()
 
 let dismiss_context_menu ~epoch =
   match !active_context_menu_ref with
-  | Some menu when menu.menu_epoch = epoch ->
+  | Some owned when owned.menu.menu_epoch = epoch ->
       set_context_menu None;
       !restore_context_menu_focus_hook ();
       Option.iter (fun slot ->
-        dispatch_context_menu_event ~id:menu.menu_plugin_id ~slot ~args:Json.Null)
-        menu.menu_request.Plugin_protocol.menu_on_dismiss
+        dispatch_context_menu_event
+          ~id:owned.menu.menu_plugin_id
+          ~generation:owned.owner_generation
+          ~slot ~args:Json.Null)
+        owned.menu.menu_request.Plugin_protocol.menu_on_dismiss
   | Some _ | None -> ()
 
 let () =
   Plugin_broker.context_menu_hook := (fun plugin request ->
-    !prepare_context_menu_hook ();
-    dismiss_context_menu_without_focus ();
-    incr context_menu_epoch;
-    set_context_menu
-      (Some
-         { menu_epoch = !context_menu_epoch
-         ; menu_plugin_id = Plugin_protocol.plugin_id_value plugin
-         ; menu_request = request });
-    Ok ())
+    let id = Plugin_protocol.plugin_id_value plugin in
+    (* Context menus are transient interaction overlays tied to a live,
+       published runner. Reject requests issued during activation before the
+       runner is ready so startup menus can never drop onDismiss or outlive
+       a failed/cancelled load. *)
+    match surface_instance id with
+    | None -> Error Plugin_protocol.Invalid_request
+    | Some owner ->
+        !prepare_context_menu_hook ();
+        dismiss_context_menu_without_focus ();
+        incr context_menu_epoch;
+        set_context_menu
+          (Some
+             { owner_generation = owner.generation
+             ; menu =
+                 { menu_epoch = !context_menu_epoch
+                 ; menu_plugin_id = id
+                 ; menu_request = request } });
+        Ok ())

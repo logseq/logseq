@@ -26,7 +26,16 @@ let image_url source =
     !asset_url_hook (String.sub source 6 (String.length source - 6))
   else source
 
-let layout_attrs = Option.map (fun token -> ["data-plugin-layout", token])
+let container_data_attrs ?layout ~pressable () =
+  let attrs =
+    match layout with
+    | Some token -> [ "data-plugin-layout", token ]
+    | None -> []
+  in
+  let attrs = if pressable then ("data-pressable", "") :: attrs else attrs in
+  match attrs with
+  | [] -> None
+  | _ -> Some attrs
 
 let image_policy_attrs allow_private =
   [ "data-plugin-image-private", if allow_private then "true" else "false" ]
@@ -1396,7 +1405,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
       in
       with_panel_shadow shadow
         (Ui_components.with_props extra_props
-           (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+           (column ?data_attrs:(container_data_attrs ?layout ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
               ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
@@ -1420,7 +1429,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
       in
       with_panel_shadow shadow
         (Ui_components.with_props extra_props
-           (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+           (row ?data_attrs:(container_data_attrs ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
               ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
               ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
@@ -1792,7 +1801,7 @@ let render dispatch node =
         in
         with_panel_shadow shadow
           (Ui_components.with_props extra_props
-             (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+             (column ?data_attrs:(container_data_attrs ?layout ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
                 ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
                 ?width ?max_width ?height ?shrink
                 ?on_press:on_press_handler ?on_context_menu:on_context_menu_handler
@@ -1812,7 +1821,7 @@ let render dispatch node =
         in
         with_panel_shadow shadow
           (Ui_components.with_props extra_props
-             (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
+             (row ?data_attrs:(container_data_attrs ~pressable:(Option.is_some on_press) ()) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
                 ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
                 ?width ?max_width ?height ?shrink
                 ~flex_wrap:(if flex_wrap then `wrap else `nowrap)

@@ -492,12 +492,13 @@ ui.column({
 }, [ui.text(card.title)])
 ```
 
-`logseq.UI.showContextMenu` requires the `editor-command` grant, accepts up to
-64 items (actions with unique non-empty IDs and `{ type: 'separator' }`
-dividers), resolves immediately once the host opens the menu, and invokes
-`onSelect(id)` or `onDismiss()` in a fresh event turn while releasing its
-temporary callback slot automatically. No menu nodes or callback slots exist
-while the menu is closed.
+`logseq.UI.showContextMenu` requires the `editor-command` grant and must be
+called from a live event or command invocation after activation completes (calls
+during `logseq.ready` startup are rejected). It accepts up to 64 items (actions
+with unique non-empty IDs and `{ type: 'separator' }` dividers), resolves
+immediately once the host opens the menu, and invokes `onSelect(id)` or
+`onDismiss()` in a fresh event turn while releasing its temporary callback slot
+automatically. No menu nodes or callback slots exist while the menu is closed.
 
 ### Render a custom sidebar
 
