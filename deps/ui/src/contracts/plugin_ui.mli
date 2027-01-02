@@ -36,6 +36,21 @@ type path_command =
   | Cubic_to of { x1 : float; y1 : float; x2 : float; y2 : float; x : float;
       y : float;
     }
+  | Close
+type paint_shape =
+    Shape_circle of { cx : float; cy : float; r : float; fill : color option;
+      stroke : color option; stroke_width : float;
+    }
+  | Shape_rect of { x : float; y : float; width : float; height : float;
+      radius : float; fill : color option; stroke : color option;
+      stroke_width : float;
+    }
+  | Shape_line of { x1 : float; y1 : float; x2 : float; y2 : float;
+      stroke : color; stroke_width : float;
+    }
+  | Shape_path of { commands : path_command array; fill : color option;
+      stroke : color option; stroke_width : float;
+    }
 type navigation_item = { id : string; label : string; icon : string option }
 type navigation_action = { action_label : string; action_icon : string; action_slot : callback_ref }
 type navigation_kind = Shortcut_dock | Tab_list
@@ -50,6 +65,15 @@ type navigation = {
   on_close : callback_ref option;
   on_reorder : callback_ref option;
 }
+type select_option = {
+  opt_value : string;
+  opt_label : string;
+  opt_icon : string option;
+  opt_disabled : bool;
+}
+type popover_side = Popover_above | Popover_below | Popover_left | Popover_right
+type popover_align = Popover_start | Popover_center | Popover_end
+type split_sizing = Split_fraction of float | Split_first_width of int
 
 type node =
     Text of { content : string; style : text_style; }
@@ -63,6 +87,31 @@ type node =
       on_change : callback_ref; on_submit : callback_ref option;
     }
   | Checkbox of { checked : bool; label : string; on_toggle : callback_ref; }
+  | Select of {
+      value : string option;
+      placeholder : string;
+      label : string option;
+      disabled : bool;
+      options : select_option array;
+      on_change : callback_ref;
+    }
+  | Popover of {
+      open_ : bool;
+      side : popover_side;
+      align : popover_align;
+      offset : float;
+      trigger : node;
+      content : node;
+      on_dismiss : callback_ref;
+    }
+  | Split of {
+      sizing : split_sizing;
+      gap : int;
+      label : string option;
+      first : node;
+      second : node;
+      on_resize : callback_ref option;
+    }
   | Link of { label : string; url_target : string; }
   | Image of { image_source : string; image_allow_private : bool;
       alt : string; width : int option; height : int option;
@@ -134,6 +183,9 @@ and canvas_child =
     }
   | Canvas_path of { key : string; x : float; y : float;
       commands : path_command array; stroke : color; stroke_width : float;
+    }
+  | Canvas_layer of { key : string; x : float; y : float;
+      shapes : paint_shape array;
     }
 and scroll_orientation = Scroll_vertical | Scroll_horizontal
 and drag_target = {
