@@ -509,10 +509,35 @@ let displays_checkbox owner property_id =
       | W.Int id -> id = property_id
       | ref_map -> entity_id_of ref_map = Some property_id) (W.elems refs)
 
-let choice_checkbox_scope block_uuid property_id =
+(* Share one pull across controls mounted in the same turn. Drop the batch
+   before issuing the request so a settings change always gets a fresh read. *)
+let checkbox_block =
+  let batches = Hashtbl.create 1 in
   let selector = W.String
     "[:db/id {:logseq.property/checkbox-display-properties [:db/id]} {:block/tags [:db/id {:logseq.property/checkbox-display-properties [:db/id]} {:logseq.property/choice-exclusions [:db/id]}]}]" in
-  let* block = invoke "pull" [repo (); selector; uuid_ref block_uuid] in
+  fun uuid ->
+    let graph = repo () in
+    let ids, result =
+      match Hashtbl.find_opt batches graph with
+      | Some batch -> batch
+      | None ->
+          let ids = Hashtbl.create 16 in
+          let result =
+            let* () = Js.Promise.make (fun ~resolve ~reject:_ ->
+              ignore (Ui_services.timers_timeout (fun ready -> resolve ready [@u]) 0)) in
+            Hashtbl.remove batches graph;
+            let keys = List.of_seq (Hashtbl.to_seq_keys ids) in
+            let* rows = invoke "pull-many" [graph; selector; W.Array (List.map uuid_ref keys)] in
+            List.iter2 (Hashtbl.replace ids) keys (W.elems rows);
+            Js.Promise.resolve () in
+          Hashtbl.add batches graph (ids, result);
+          ids, result in
+    Hashtbl.replace ids uuid W.Nil;
+    let* () = result in
+    Js.Promise.resolve (Hashtbl.find ids uuid)
+
+let choice_checkbox_scope block_uuid property_id =
+  let* block = checkbox_block block_uuid in
   let tags = Option.fold ~none:[] ~some:W.elems (getf block "block/tags") in
   if not (List.exists (fun owner -> displays_checkbox owner property_id) (block :: tags)) then
     Js.Promise.resolve None

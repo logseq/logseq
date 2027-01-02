@@ -831,13 +831,13 @@ let area_hit affected key data =
   List.exists
     (fun k ->
       match W.elems k with
+      | W.Keyword ("page-lookup" | "entity") :: W.Uuid u :: _ ->
+          u = uuid || area_displays_value data u
       | W.Keyword ("property-config" | "class-tree" | "page-lookup")
         :: _ ->
           true
       | W.Keyword "display-properties" :: W.Uuid u :: _ -> u = uuid
       | W.Keyword "bidirectional" :: W.Uuid u :: _ -> u = uuid
-      | W.Keyword "entity" :: W.Uuid u :: _ ->
-          u = uuid || area_displays_value data u
       | _ -> false)
     affected
 
