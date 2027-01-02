@@ -3,7 +3,7 @@
  (wrapped false)
  (modes melange)
  (modules layout_fixture test_check stub_dom fake_worker plugin_test)
- (libraries logseq_plugin_api_web logseq_subs logseq_ui_web_services logseq_ui_host_web melange.js)
+ (libraries unicode_samples logseq_plugin_api_web logseq_subs logseq_ui_web_services logseq_ui_host_web melange.js)
  (preprocess (pps melange.ppx)))
 
 (melange.emit

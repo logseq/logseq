@@ -316,7 +316,10 @@ let note_batch t store (batch : Lui_protocol.patch_batch) =
       Int_tbl.remove t.font_cache.line_heights id;
       Int_tbl.remove t.flow_placements id;
       Int_tbl.remove t.flow_bodies id;
-      Int_tbl.remove t.flow_candidates id;
+      (* A child can move out of a dropped subtree in this batch. Check
+         its final parentage and properties after applying all operations. *)
+      if Int_tbl.mem t.flow_candidates id then
+        t.flow_candidate_updates <- id :: t.flow_candidate_updates;
       Int_tbl.remove t.editing_layouts id
     in
     let drop_subtree id =

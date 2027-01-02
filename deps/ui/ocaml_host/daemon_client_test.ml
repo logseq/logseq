@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 open Daemon_client
 
 let () =
@@ -1037,10 +1039,10 @@ let check_dispose_releases_graph_pin_without_shutdown () =
       let _, _, shutdowns, _, _ = fake_counts daemon in
       if shutdowns <> 0 then failwith "dispose sent an explicit shutdown")
 
-let check_asset_restore () =
+let check_asset_restore file =
   let root = Filename.temp_file "graph-assets" "" in
   Sys.remove root;
-  let file = "中+😀.bin" and payload = "\000\128\255" in
+  let payload = "\000\128\255" in
   let paths = ["a/" ^ file; "b/" ^ file] in
   let interrupted = "interrupted.bin" in
   let interrupted_target = Filename.concat root interrupted in
@@ -1169,7 +1171,7 @@ let () =
   check_local_graph_gone_detaches_cached_runtime "";
   check_local_graph_gone_detaches_cached_runtime "\012 \t";
   check_dispose_releases_graph_pin_without_shutdown ();
-  check_asset_restore ();
+  List.iter check_asset_restore [(U.han ^ "+😀.bin"); (U.rare_nfd_emoji ^ ".bin"); (U.rtl_spaced ^ " " ^ U.devanagari ^ " " ^ U.un_flag ^ ".bin")];
   check_import_registration_gate ();
   check_failure "Transfer-Encoding: chunked\r\n\r\na\r\n[";
   check_failure "Transfer-Encoding: chunked\r\n\r\n4\r\nnull\r\n";
@@ -1216,3 +1218,86 @@ let () =
     release ();
     check_closed fresh;
     close_in (fst fresh))
+
+let check_native_log_tail () =
+  let write_file path payload =
+    Out_channel.with_open_bin path (fun output -> output_string output payload)
+  in
+  let read_ok label path =
+    match Native_log_tail.read path with
+    | Ok contents -> contents
+    | Error () -> failwith (label ^ " was not readable")
+  in
+  let expect_error label path =
+    match Native_log_tail.read path with
+    | Error () -> ()
+    | Ok _ -> failwith (label ^ " unexpectedly read successfully")
+  in
+  let with_temp_file payload test =
+    let path = Filename.temp_file "native-log-tail" ".log" in
+    Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
+      write_file path payload;
+      test path)
+  in
+  expect_error "missing log tail" (Filename.concat daemon_test_base "missing-native-log-tail");
+  expect_error "directory log tail" daemon_test_root;
+  if not Sys.win32 then begin
+    let pipe = Filename.concat daemon_test_base "native-log-tail.fifo" in
+    Unix.mkfifo pipe 0o600;
+    Fun.protect ~finally:(fun () -> Sys.remove pipe) (fun () ->
+      expect_error "FIFO log tail" pipe)
+  end;
+  with_temp_file "" (fun path ->
+    if read_ok "empty log tail" path <> "" then
+      failwith "empty log tail was not empty");
+  let small = "first\nsecond 中😀\n" in
+  with_temp_file small (fun path ->
+    if read_ok "small log tail" path <> small then
+      failwith "small log tail changed its bytes");
+  let tail = "tail-one\ntail-two\n" in
+  let oversized = String.make (32 * 1024) 'x' ^ "\n" ^ tail in
+  with_temp_file oversized (fun path ->
+    if read_ok "oversized log tail" path <> tail then
+      failwith "oversized log tail kept its partial first line");
+  let huge_line =
+    String.init ((32 * 1024) + 137) (fun index ->
+      Char.chr (Char.code 'a' + (index mod 26)))
+  in
+  with_temp_file huge_line (fun path ->
+    let expected =
+      String.sub huge_line (String.length huge_line - (32 * 1024)) (32 * 1024)
+    in
+    if read_ok "single-line log tail" path <> expected then
+      failwith "single-line log tail did not keep the bounded line tail");
+  with_temp_file (huge_line ^ "\n") (fun path ->
+    let expected = String.sub huge_line (String.length huge_line - 32767) 32767 ^ "\n" in
+    if read_ok "terminated single-line log tail" path <> expected then
+      failwith "a final newline hid the only log entry");
+  let bounded_suffix =
+    String.init (32 * 1024) (fun index ->
+      if index mod 61 = 60 then '\n'
+      else Char.chr (Char.code 'a' + (index mod 26)))
+  in
+  with_temp_file ("header\n" ^ bounded_suffix) (fun path ->
+    if read_ok "line-aligned log tail" path <> bounded_suffix then
+      failwith "line-aligned log tail dropped a complete first line");
+  let malformed = "ok" ^ "\xFF" ^ "\xE4\xB8\xAD" in
+  let repaired = "ok" ^ "\xEF\xBF\xBD" ^ "\xE4\xB8\xAD" in
+  with_temp_file malformed (fun path ->
+    if read_ok "malformed UTF-8 log tail" path <> repaired then
+      failwith "malformed UTF-8 log tail was not replaced with U+FFFD")
+
+let () = check_native_log_tail ()
+
+let () =
+  let repo = "logseq_db_Work/中" in
+  let dir = Filename.concat (Filename.concat daemon_test_graphs (encode_graph repo)) "log" in
+  mkdir_p dir;
+  let write name message =
+    Out_channel.with_open_bin (Filename.concat dir name) (fun out -> output_string out message)
+  in
+  write "db-worker-node-20261230.log" "previous";
+  write "db-worker-node-20261231.log" "current";
+  write "db-worker-node-20270101.log.bak" "unrelated";
+  if read_worker_log repo <> Ok "current" then failwith "expected the latest daily graph log";
+  if read_worker_log "logseq_db_Other" <> Error () then failwith "unexpected log for another graph"

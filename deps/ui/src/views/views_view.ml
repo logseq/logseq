@@ -1663,9 +1663,17 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
         load_view_data inst
     | None -> refresh inst
   in
+  let selected ~created =
+    if not persist_only || not created then load ()
+    else
+      let state = V.get inst in
+      match state.data with
+      | Wr.VFlat {rows; _} when state.fetch_limit > List.length rows -> load_view_data inst
+      | _ -> ()
+  in
   let select ?created v =
     V.update inst (fun s -> V.table_clear_selection (V.apply_view_entity s v));
-    if not persist_only || created <> Some v.Wr.vu then load ()
+    selected ~created:(created = Some v.Wr.vu)
   in
   match (V.get inst).V.views with
   | v :: _ -> select v
@@ -1691,7 +1699,7 @@ let ensure_default_view_impl ?on_ready ?(defer_creation=false) ?(persist_only=fa
                           | [] ->
                               V.update inst
                                 (fun s -> { s with V.view_uuid = uuid });
-                              if not persist_only then load ())) ()
+                              selected ~created:true)) ()
               | None ->
                   settle (fun s -> { s with V.loading = false }))
             in
@@ -1837,8 +1845,13 @@ let load_more_rows inst =
     | Wr.VFlat { rows; count; _ } when V.more_object_rows inst state.V.data ->
         let row_offset = List.length rows in
         let limit = min count (row_offset + min row_offset Wr.max_row_window) in
-        if state.V.view_uuid = "" then
-          load_view_data ~fetch_limit:limit inst
+        if state.V.view_uuid = "" && not (Ui_services.env_publishing ())
+           && (match inst.V.kind with V.KPropertyPage _ | V.KTagPage _ -> true | _ -> false)
+        then
+          (* Starting a fetch here cancels creation of the default view.
+             Keep the requested window until the view has been selected. *)
+          V.update inst (fun s -> {s with V.fetch_limit = limit})
+        else if state.V.view_uuid = "" then load_view_data ~fetch_limit:limit inst
         else load_view_data ~fetch_limit:limit ~row_offset inst
     | _ -> ()
 

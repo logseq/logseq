@@ -247,6 +247,10 @@
   outline: none;
 }
 
+.ls-menu-account {
+  overflow-wrap: anywhere;
+}
+
 .ui__dropdown-menu-item[data-highlighted],
 
 .ui__dropdown-menu-sub-trigger[data-highlighted],

@@ -5,7 +5,7 @@ import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const [socketPath, mode] = process.argv.slice(2);
-assert(socketPath, 'Usage: node native_test_control_smoke.mjs /path/to/control.sock [--settings|--quick-capture]');
+assert(socketPath, 'Usage: node native_test_control_smoke.mjs /path/to/control.sock [--settings|--quick-capture|--logs]');
 
 function request(op, args = {}) {
   return new Promise((resolve, reject) => {
@@ -61,6 +61,30 @@ const state = await until('the isolated window', async () => {
   }
 });
 await request('wait');
+
+if (mode === '--logs') {
+  const key = (key, modifiers = []) => request('key', {key, modifiers});
+  const visible = async text => (await nodes({})).some(node => node.text?.includes(text));
+  await key('k', [process.platform === 'darwin' ? 'Meta' : 'Ctrl']);
+  await request('wait');
+  await request('type', {text: 'View logs'});
+  await request('wait', {cmdkQuery: 'View logs'});
+  await request('click', {target: {cmdkItemKey: 'cmd-ui/view-logs'}});
+  await until('native host diagnostics', () => visible('renderer='));
+  await request('click', {target: {text: 'DB Worker'}});
+  await until('the active graph worker log', () => visible('db-worker-node-ready'));
+  assert.ok(!await visible('renderer='));
+  await request('click', {target: {text: 'Refresh'}});
+  await request('wait');
+  assert.ok(await visible('db-worker-node-ready'));
+  await request('click', {target: {text: 'UI'}});
+  await until('native host diagnostics again', () => visible('renderer='));
+  assert.ok(!await visible('db-worker-node-ready'));
+  await key('Escape');
+  await until('the log viewer to close', async () => !await visible('renderer='));
+  console.log('Native log viewer opened, switched sources and closed');
+  process.exit(0);
+}
 
 if (!settings && !quickCapture && process.platform === 'linux') {
   const key = (key, modifiers = []) => request('key', {key, modifiers});

@@ -24,7 +24,8 @@ external find_page : document -> int -> string -> bool ->
 external read_outline : document -> bookmark list = "logseq_pdf_outline"
 external read_metadata : document -> (string * string) list = "logseq_pdf_metadata"
 
-type retained = { path : string; document : document; unlocked : bool; mutable refs : int }
+type retained = { path : string; document : document; unlocked : bool; mutable refs : int;
+                  mutable on_release : unit -> unit }
 
 let mutex = Mutex.create ()
 let documents : (string, retained) Hashtbl.t = Hashtbl.create 8
@@ -38,25 +39,28 @@ let with_cache path f =
   let path = path_of_url_or_path path in
   Mutex.protect mutex (fun () -> f path)
 
-let needs_password path password =
+let prepare_document path password =
   with_cache path (fun path ->
-    if Hashtbl.mem documents path then false
+    if Hashtbl.mem documents path then `Ready
     else
       match open_document path password with
       | Opened document ->
           Hashtbl.add documents path
-            { path; document; unlocked = Option.is_some password; refs = 0 };
-          false
-      | Password_required -> true
-      | Unavailable -> false)
+            { path; document; unlocked = Option.is_some password; refs = 0; on_release = ignore };
+          `Ready
+      | Password_required -> `Password
+      | Unavailable -> `Unavailable)
 
-let forget_unlocked path =
+let forget_unlocked path ~on_release =
   with_cache path (fun path ->
     match Hashtbl.find_opt documents path with
-    | Some entry when entry.unlocked || entry.refs = 0 ->
-        Hashtbl.remove documents path;
-        if entry.refs = 0 then close_document entry.document
-    | _ -> ())
+    | None -> on_release ()
+    | Some entry ->
+        if entry.unlocked || entry.refs = 0 then Hashtbl.remove documents path;
+        if entry.refs = 0 then begin
+          close_document entry.document;
+          on_release ()
+        end else entry.on_release <- on_release)
 
 let open_path path =
   match open_document path None with
@@ -77,7 +81,7 @@ let retain path =
       match Hashtbl.find_opt documents path with
       | Some entry -> entry
       | None ->
-          let entry = { path; document = open_path path; unlocked = false; refs = 0 } in
+          let entry = { path; document = open_path path; unlocked = false; refs = 0; on_release = ignore } in
           Hashtbl.add documents path entry;
           entry
     in
@@ -94,7 +98,8 @@ let release entry =
       (match Hashtbl.find_opt documents entry.path with
        | Some current when current == entry -> Hashtbl.remove documents entry.path
        | _ -> ());
-      close_document entry.document
+      close_document entry.document;
+      entry.on_release ()
     end)
 
 let page_count path = with_document path count_pages

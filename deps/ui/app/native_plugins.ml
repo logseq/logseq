@@ -7,9 +7,30 @@ let install registry =
   Pane_plugins.register Browser ~icon:"world"
     ~create:(fun () -> Layout_model.Browser "") Browser_pane.view;
   Terminal_pane.register registry;
+  let attached = Hashtbl.create 16 in
+  Plugin_local.terminal_provider := (fun owner argv ->
+    match !Layout_state.st_ref with
+    | Some st when st.enabled && Core_plugins.enabled Terminal (Runtime.model ()) ->
+        Hashtbl.filter_map_inplace (fun _ id ->
+          if Terminal_pane.running id then Some id else None) attached;
+        let binding = owner, st.repo, argv in
+        let id = match Hashtbl.find_opt attached binding with
+          | Some id -> id
+          | None ->
+              let id = "plugin:" ^ Ui_services.env_random_uuid () in
+              Hashtbl.add attached binding id;
+              id in
+        Terminal_pane.attach id argv;
+        Layout_state.open_tool st (Layout_model.Terminal id);
+        if Terminal_pane.running id then Ok () else Error Plugin_protocol.Runtime_failure
+    | _ -> Error Plugin_protocol.Unsupported);
   Pane_plugins.register Terminal ~icon:"terminal"
     ~create:(fun () -> Layout_model.Terminal (Ui_services.env_random_uuid ()))
-    (fun ~frame id session -> frame None
+    (fun ~frame id session ->
+      (* Restoring layout must never replay a command or substitute a login shell. *)
+      if String.contains session ':' && not (Terminal_pane.running session)
+      then frame None (Pane_plugins.unavailable ())
+      else frame None
       (Lui_elements.column ~grow:1. ~min_height:0 ~min_width:0 ~padding_horizontal:12
         ~padding_vertical:6 [Terminal_pane.view id session]))
 

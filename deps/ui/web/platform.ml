@@ -26,6 +26,7 @@ external published_state : string option = "logseq_state"
 
 let publishing () = published_db <> None
 let desktop = false
+let read_app_log = None
 external webview_host : Js.Json.t option = "luiDesktop"
   [@@mel.scope "globalThis"] [@@mel.return nullable]
 let supports_chats () = Option.is_none webview_host

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { randomUUID, createHash } = require('node:crypto');
 const { dirname, join } = require('node:path');
-const { copyFileSync, mkdirSync, writeFileSync, readFileSync, unlinkSync, existsSync } = require('node:fs');
+const { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } = require('node:fs');
 const { fixtureText, request, waitFor, withHost } = require('./native_runtime.cjs');
 
 async function journalEditor(fixture) {
@@ -194,16 +194,22 @@ function copyPdf(fixture, uuid) {
     join(assets, uuid + '.pdf'));
 }
 
-for (const [subject, pdf, local] of [
+for (const [subject, pdf, local, failure, modifiers = ['Shift']] of [
   ['a website', false, false],
   ['an external PDF without a local copy', true, false],
   ['an unrelated PDF URL despite a local copy', true, true],
+  ['a matching PDF URL returning 404', true, false, 404],
+  ['a matching PDF URL returning 404', true, false, 404, ['Shift', 'Meta']],
+  ['a matching PDF URL returning HTML', true, false, 200],
 ]) {
-  test('Shift-click opens ' + subject + ' in a browser split', { skip: process.platform !== 'darwin' }, async t => {
+  test(modifiers.join('-') + '-click opens ' + subject + ' in a browser split', { skip: process.platform !== 'darwin' }, async t => {
     const hits = [];
     const server = createServer((req, res) => {
       hits.push(req.url);
-      if (pdf) {
+      if (failure) {
+        res.writeHead(failure, { 'Content-Type': 'text/html' });
+        res.end('<p>Document unavailable</p>');
+      } else if (pdf) {
         res.setHeader('Content-Type', 'application/pdf');
         res.end(readFileSync(join(__dirname, '../../deps/graph-parser/test/resources/zotero/storage/RX5JS7SY/zlib.pdf')));
       } else res.end('Local website');
@@ -211,7 +217,7 @@ for (const [subject, pdf, local] of [
     await new Promise(done => server.listen(0, '127.0.0.1', done));
     t.after(() => { server.closeAllConnections(); server.close(); });
     const uuid = randomUUID();
-    const file = local ? 'paper.pdf' : uuid + '.pdf';
+    const file = failure ? uuid + '.pdf' : 'paper.pdf';
     const path = pdf ? '/' + file + '?edition=2' : '/article?edition=2';
     const url = 'http://127.0.0.1:' + server.address().port + path;
     await withHost(async fixture => {
@@ -226,10 +232,12 @@ for (const [subject, pdf, local] of [
       const link = await waitFor(subject, 5000, async () =>
         (await nodes()).find(n => pdf ? n.text === 'Remote paper' : n.identifier?.startsWith('link-hover-')));
       const route = (await state()).route;
-      await input('click', { target: { id: link.id }, modifiers: ['Shift'] });
+      await input('click', { target: { id: link.id }, modifiers });
       await waitFor('document loaded inside a new pane', 5000, async () =>
-        hits.includes(path) && (await nodes()).some(n => n.identifier === 'browser-3-webview'));
+        hits.filter(hit => hit === path).length >= (failure ? 2 : 1)
+        && (await nodes()).some(n => n.identifier === 'browser-3-webview'));
       assert.equal((await state()).route, route);
+      assert.ok(!(await nodes()).some(n => n.identifier === 'native-pdf-page-input'));
     });
   });
 }
@@ -246,3 +254,36 @@ test('a web URL naming a local PDF asset opens the internal reader',
     await waitFor('native PDF toolbar', 5000, async () =>
       (await nodes()).some(n => n.identifier === 'native-pdf-page-input'));
   }));
+
+test('a matching remote PDF opens in the reader without creating a graph asset',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const uuid = randomUUID();
+    const path = '/docs/' + uuid + '.pdf?edition=2';
+    const hits = [];
+    const server = createServer((req, res) => {
+      hits.push(req.url);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.end(readFileSync(join(__dirname, '../../deps/graph-parser/test/resources/zotero/storage/RX5JS7SY/zlib.pdf')));
+    });
+    await new Promise(done => server.listen(0, '127.0.0.1', done));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    await withHost(async fixture => {
+      const { repo, journal, nodes, input } = await journalEditor(fixture);
+      const url = 'http://127.0.0.1:' + server.address().port + path + '#zoom=100&page=2';
+      await remotePdf(fixture, repo, journal, url, uuid);
+      const link = await waitFor('PDF link', 5000, async () => (await nodes()).find(n => n.text === 'Remote paper'));
+      await input('click', { target: { id: link.id } });
+      await waitFor('linked page of the remote PDF', 5000, async () =>
+        (await nodes()).some(n => n.identifier === 'native-pdf-page-input' && n.text === '2'));
+      await input('click', { target: { identifier: 'native-pdf-action-prev' } });
+      await waitFor('first page', 5000, async () =>
+        (await nodes()).some(n => n.identifier === 'native-pdf-page-input' && n.text === '1'));
+      assert.deepEqual(hits, [path]);
+      const dir = dirname(fixture.socketPath);
+      assert.equal(existsSync(join(dir, 'graphs', 'Demo', 'assets', uuid + '.pdf')), false);
+      const downloads = () => readdirSync(dir).filter(name => name.startsWith('logseq-reader-'));
+      assert.equal(downloads().length, 1);
+      await input('click', { target: { identifier: 'native-pdf-action-close' } });
+      await waitFor('temporary copy removed', 5000, () => downloads().length === 0);
+    }, { prepare: dir => ({ TMPDIR: dir }) });
+  });

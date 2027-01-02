@@ -33,7 +33,7 @@ let open_category id =
    controls. Row identifiers also work when a setting has a custom label. *)
 let tokens_available () = Rtc_flows.logged_in () && Rtc_flows.rtc_group ()
 
-let search_entries ~updates ~titlebar items =
+let search_entries ~updates ~titlebar ~cli items =
   let rows tab entries =
     List.map (fun (key, label) -> tab, T.t label, "settings-" ^ key) entries
   in
@@ -57,7 +57,8 @@ let search_entries ~updates ~titlebar items =
       ([ "syncurl", "settings.sync-server/url"; "puburl", "settings-page/publish-server-url" ]
        @ (if S.supports_automatic_backups () then
             ["automatic-backups", "settings.advanced/automatic-backups"] else [])
-       @ if updates then ["auto-update", "settings.advanced/auto-updater"] else [])
+       @ (if updates then ["auto-update", "settings.advanced/auto-updater"] else [])
+       @ (if cli then ["cli", "settings.advanced/install-cli"] else []))
   @ rows "features"
       ([ "homep", "settings.features/home-default-page"; "plugs", "settings/plugins" ]
        @ (if Worker_client.supports_markdown_mirror () && Runtime.repo () <> "" then
@@ -71,9 +72,9 @@ let search_entries ~updates ~titlebar items =
             ["httpsrv", "server/title"; "mcp", "settings.ai/enable-mcp-server"] else [])
        @ (if tokens_available () then ["tokens", "settings/personal-access-tokens"] else []))
 
-let search_settings ~updates ~titlebar items (ctx : Lui_ui.ui_context) =
+let search_settings ~updates ~titlebar ~cli items (ctx : Lui_ui.ui_context) =
   let query = Signal.map (fun (s : S.t) -> s.query) (S.signal ()) in
-  let entries = search_entries ~updates ~titlebar items in
+  let entries = search_entries ~updates ~titlebar ~cli items in
   let matches value =
     let term = String.trim value in
     List.filter (fun (_, label, _) -> T.contains_ci label term) entries

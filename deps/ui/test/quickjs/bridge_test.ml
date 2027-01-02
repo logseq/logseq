@@ -107,6 +107,10 @@ let cases = [
     (Error Invalid_request);
   case "cyclic values rejected"
     {|export function run() { const a=[]; a.push(a); return a; }|} (Error Invalid_request);
+  case "Unicode insert preserves combining marks, RTL and emoji"
+    (Printf.sprintf {|export function run() { return [{kind:"insertText",text:%s}]; }|}
+       (Json.stringify (Json.String Unicode_samples.mixed)))
+    (Ok [Insert_text Unicode_samples.mixed]);
   case "invalid Unicode rejected"
     {|export function run() { return [{kind:"insertText",text:"\ud800"}]; }|}
     (Error Invalid_request);
@@ -298,6 +302,7 @@ let channel_probe () =
     channel_open = (fun owner _ target ->
       if owner <> "local-test" || target <> Socket socket then failwith "Wrong owner or destination";
       called := true; Ok (11, fun () -> started := true));
+    terminal_open = (fun _ _ _ _ -> failwith "Unexpected terminal");
     channel_exec = (fun _ _ _ _ -> failwith "Unexpected execution");
     channel_write = (fun _ _ ~binary:_ _ -> Error Invalid_request);
     channel_close = (fun _ _ -> false)
@@ -317,6 +322,7 @@ let channel_probe () =
   let grants = [Local_services grant] in
   if run [] (Channel_open (Socket socket)) <> Error Permission_denied ||
      run grants (Channel_open (Socket (socket ^ "/other"))) <> Error Permission_denied ||
+     run grants (Terminal_open ("other", [])) <> Error Permission_denied ||
      run grants (Channel_exec ("other", [])) <> Error Permission_denied || !called
   then failwith "Manifest scope not enforced";
   ignore (get (run grants (get (decode 69 [|Json.String socket|]))));

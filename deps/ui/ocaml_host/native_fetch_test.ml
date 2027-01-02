@@ -1,3 +1,5 @@
+module U = Unicode_samples
+
 let failures=ref 0
 let check message value =
   if not value then (incr failures;Printf.eprintf "FAIL: %s\n%!" message)
@@ -23,7 +25,7 @@ let test_native_graph_downloads () =
     let root = Sys.getenv "LOGSEQ_UI_STATE_DIR" in
     Unix.putenv "LOGSEQ_GRAPHS_DIR" (Filename.concat root "graphs");
     let graph = "logseq_db_Demo" and data = "SQLite fixture\000\255" in
-    let asset = "nested/中😀.bin" and payload = String.make 300_000 '\255' ^ "\000" in
+    let asset = "nested/" ^ U.han_grin ^ ".bin" and payload = String.make 300_000 '\255' ^ "\000" in
     Daemon_client.mkdir_p (Asset_store.graph_dir graph);
     let source = Filename.concat (Asset_store.graph_dir graph) "db.sqlite" in
     Out_channel.with_open_bin source
@@ -1464,44 +1466,46 @@ let test_collaborator_toolbar () =
 let () =
   Installed_plugins.install ();
   let owner=Thread.id (Thread.self ()) in
-  let payload="{\"value\":\"café 中文 😀\"}" in
-  let released=Atomic.make false and responded_early=Atomic.make false in
-  let response,_=with_server (fun _ _ _ ->
-      let deadline=Unix.gettimeofday ()+.0.5 in
-      while not (Atomic.get released) && Unix.gettimeofday ()<deadline do Thread.delay 0.001 done;
-      Atomic.set responded_early (not (Atomic.get released));
-      200,"Content-Type: application/json\r\n",payload)
-    (fun base ->
-      let callback=ref None in
-      let pending=Fetch.fetch (base ^ "/content") in
-      Atomic.set released true;
-      check "Native Fetch returns while the response is still pending" (not (Atomic.get responded_early));
-      ignore (Js.Promise.then_ (fun response ->
-        callback:=Some (Thread.id (Thread.self ()));Js.Promise.resolve response) pending);
-      check "Native Fetch settles only through the UI mailbox" (!callback=None);
-      let response=await pending in
-      check "Native Fetch callbacks run on the owning UI thread" (!callback=Some owner);
-      response) in
-  check "Native Fetch returns the real status and Unicode body"
-    (match response with Ok response -> response.Fetch.Response.status=200 &&
-      Fetch.Response.ok response && await (Fetch.Response.text response)=Ok payload | Error _ -> false);
-  check "Native Fetch parses the actual Unicode JSON response"
-    (match response with Ok response ->
-      (match await (Fetch.Response.json response) with
-       | Ok (Js.Json.JObject [("value",Js.Json.JString value)]) -> value="café 中文 😀"
-       | _ -> false) | Error _ -> false);
-  let response,received=with_server (fun _ _ body -> 201,"",body) (fun base ->
-    await (Fetch.fetchWithInit (base ^ "/submit")
-      (Fetch.RequestInit.make ~method_:Fetch.Post
-        ~headers:(Fetch.HeadersInit.makeWithArray [|"X-Request","native";"Content-Type","text/plain"|])
-        ~body:(Fetch.BodyInit.make "native request café 中文 😀") ()))) in
-  check "Native Fetch sends the requested method, headers and body"
-    (match received with [("POST /submit HTTP/1.1",headers,body)] ->
-      List.assoc_opt "x-request" headers=Some "native" &&
-      List.assoc_opt "content-type" headers=Some "text/plain" && body="native request café 中文 😀"
-     | _ -> false);
-  check "Native Fetch preserves created responses"
-    (match response with Ok response -> response.Fetch.Response.status=201 && Fetch.Response.ok response | _ -> false);
+  let exercise text =
+    let payload = Yojson.Safe.to_string (`Assoc ["value", `String text]) in
+    let released=Atomic.make false and responded_early=Atomic.make false in
+    let response,_=with_server (fun _ _ _ ->
+        let deadline=Unix.gettimeofday ()+.0.5 in
+        while not (Atomic.get released) && Unix.gettimeofday ()<deadline do Thread.delay 0.001 done;
+        Atomic.set responded_early (not (Atomic.get released));
+        200,"Content-Type: application/json\r\n",payload)
+      (fun base ->
+        let callback=ref None in
+        let pending=Fetch.fetch (base ^ "/content") in
+        Atomic.set released true;
+        check "Native Fetch returns while the response is still pending" (not (Atomic.get responded_early));
+        ignore (Js.Promise.then_ (fun response ->
+          callback:=Some (Thread.id (Thread.self ()));Js.Promise.resolve response) pending);
+        check "Native Fetch settles only through the UI mailbox" (!callback=None);
+        let response=await pending in
+        check "Native Fetch callbacks run on the owning UI thread" (!callback=Some owner);
+        response) in
+    check "Native Fetch returns the real status and Unicode body"
+      (match response with Ok response -> response.Fetch.Response.status=200 &&
+        Fetch.Response.ok response && await (Fetch.Response.text response)=Ok payload | Error _ -> false);
+    check "Native Fetch parses the actual Unicode JSON response"
+      (match response with Ok response ->
+        (match await (Fetch.Response.json response) with
+         | Ok (Js.Json.JObject [("value",Js.Json.JString value)]) -> value=text
+         | _ -> false) | Error _ -> false);
+    let response,received=with_server (fun _ _ body -> 201,"",body) (fun base ->
+      await (Fetch.fetchWithInit (base ^ "/submit")
+        (Fetch.RequestInit.make ~method_:Fetch.Post
+          ~headers:(Fetch.HeadersInit.makeWithArray [|"X-Request","native";"Content-Type","text/plain"|])
+          ~body:(Fetch.BodyInit.make ("native request " ^ text)) ()))) in
+    check "Native Fetch sends the requested method, headers and body"
+      (match received with [("POST /submit HTTP/1.1",headers,body)] ->
+        List.assoc_opt "x-request" headers=Some "native" &&
+        List.assoc_opt "content-type" headers=Some "text/plain" && body=("native request " ^ text)
+       | _ -> false);
+    check "Native Fetch preserves created responses"
+      (match response with Ok response -> response.Fetch.Response.status=201 && Fetch.Response.ok response | _ -> false) in
+  List.iter exercise [U.cafe_chinese_grin; (U.rare_nfd ^ " " ^ U.woman_technologist_medium ^ U.un_flag ^ " " ^ U.jamo); (U.arabic ^ " " ^ U.hebrew ^ " " ^ U.devanagari)];
   let response,_=with_server ~requests:2 (fun request _ _ ->
     if request="GET /redirect HTTP/1.1" then 302,"Location: /final\r\n",""
     else 200,"","redirected") (fun base -> await (Fetch.fetch (base ^ "/redirect"))) in

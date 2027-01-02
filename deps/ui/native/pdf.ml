@@ -82,6 +82,7 @@ type panel =
 (* mounted viewer state — None until load_hls_data resolves *)
 type view =
   { asset : Model.pdf_asset
+  ; path : string
   ; repo : string
   ; instance : int
   ; hls : Model.hl list
@@ -101,8 +102,8 @@ let view_sig : view option Signal.state option ref = ref None
 
 (* The self-drawn host installs these in-process callbacks before mounting
    the app. Passwords never travel through extension props or host events. *)
-let needs_password = ref (fun _ _ -> false)
-let forget_unlocked = ref (fun _ -> ())
+let prepare_document = ref (fun _ _ -> `Ready)
+let forget_unlocked = ref (fun _ ~on_release -> on_release ())
 let activate_toolbar_action =
   ref (fun ~node_id:(_ : int) ~instance:(_ : int) ~trigger:(_ : int) (_ : string) -> ())
 let password_prompt = ref None
@@ -121,6 +122,15 @@ let get_view () =
   | Some s -> Runtime.signal_get s
   | None -> None
 
+(* PDFKit and PDFium need a file for the lifetime of the reader, including
+   password prompts. A download never becomes part of the graph. *)
+let temporary_pdf = ref None
+
+let remove_download path =
+  try Sys.remove path with Sys_error message -> Ui_services.log_error_message message
+
+let () = at_exit (fun () -> Option.iter remove_download !temporary_pdf)
+
 let set_view v =
   if Option.is_none v then begin
     let pending = !password_prompt in
@@ -129,7 +139,11 @@ let set_view v =
       match (Dialogs_state.value ()).prompt with
       | Some prompt when prompt.on_submit == submit -> Dialogs_state.close_prompt ()
       | _ -> ()) pending;
-    Option.iter (fun view -> !forget_unlocked view.asset.pdf_url) (get_view ())
+    match !temporary_pdf with
+    | Some path ->
+        temporary_pdf := None;
+        !forget_unlocked path ~on_release:(fun () -> remove_download path)
+    | None -> Option.iter (fun view -> !forget_unlocked view.path ~on_release:ignore) (get_view ())
   end;
   match !view_sig with
   | Some s -> Runtime.signal_set s v
@@ -203,12 +217,16 @@ let close_viewer () =
   if popout_mode () then Host.request_window_close ()
   else
     match !Layout_state.st_ref with
-    | Some st when (match Layout_model.leaves
-        (Layout_model.active (Runtime.signal_get st.layout)).root with
-      | {payload = Layout_model.Pdf _; _} :: _ -> true
-      | _ -> false) ->
-        !Cmdk_state.workspace_close_hook ()
-    | _ -> Pdf_state.set_current None
+    | None -> Pdf_state.set_current None
+    | Some st ->
+        let layout = Runtime.signal_get st.layout in
+        match Layout_model.leaves (Layout_model.active layout).root with
+        | [{ payload = Pdf _; back; _ }] ->
+            if back <> [] || List.length layout.workspaces = 1 then
+              Option.iter Ui_services.nav_set_hash (Layout_state.discard_current st)
+            else Layout_state.close_workspace st layout.active_ws
+        | { payload = Pdf _; leaf_id; _ } :: _ -> Layout_state.close_leaf st leaf_id
+        | _ -> Pdf_state.set_current None
 
 
 (* The inline PDF and workspace are the two children of the native pane row.
@@ -277,7 +295,8 @@ let open_popout_asset uuid =
   | _ ->
       let path = Pdf_assets.asset_path ~repo:(Runtime.repo ()) ~uuid ~ext:"pdf"
           ~external_url in
-      if not (Sys.file_exists path) then Js.Promise.resolve false
+      if not (Sys.file_exists path || Option.exists (Pdf_assets.matches_web_pdf uuid) external_url)
+      then Js.Promise.resolve false
       else begin
         let db_id =
           match argv_value "--pdf-dbid" with
@@ -326,7 +345,7 @@ let can_register (v : view) =
   && Option.is_some v.asset.pdf_block_external_url
 
 let attrs_of_view (v : view) : (string * string) list =
-  [ "path", v.asset.Model.pdf_url
+  [ "path", v.path
   ; "identity", v.asset.Model.pdf_identity
   ; "asset_key", v.asset.Model.pdf_key
   ; "repo", v.repo
@@ -629,6 +648,12 @@ let page_entry ~page_count input =
     | Some n when n < 1 -> None
     | Some n -> Some (min n page_count)
     | None -> Some page_count
+
+let linked_page url =
+  Option.bind (Uri.fragment (Uri.of_string url)) (fun fragment ->
+    match List.assoc_opt "page" (Uri.query_of_encoded fragment) with
+    | Some [value] -> page_entry ~page_count:max_int value
+    | _ -> None)
 
 let persist_scale s =
   if String.trim s = "" then invalid_arg "PDF scale must not be empty";
@@ -958,6 +983,21 @@ let image_paths_of (hls : Model.hl list) :
   in
   Js.Promise.resolve (List.filter_map Fun.id (Array.to_list pairs))
 
+let download_document ~current url =
+  (let* response = Fetch.fetch url in
+   let path =
+     if not (current () && Fetch.Response.ok response) then None
+     else
+       let path, channel = Filename.open_temp_file ~mode:[Open_binary] "logseq-reader-" ".pdf" in
+       temporary_pdf := Some path;
+       Fun.protect ~finally:(fun () -> close_out_noerr channel) (fun () ->
+         output_string channel response.body;
+         close_out channel);
+       Some path
+   in
+   Js.Promise.resolve path)
+  |> Js.Promise.catch (fun _ -> Js.Promise.resolve None)
+
 let load_view (a : Model.pdf_asset) =
   incr load_generation;
   let generation = !load_generation in
@@ -972,7 +1012,16 @@ let load_view (a : Model.pdf_asset) =
      let* image_paths =
        if current () then image_paths_of hls else Js.Promise.resolve []
      in
-     let show_view () =
+     let remote =
+       match a.pdf_block_uuid, a.pdf_block_external_url with
+       | Some uuid, Some url when Pdf_assets.matches_web_pdf uuid url && not (Sys.file_exists a.pdf_url) ->
+           Some url
+       | _ -> None in
+     let fallback () =
+       if current () then Option.iter (fun url ->
+         close_viewer ();
+         Plugin_slots.open_link ~shift:a.pdf_fallback_in_split url) remote in
+     let show_view path =
        Pdf_state.set_hls hls;
        let launch_page, launch_highlight = popout_target hls in
        let highlight = match !Pdf_state.ref_hl with
@@ -981,16 +1030,16 @@ let load_view (a : Model.pdf_asset) =
        Pdf_state.ref_hl := None;
        let ref_hl = Option.bind highlight highlight_jump in
        let page =
-         match highlight with
-         | Some hl -> hl.hl_page
-         | None -> (
-             match launch_page with
-             | Some page when page > 0 -> page
-             | _ -> Option.value page_opt ~default:1)
+         match highlight, launch_page, Option.bind remote linked_page with
+         | Some hl, _, _ -> hl.hl_page
+         | _, Some page, _ when page > 0 -> page
+         | _, _, Some page -> page
+         | _ -> Option.value page_opt ~default:1
        in
        set_view
          (Some
             { asset = a
+            ; path
             ; repo
             ; instance = generation
             ; hls
@@ -1006,13 +1055,16 @@ let load_view (a : Model.pdf_asset) =
             ; rev = 0
             })
      in
-     let rec open_or_prompt password =
+     let rec open_or_prompt path password =
        if current () then
-         if !needs_password a.pdf_url password then begin
+         match !prepare_document path password with
+         | `Unavailable when Option.is_some remote -> fallback ()
+         | `Unavailable | `Ready -> show_view path
+         | `Password ->
            let submit password =
              password_prompt := None;
              Dialogs_state.close_prompt ();
-             open_or_prompt (Some password)
+             open_or_prompt path (Some password)
            in
            password_prompt := Some submit;
            Dialogs_state.prompt ~secure:true
@@ -1025,9 +1077,11 @@ let load_view (a : Model.pdf_asset) =
                    close_viewer ()
                end)
              ~on_submit:submit ()
-         end else show_view ()
      in
-     open_or_prompt None;
+     let* path = match remote with
+       | Some url when current () -> download_document ~current url
+       | _ -> Js.Promise.resolve (Some a.pdf_url) in
+     (match path with Some path -> open_or_prompt path None | None -> fallback ());
      Js.Promise.resolve ())
 
 let refresh_generation = ref 0
@@ -1536,7 +1590,7 @@ let tab_view uuid =
       if active () then (
         let block = Decode.block_of_wire (Properties_data.untag wire) in
         if block.block_asset_type = Some "pdf" then
-          Pdf_assets.open_pdf_file ~uuid ~ext:"pdf" ~b:block
+          Pdf_assets.open_pdf_file ~shift:false ~uuid ~ext:"pdf" ~b:block
         else missing ());
       Js.Promise.resolve ())
       |> Js.Promise.catch (fun error ->

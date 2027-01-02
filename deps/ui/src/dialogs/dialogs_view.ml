@@ -15,12 +15,75 @@ let dialog_close ~key close =
   Ui_components.dialog_close ~key ~label:(I18n.t "ui/close")
     ~on_press:(fun _ -> close ())
 
+let logs_body read repo =
+  scoped (fun ctx ->
+    let module Color = Ui_theme.Semantic in
+    let load source = source, read source in
+    let snapshot = Signal.state ctx.ui_scheduler (load `Native) in
+    let current = Signal.value snapshot in
+    let select source = Runtime.signal_set snapshot (load source) in
+    let tab source label =
+      let active (selected, _) = selected = source in
+      toggle_button ~variant:`ghost ~height:28 ~padding_horizontal:10 ~corner_radius:6
+        ~text:label ~checked:(reactive active current)
+        ~background:(reactive (fun value ->
+          if active value then Color.active_tab_bg else "transparent") current)
+        ~foreground:Color.text_primary ~on_toggle:(fun _ -> select source) []
+    in
+    let viewport = Ui_services.viewport_height_signal
+      ~scheduler:ctx.ui_scheduler ~scope:ctx.ui_scope in
+    let content = function
+      | _, Ok contents when contents <> "" ->
+          list ~scroll_end_pin:true ~grow:1. ~min_height:0
+            [ text ~padding:12 ~white_space:`pre_wrap ~font_size:"0.8125rem"
+                ~font_family:"var(--ls-font-family-code, monospace)"
+                ~foreground:Color.text_primary ~value:contents [] ]
+      | _, result ->
+          let message = match result with
+            | Ok _ -> I18n.t "bug-report.logs/empty"
+            | Error () -> I18n.t "bug-report.logs/unavailable" in
+          text ~padding:12 ~foreground:Color.text_secondary ~value:message []
+    in
+    let copy () =
+      match Runtime.signal_get snapshot with
+      | _, Ok contents ->
+          let write =
+            try Ui_services.clipboard_write_text contents with exn -> Ui_task.reject exn in
+          Ui_effect.task ~scope:ctx.ui_scope write
+            ~ok:(fun () -> Toast.success (I18n.t "bug-report.logs/copied"))
+            ~error:(fun _ -> Toast.error (I18n.t "bug-report.logs/copy-error"))
+      | _, Error () -> ()
+    in
+    column ~gap:12 ~cross:`stretch
+      [ row ~gap:6 ~cross:`center
+          [ tab `Native (I18n.t "bug-report.logs/native")
+          ; (match repo with
+             | Some graph -> tab (`Worker graph) (I18n.t "bug-report.logs/worker")
+             | None -> Ui_components.button ~variant:`ghost ~disabled:true
+                 ~text:(I18n.t "bug-report.logs/worker") [])
+          ; spacer ~grow:1. []
+          ; Ui_components.button ~variant:`outline ~size:`sm ~text:(I18n.t "ui/refresh")
+              ~on_press:(fun () -> select (fst (Runtime.signal_get snapshot))) []
+          ; Ui_components.button ~variant:`outline ~size:`sm ~text:(I18n.t "ui/copy-all")
+              ~disabled:(reactive (function _, Ok s -> s = "" | _ -> true) current)
+              ~on_press:copy [] ]
+      ; Ui_parts.int_prop Lui_protocol.HeightValue
+          ~value:(reactive (fun h -> min 440 (int_of_float (h *. 0.55))) viewport)
+          (column ~background:Color.surface_canvas ~cross:`stretch
+             ~border_color:Color.border_default ~border_width:1 ~corner_radius:8
+             [ reactive content current ])
+      ])
+
 let body_of name (ms : Model.t Signal.signal) : t =
   match name with
   | "new-graph" | "add-graph" -> New_graph.body ms
   | "settings" -> Settings_page.modal_body ms
   | "plugins" -> Plugins_view.body ms
   | "plugin-report" -> Plugins_view.report_body ms
+  | "view-logs" ->
+      let read = Option.get Platform.read_app_log in
+      reactive ~equal:(fun a b -> a.Model.repo = b.Model.repo)
+        (fun m -> logs_body read m.Model.repo) ms
   | "plugin-logs" -> Plugins_view.logs_body ms
   | "plugin-readme" -> Plugin_readme.body ms
   | "plugin-settings" -> Plugins_view.settings_body ms
@@ -53,7 +116,7 @@ let dialog_spec name =
       [ Ui_components.Prop.max_height_viewport 0.94
       ; Ui_components.Prop.overflow `hidden
       ; Ui_components.Prop.accessibility_label (I18n.t "nav/plugins") ]
-  | "plugin-logs" -> 24, (fun viewport -> Float.min 800. (viewport *. 0.9)), []
+  | "view-logs" | "plugin-logs" -> 24, (fun viewport -> Float.min 800. (viewport *. 0.9)), []
   | "sync-server" -> 20, (fun _ -> 500.),
       [Ui_components.Prop.accessibility_label (Settings_url_view.sync_title ())]
   | "publish-server" -> 20, (fun _ -> 500.),
@@ -79,6 +142,7 @@ let dialog_spec name =
 
 (* cljs shui/dialog-open! :title — h2.ui__dialog-title (omitted when none) *)
 let title_of = function
+  | "view-logs" -> I18n.t "bug-report.logs/title"
   | "export" | "export-graph" -> I18n.t "export/graph"
   | "new-graph" | "add-graph" -> (I18n.t "graph/create-new")
   | "add-existing-graph" -> I18n.t "graph.add-existing/action"
@@ -116,9 +180,8 @@ let dialog_view name (ms : Model.t Signal.signal) : t =
                        [ ("style", "letter-spacing:-0.01em;margin:0") ]
                      ~style_class:"ui__dialog-title" ~value:title
                      ~accessibility_identifier:("ls-dialog-title-" ^ name) [] ])
-               @ [ (* Settings owns a bounded article scroller beside stationary
-                      navigation. Other dialog bodies use the shared scroll kind. *)
-                   (if name="settings" then body_of name ms
+               @ [ (* These dialogs keep their controls outside the content scroller. *)
+                   (if name = "settings" || name = "view-logs" then body_of name ms
                     else scroll ~key:("dlg-s-" ^ name)
                       ~style_class:"ui__dialog-main-content" ~orientation:`vertical
                       ~grow:1. ~min_height:0

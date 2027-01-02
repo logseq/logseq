@@ -1,5 +1,6 @@
 val publishing : unit -> bool
 val desktop : bool
+val read_app_log : ([ `Native | `Worker of string ] -> (string, unit) result) option
 val supports_chats : unit -> bool
 val text_width :
   font_family:string -> font_size:string -> string list -> float option

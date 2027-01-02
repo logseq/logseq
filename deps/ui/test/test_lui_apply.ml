@@ -717,7 +717,7 @@ let test_icon_palette_search_lifecycle () =
   | () -> cleanup ()
   | exception error -> Js.log2 "icon palette lifecycle failure" error; cleanup (); raise error
 
-let test_quick_add_retained_store () =
+let test_quick_add_retained_store note =
   let renderer = make_renderer () in
   let previous_schedule = !Runtime.schedule_flush
   and previous_flush = !Runtime.app_flush
@@ -763,21 +763,21 @@ let test_quick_add_retained_store () =
     check "empty Quick Add dialog mounts in the real web retained store" (contains_title ());
     check "Quick Add displays the active graph without its storage prefix"
       (contains_text "First graph");
-    check "empty Quick Add dialog has no note" (not (contains_text "Note"));
+    check "empty Quick Add dialog has no note" (not (contains_text note));
     Quick_add_state.set (fun _ -> {Quick_add_state.page_uuid = Some "quick-page";
-      blocks = [Test_check.block "quick-note" "Note"]});
+      blocks = [Test_check.block "quick-note" note]});
     ignore (Lui_app.flush app);
     check "populated Quick Add dialog mounts in the real web retained store" (contains_title ());
-    check "populated Quick Add dialog renders its note" (contains_text "Note");
+    check "populated Quick Add dialog renders its note" (contains_text note);
     ignore (Lui_app.send app "logseq_db_Another graph");
     ignore (Lui_app.flush app);
     check "Quick Add updates its graph label without removing the note"
       (contains_text "Another graph" && not (contains_text "First graph")
-       && contains_text "Note");
+       && contains_text note);
     Quick_add_state.set (fun state -> {state with Quick_add_state.blocks = []});
     ignore (Lui_app.flush app);
     check "clearing Quick Add removes the note without unmounting its dialog"
-      (contains_title () && not (contains_text "Note")) in
+      (contains_title () && not (contains_text note)) in
   match exercise () with
   | () -> cleanup ()
   | exception error -> Js.log2 "Quick Add retained-store failure" error; cleanup (); raise error
