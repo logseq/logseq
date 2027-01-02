@@ -1444,7 +1444,7 @@ let () =
       let initialization = Shared_effect.bind (Shared_effect.pure ()) (fun () ->
           Shared_service.on_become_slave ~slave_client_id:"failed-slave"
             ~service_name:"registration-failure" ~common_channel:common
-            ~broadcast_data_types:[] ~status_ready:resolver ()) in
+            ~broadcast_data_types:[] ~replay_pending:(ref false) ~status_ready:resolver ()) in
       let outcome = !(shared_observe ready) in
       let task_outcome = !(shared_observe initialization) in
       Shared_service.clear_old_service ();
