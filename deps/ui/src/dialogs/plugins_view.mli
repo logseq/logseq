@@ -10,9 +10,12 @@ val options_menu :
 val report_body :
   Model.t Signal.signal -> [< `general | `tree_item ] Lui_elements.el
 val logs_body : Model.t Signal.signal -> Lui_elements.t
+type package_stat
 val market_card :
-  stats:Js.Json.t ->
+  stat:package_stat option ->
   search_st:string Signal.state -> Js.Json.t -> Lui_elements.t
+val installed_panel :
+  key:string -> search_st:string Signal.state -> cat_st:string Signal.state -> Lui_elements.t
 type market_filter = All | Installed | Not_installed
 type market_sort = Popular | Downloads | Stars | Title | Supports_db | Added
 val body : Model.t Signal.signal -> Lui_elements.t

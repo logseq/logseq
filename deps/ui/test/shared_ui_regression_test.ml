@@ -2644,10 +2644,22 @@ let run_views ~registry ~profile ~finish =
     (try ignore (Views_wire.decode_ref_counts_resource
       (Wire.Map [Wire.kw "ref-pages-count", Wire.Array [Wire.Array [Wire.Int 1; Wire.String "Page"; Wire.Int (-1)]]]));
       false with Invalid_argument _ -> true);
+  let list_packages = !Package_host.list_hook in
+  Fun.protect ~finally:(fun () -> Package_host.list_hook := list_packages) (fun () ->
+    let scans = ref 0 in
+    Package_host.list_hook := (fun () -> incr scans; []);
+    let installed = mount (fun _ -> Lui_elements.scoped (fun ctx ->
+      let search_st = Signal.state ctx.Lui_ui.ui_scheduler "" in
+      let cat_st = Signal.state ctx.ui_scheduler "plugins" in
+      Plugins_view.installed_panel ~key:"installed" ~search_st ~cat_st)) in
+    let input = List.find (fun n -> n.M.kind = "search-field") (nodes installed) in
+    List.iter (S.text_changed installed input.M.id) ["b"; "br"; "browser"; ""];
+    check "Installed search reuses the package scan for both counts and cards" (!scans = 1);
+    ignore (Lui_app.dispose installed.S.app));
   let description = "Anki Sync keeps your Logseq flashcards synchronized with Anki across all of your decks and notes." in
   let card = mount (fun _ -> Lui_elements.scoped (fun context ->
     let search = Signal.state context.Lui_ui.ui_scheduler "" in
-    (Plugins_view.market_card ~stats:Js.Json.null ~search_st:search
+    (Plugins_view.market_card ~stat:None ~search_st:search
       (Js.Json.object_ (Js.Dict.fromList
         ["id", Js.Json.string "anki"; "repo", Js.Json.string "owner/anki";
          "title", Js.Json.string "Anki Sync"; "description", Js.Json.string description]))))) in
