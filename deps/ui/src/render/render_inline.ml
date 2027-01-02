@@ -338,6 +338,7 @@ let repo_cache repo =
       Hashtbl.replace pull_caches repo c;
       c
 
+module Touched = Stdlib.Set.Make (String)
 module Uuid_gens = Stdlib.Map.Make (String)
 
 (* republish key for keyed rows: a keyed item keeps its mount whenever
@@ -353,6 +354,23 @@ let reset_gen = ref 0
 let invalidated_gens = ref Uuid_gens.empty
 
 let invalidation () = (!reset_gen, !invalidated_gens)
+
+let title_uuid_gen_bumped title before after =
+  let n = String.length title in
+  let rec scan i start =
+    if i + 1 >= n then false
+    else if title.[i] = '[' && title.[i + 1] = '[' then scan (i + 1) (Some (i + 2))
+    else if title.[i] = ']' && title.[i + 1] = ']' then
+      match start with
+      | Some first when i > first ->
+          let key = sub title first (i - first) in
+          (match Uuid_gens.find_opt key after with
+           | Some _ as current when Uuid_gens.find_opt key before <> current -> true
+           | _ -> scan (i + 1) None)
+      | _ -> scan (i + 1) None
+    else scan (i + 1) start
+  in
+  scan 0 None
 
 let invalidate_pull_caches () =
   incr name_generation;
@@ -371,13 +389,14 @@ let invalidate_pull_uuids (uuids : string list) =
         incr invalidation_gen;
         Uuid_gens.add u !invalidation_gen m)
       !invalidated_gens uuids;
+  let touched = Touched.of_list uuids in
   Hashtbl.iter
     (fun _repo c ->
       List.iter (fun uuid ->
         Hashtbl.remove c.c_uuid_meta uuid;
         Hashtbl.remove c.image_sizes uuid) uuids;
       Hashtbl.filter_map_inplace
-        (fun _ u -> if u = "" || List.mem u uuids then None else Some u)
+        (fun _ u -> if u = "" || Touched.mem u touched then None else Some u)
         c.c_name_uuid)
     pull_caches
 
@@ -469,13 +488,14 @@ let first_line title =
    publish all resolved signals together so scrolling does not trigger N+1 RPCs
    or per-row layout storms. *)
 type pending_ref_pull = {
-  by_key : (string, Wire.t * (Wire.t -> unit) list ref) Hashtbl.t;
+  by_key : (string, Wire.t * (Wire.t option -> unit) list ref) Hashtbl.t;
   mutable scheduled : bool;
 }
 
 let pending_ref_pulls : (string, pending_ref_pull) Hashtbl.t = Hashtbl.create 4
 
-let queue_ref_meta_pull ~repo ~key ~ref_wire on_result =
+let queue_ref_meta_pull ?(on_error = fun () -> ()) ~repo ~key ~ref_wire on_result =
+  let on_result = function Some w -> on_result w | None -> on_error () in
   let batch =
     match Hashtbl.find_opt pending_ref_pulls repo with
     | Some b -> b
@@ -499,35 +519,50 @@ let queue_ref_meta_pull ~repo ~key ~ref_wire on_result =
           batch.by_key []
       in
       Hashtbl.clear batch.by_key;
-      match items with
-      | [] -> ()
-      | [ (rw, waiters) ] ->
-          ignore
-            (let* w =
-               Runtime.invoke3 "thread-api/pull" (Wire.String repo)
-                 ref_meta_pattern rw
-             in
-             Runtime.publish_together (fun () ->
-                 List.iter (fun cb -> cb w) waiters);
-             Js.Promise.resolve ())
-      | many ->
-          ignore
-            (let* w =
-               Runtime.invoke3 "thread-api/pull-many" (Wire.String repo)
-                 ref_meta_pattern (Wire.Array (List.map fst many))
-             in
-             let results = Wire.elems w in
-             Runtime.publish_together (fun () ->
-                 let rec deliver items results =
-                   match items, results with
-                   | (_, waiters) :: is, r :: rs ->
-                       List.iter (fun cb -> cb r) waiters;
-                       deliver is rs
-                   | _ -> ()
-                 in
-                 deliver many results);
-             Js.Promise.resolve ()))
+      let request, results =
+        match items with
+        | [rw, _] ->
+            Runtime.invoke3 "thread-api/pull" (Wire.String repo) ref_meta_pattern rw,
+            (fun w -> [w])
+        | _ ->
+            Runtime.invoke3 "thread-api/pull-many" (Wire.String repo)
+              ref_meta_pattern (Wire.Array (List.map fst items)), Wire.elems
+      in
+      let rec deliver items rows =
+        match items, rows with
+        | [], _ -> ()
+        | (_, waiters) :: rest, [] ->
+            List.iter (fun cb -> cb None) waiters;
+            deliver rest []
+        | (_, waiters) :: rest, r :: rs ->
+            List.iter (fun cb -> cb (Some r)) waiters;
+            deliver rest rs
+      in
+      (* A publication error must never replay already delivered callbacks. *)
+      let received = ref false in
+      let published =
+        let* w = request in
+        received := true;
+        Runtime.publish_together (fun () -> deliver items (results w));
+        Js.Promise.resolve () in
+      ignore (published |> Js.Promise.catch (fun error ->
+          if !received then published
+          else begin
+            Ui_services.log_error ("Reference metadata lookup failed", error);
+            deliver items [];
+            Js.Promise.resolve ()
+          end)))
   end
+
+let queue_workspace_title repo uuid done_ =
+  let cache = repo_cache repo in
+  queue_ref_meta_pull ~repo ~key:("u:" ^ uuid)
+    ~ref_wire:(Wire.Array [Wire.Keyword "block/uuid"; Wire.Uuid uuid])
+    ~on_error:(fun () -> done_ false)
+    (fun w ->
+      let meta = ref_meta_of_wire w in
+      Option.iter (Hashtbl.replace cache.c_uuid_meta uuid) meta;
+      done_ (Option.is_some meta))
 
 (* resolved-meta signal behind [c_uuid_meta]: initialized synchronously
    on a cache hit (plain set — the mount's own flush publishes it), the
@@ -2500,9 +2535,9 @@ let function_macro_el ?source query_function expression =
             Option.fold ~none:fallback ~some:result_text (value results)) results)
           ~ext_prop_signals [])
 
-let markdown_image s i =
+let markdown_image ~find s i =
   if Str_util.starts_at s i "![" then
-    match find_sub s (i + 2) "](" with
+    match find (i + 2) "](" with
     | j when j >= i + 2 -> (
         match Str_util.markdown_destination s (j + 2) with
         | Some (src, k) when src <> "" ->
@@ -2511,7 +2546,7 @@ let markdown_image s i =
                (never literal) and used to reserve the box before load *)
             let meta, after =
               if Str_util.starts_at s (k + 1) "{:" then
-                match find_sub s (k + 2) "}" with
+                match find (k + 2) "}" with
                 | m when m > k + 2 -> (Some (sub s (k + 2) (m - k - 2)), m + 1)
                 | _ -> (None, k + 1)
               else (None, k + 1)
@@ -2554,7 +2589,7 @@ let pdf_source src =
    image just to compute an offscreen extent. *)
 let media_preview_dimensions title =
   if Str_util.starts_with title "![" then
-    match markdown_image title 0 with
+    match markdown_image ~find:(find_sub title) title 0 with
     | Some (src, _, width, height, _) when not (pdf_source src) ->
         Some (markdown_box width height (known_size (repo_cache (Runtime.repo ())) src))
     | _ -> None
@@ -2649,8 +2684,8 @@ and inline_matcher ~asset_context ~in_label ~refs ~self ~table ~query_function s
       | '~' -> try_paired_style ~parse_inner "~~" "del" "ed-strike" s i
       | '^' -> try_paired_style ~parse_inner "^^" "mark" "ed-hl" s i
       | '=' -> try_paired_style ~parse_inner "==" "mark" "ed-hl" s i
-      | '<' -> try_lt ~parse_inner s i
-      | '{' -> try_macro ~in_label ~refs ~self ~table ~query_function s i
+      | '<' -> try_lt ~parse_inner ~find s i
+      | '{' -> try_macro ~in_label ~find ~refs ~self ~table ~query_function s i
       | '[' when Str_util.starts_at s i "[:" -> try_hiccup s i
       | ':' -> try_emoji s i
       | '`' -> try_code s i
@@ -2663,7 +2698,7 @@ and try_inline ~asset_context ~find ~refs ~self ~table ~query_function s i =
   match s.[i] with
   | '[' -> try_bracket ~asset_context ~find ~refs ~self ~table ~query_function s i
   | '#' -> try_hash ~refs ~self ~table s i
-  | '!' -> try_image s i
+  | '!' -> try_image ~find s i
   | 'h' -> try_url s i
   | 'l' when Str_util.starts_at s i "logseq://graph/" -> try_block_url s i
   | _ -> None
@@ -3282,8 +3317,8 @@ and try_hash ~refs ~self ~table s i =
         Some (tag, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))
 
 (* ![alt](src) *)
-and try_image s i =
-  match markdown_image s i with
+and try_image ~find s i =
+  match markdown_image ~find s i with
   | None -> None
   | Some (src, alt, width, height, after) ->
       let el = if pdf_source src then pdf_link_el ~src ~alt else image_el ~src ~alt ~width ~height in
@@ -3347,9 +3382,9 @@ and try_math s i =
     | _ -> None
 
 (* {{macro ...}} *)
-and try_macro ~in_label ~refs ~self ~table ~query_function s i =
+and try_macro ~in_label ~find ~refs ~self ~table ~query_function s i =
   if Str_util.starts_at s i "{{" then
-    match find_sub s (i + 2) "}}" with
+    match find (i + 2) "}}" with
     | j when j > i + 2 ->
         let start = i + 2 in
         let name, args = macro_args (sub s start (j - start)) in
@@ -3374,11 +3409,11 @@ and try_macro ~in_label ~refs ~self ~table ~query_function s i =
   else None
 
 (* <tag>x</tag> / <day> / <br> *)
-and try_lt ~parse_inner s i =
-  match try_date s i with
+and try_lt ~parse_inner ~find s i =
+  match try_date ~find s i with
   | Some _ as hit -> hit
   | None -> (
-      match try_html_tag ~parse_inner s i with
+      match try_html_tag ~parse_inner ~find s i with
       | Some hit -> Some hit
       | None ->
           if Str_util.starts_at s i "<br>" then
@@ -3388,14 +3423,14 @@ and try_lt ~parse_inner s i =
           else None)
 
 (* <2026-09-27 Sun ...> — date starting with a digit *)
-and try_date s i =
+and try_date ~find s i =
   if i + 10 < String.length s
      && is_digit s.[i + 1] && is_digit s.[i + 2] && is_digit s.[i + 3]
      && is_digit s.[i + 4] && s.[i + 5] = '-' && is_digit s.[i + 6]
      && is_digit s.[i + 7] && s.[i + 8] = '-' && is_digit s.[i + 9]
      && is_digit s.[i + 10]
   then
-    match find_sub s (i + 10) ">" with
+    match find (i + 10) ">" with
     | j when j > i + 10 ->
         let len = j + 1 - i in
         Some (Timestamp (i, sub s i len), len, Rs_plain)
@@ -3403,7 +3438,7 @@ and try_date s i =
   else None
 
 (* <u>x</u> <ins>x</ins> etc — small whitelist *)
-and try_html_tag ~parse_inner s i =
+and try_html_tag ~parse_inner ~find s i =
   let open_tags =
     [ "u"; "ins"; "del"; "s"; "mark"; "b"; "i"; "em"; "strong"; "code"
     ; "sup"; "sub"; "small"; "kbd" ]
@@ -3412,7 +3447,7 @@ and try_html_tag ~parse_inner s i =
     let open_len = String.length t + 2 in
     if Str_util.starts_at s i ("<" ^ t ^ ">") then
       let close = "</" ^ t ^ ">" in
-      match find_sub s (i + open_len) close with
+      match find (i + open_len) close with
       | j when j >= i + open_len ->
           let inner = sub s (i + open_len) (j - i - open_len) in
           let dom_tag = match t with "ins" -> "u" | "s" -> "del" | x -> x in

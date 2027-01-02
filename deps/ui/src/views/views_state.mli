@@ -233,12 +233,14 @@ val make :
   kind:inst_kind -> feature:feature -> owner:W.t -> inst
 val new_fetch : inst -> int
 val fetch_fresh : inst -> int -> bool
+val view_data_revision : int ref
 val current_context : unit -> unit -> bool
 val clear_catalog_watch : inst -> unit
 val set_catalog_watch : inst -> W.t list -> bool -> unit
 val clear_resource_watch : inst -> unit
 val set_resource_watch : inst -> W.t list -> bool -> unit
 val watch_entity : inst -> string -> unit
+val catalog_watch_hit : inst -> W.t list -> bool
 val data_watch_hit : inst -> W.t list -> bool
 val resource_watch_hit : inst -> W.t list -> bool
 val get : inst -> vstate
@@ -318,7 +320,7 @@ type ops = {
   o_title_of_uuid : inst -> string -> string;
   o_load_more : inst -> unit;
   o_full_action_rows :
-    inst -> ((Views_wire.view_data, string) result -> unit) -> unit;
+    ?current:(unit -> bool) -> inst -> ((Views_wire.view_data, string) result -> unit) -> unit;
 }
 val ops_ref : ops option ref
 val ops : unit -> ops

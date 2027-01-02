@@ -38,6 +38,21 @@ static bool has_usable_address(const struct sockaddr *address) {
 }
 #endif
 
+#ifndef _WIN32
+#include <sys/utsname.h>
+#endif
+
+CAMLprim value logseq_native_unix_system_name(value unit) {
+  (void)unit;
+#ifdef _WIN32
+  caml_invalid_argument("Unix system name is unavailable on Windows");
+#else
+  struct utsname info;
+  if (uname(&info) < 0) caml_failwith("Could not identify the native operating system");
+  return caml_copy_string(info.sysname);
+#endif
+}
+
 CAMLprim value logseq_native_reveal_in_explorer(value path) {
 #if defined(_WIN32)
   wchar_t *filename = caml_stat_strdup_to_utf16(String_val(path));

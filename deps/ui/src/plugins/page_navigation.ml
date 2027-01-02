@@ -76,8 +76,9 @@ let page_set_tags =
   ; "recycle-roots"; "class-tree" ]
 
 let page_set_hits affected =
-  affected = [] || List.exists (fun key ->
-    Option.exists (fun tag -> List.mem tag page_set_tags) (Subs_state.key_tag key)) affected
+  affected = [] || List.exists (function
+    | Wire.Array [ Wire.Keyword "page-lookup"; Wire.Uuid _ ] -> false
+    | key -> Option.exists (fun tag -> List.mem tag page_set_tags) (Subs_state.key_tag key)) affected
 
 let page_ref_target ev = click_target "a.page-ref, a.tag" ev
 

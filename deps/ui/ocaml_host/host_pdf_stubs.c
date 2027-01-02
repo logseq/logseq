@@ -491,10 +491,9 @@ CAMLprim value logseq_pdf_page_size(value doc_v, value page_v) {
   CAMLreturn(out);
 }
 
-CAMLprim value logseq_pdf_render_ppm(value doc_v, value page_v, value scale_v) {
+CAMLprim value logseq_pdf_render_rgba(value doc_v, value page_v, value scale_v) {
   CAMLparam3(doc_v, page_v, scale_v);
-  CAMLlocal1(bytes_v);
-  bytes_v = Val_unit;
+  CAMLlocal2(bytes_v, result);
 #if defined(__APPLE__)
   id doc = (id)Nativeint_val(doc_v);
   long page_index = Long_val(page_v);
@@ -532,18 +531,13 @@ CAMLprim value logseq_pdf_render_ppm(value doc_v, value page_v, value scale_v) {
   CGContextScaleCTM(ctx, scale, scale);
   ((void (*)(id, SEL, long, CGContextRef))objc_msgSend)(
       page, pdf_sel("drawWithBox:toContext:"), 1, ctx);
-  size_t rgb_len = width * height * 3;
-  char header[64];
-  int header_len = snprintf(header, sizeof(header), "P6\n%zu %zu\n255\n", width, height);
-  bytes_v = caml_alloc_string((mlsize_t)(header_len + rgb_len));
+  bytes_v = caml_alloc_string((mlsize_t)(width * height * 4));
   unsigned char *out = (unsigned char *)Bytes_val(bytes_v);
-  memcpy(out, header, (size_t)header_len);
-  unsigned char *dst = out + header_len;
-  for (size_t i = 0; i < width * height; i++) {
-    unsigned char *src = pixels + i * 4;
-    /* kCGBitmapByteOrder32Big premultiplied-last stores RGBA bytes. */
-    dst[0] = src[0]; dst[1] = src[1]; dst[2] = src[2];
-    dst += 3;
+  for (size_t i = 0; i < width * height * 4; i += 4) {
+    out[i] = pixels[i];
+    out[i + 1] = pixels[i + 1];
+    out[i + 2] = pixels[i + 2];
+    out[i + 3] = 255;
   }
   CGContextRelease(ctx);
   CGColorSpaceRelease(space);
@@ -573,22 +567,22 @@ CAMLprim value logseq_pdf_render_ppm(value doc_v, value page_v, value scale_v) {
   pdfium.bitmap_fill(bitmap, 0, 0, (int)width, (int)height, 0xffffffffUL);
   pdfium.render(bitmap, page, 0, 0, (int)width, (int)height, 0, 1);
   unsigned char *pixels = (unsigned char *)pdfium.bitmap_buffer(bitmap);
-  size_t rgb_len = width * height * 3;
-  char header[64];
-  int header_len = snprintf(header, sizeof(header), "P6\n%zu %zu\n255\n", width, height);
-  bytes_v = caml_alloc_string((mlsize_t)(header_len + rgb_len));
+  bytes_v = caml_alloc_string((mlsize_t)(width * height * 4));
   unsigned char *out = (unsigned char *)Bytes_val(bytes_v);
-  memcpy(out, header, (size_t)header_len);
-  unsigned char *dst = out + header_len;
-  for (size_t i = 0; i < width * height; i++) {
-    unsigned char *src = pixels + i * 4;
-    dst[0] = src[2]; dst[1] = src[1]; dst[2] = src[0];
-    dst += 3;
+  for (size_t i = 0; i < width * height * 4; i += 4) {
+    out[i] = pixels[i + 2];
+    out[i + 1] = pixels[i + 1];
+    out[i + 2] = pixels[i];
+    out[i + 3] = 255;
   }
   pdfium.bitmap_destroy(bitmap);
   pdfium.close_page(page);
 #endif
-  CAMLreturn(bytes_v);
+  result = caml_alloc_tuple(3);
+  Store_field(result, 0, Val_long(width));
+  Store_field(result, 1, Val_long(height));
+  Store_field(result, 2, bytes_v);
+  CAMLreturn(result);
 }
 
 static void json_escape_append(char **cursor, size_t *remaining, const char *text) {

@@ -1178,17 +1178,18 @@ let page_area ~scope (p : Model.page) : t =
     let st = page_state context p in
     (* cljs db-properties-cp is a child of the title .ls-block only
        while the title isn't collapsed *)
+    let title_collapsed (collapse : Editor_state.collapse_view) =
+      (* Preview titles have no disclosure control. *)
+      scope <> "preview"
+      && not (Editor_state.String_set.mem uuid collapse.cv_expanded)
+      && (Editor_state.String_set.mem uuid collapse.cv_collapsed
+          || p.Model.page_is_tag || p.Model.page_is_property)
+    in
       Lui_elements.mount context ?parent (reactive
+         ~equal:(fun a b -> title_collapsed a = title_collapsed b)
          (fun (collapse : Editor_state.collapse_view) ->
           reactive (fun (d : S.area_data) ->
-            let title_collapsed =
-              (* Preview titles have no disclosure control. *)
-              scope <> "preview"
-              && not (Editor_state.String_set.mem uuid collapse.cv_expanded)
-              && (Editor_state.String_set.mem uuid collapse.cv_collapsed
-                  || p.Model.page_is_tag || p.Model.page_is_property)
-            in
-            if title_collapsed then column ~gap:0 []
+            if title_collapsed collapse then column ~gap:0 []
             else if
               (not p.Model.page_is_tag)
               && (not p.Model.page_is_property)

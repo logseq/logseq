@@ -4,7 +4,9 @@ let transform f s = Utf8.of_string_lossy s |> f |> Utf8.to_string
 let nfc = transform (Normalize.apply NFC)
 let nfkc = transform (Normalize.apply NFKC)
 let nfd = transform (Normalize.apply NFD)
-let lowercase = transform Case.lowercase
+let lowercase s =
+  if String.for_all (fun c -> Char.code c < 0x80) s then String.lowercase_ascii s
+  else transform Case.lowercase s
 let uppercase = transform Case.uppercase
 let trim = transform (Space.trim Ecmascript)
 let triml = transform (Space.trim ~side:`Left Ecmascript)

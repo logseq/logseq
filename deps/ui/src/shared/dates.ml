@@ -47,9 +47,24 @@ let shift_year (t : t) (delta : int) : t =
   let f = fields t in
   Ui_services.time_of_fields { f with year = f.year + delta }
 
-(* new Date(y, m, 0).getDate() — the last day of month m (1-12). *)
+let is_leap_year y = (y mod 4 = 0 && y mod 100 <> 0) || y mod 400 = 0
+
 let days_in_month ~y ~m =
-  (fields (make ~year:y ~month:(m + 1) ~day:0 ())).day
+  match m with
+  | 1 | 3 | 5 | 7 | 8 | 10 | 12 -> 31
+  | 4 | 6 | 9 | 11 -> 30
+  | 2 -> if is_leap_year y then 29 else 28
+  | _ -> invalid_arg "Calendar month must be between one and twelve"
+
+(* Gregorian 0001-01-01 was Monday. Calendar geometry must not depend on
+   the host time zone or the range supported by mktime. *)
+let weekday ~year ~month ~day =
+  let y = year - 1 in
+  let prior_years = y * 365 + y / 4 - y / 100 + y / 400 in
+  let rec add_months m n =
+    if m = month then n else add_months (m + 1) (n + days_in_month ~y:year ~m)
+  in
+  add_months 1 (prior_years + day) mod 7
 
 (* Local date/time input has identical validation and timezone semantics on every host. *)
 let parse_local_datetime s =
@@ -90,25 +105,34 @@ let weekday_offset ~week_starts_on weekday =
   (weekday-week_starts_on+7) mod 7
 
 let calendar_navigate ~week_starts_on ~year ~month ~day ~key ~shift =
-  let date = make ~year ~month ~day () in
+  let month_at delta =
+    let index = year * 12 + month - 1 + delta in
+    index / 12, index mod 12 + 1
+  in
   let month_step delta =
-    let target = fields (make ~year ~month:(month + delta) ~day:1 ()) in
-    make ~year:target.year ~month:target.month
-      ~day:(min day (days_in_month ~y:target.year ~m:target.month)) ()
+    let y, m = month_at delta in
+    y, m, min day (days_in_month ~y ~m)
   in
-  let target = match key with
-    | "ArrowLeft" -> shift_day date (-1)
-    | "ArrowRight" -> shift_day date 1
-    | "ArrowUp" -> shift_day date (-7)
-    | "ArrowDown" -> shift_day date 7
-    | "Home" -> shift_day date (-(weekday_offset ~week_starts_on (fields date).wday))
-    | "End" -> shift_day date (6 - weekday_offset ~week_starts_on (fields date).wday)
-    | "PageUp" -> month_step (if shift then -12 else -1)
-    | "PageDown" -> month_step (if shift then 12 else 1)
-    | _ -> invalid_arg "Unsupported calendar navigation key"
+  let day_step delta =
+    let d = day + delta in
+    let days = days_in_month ~y:year ~m:month in
+    if d < 1 then
+      let y, m = month_at (-1) in y, m, days_in_month ~y ~m + d
+    else if d > days then
+      let y, m = month_at 1 in y, m, d - days
+    else year, month, d
   in
-  let f = fields target in
-  f.year, f.month, f.day
+  let offset () = weekday_offset ~week_starts_on (weekday ~year ~month ~day) in
+  match key with
+  | "ArrowLeft" -> day_step (-1)
+  | "ArrowRight" -> day_step 1
+  | "ArrowUp" -> day_step (-7)
+  | "ArrowDown" -> day_step 7
+  | "Home" -> day_step (-(offset ()))
+  | "End" -> day_step (6 - offset ())
+  | "PageUp" -> month_step (if shift then -12 else -1)
+  | "PageDown" -> month_step (if shift then 12 else 1)
+  | _ -> invalid_arg "Unsupported calendar navigation key"
 
 let month_keys =
   [| "format.month/january"; "format.month/february"; "format.month/march";

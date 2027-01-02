@@ -242,6 +242,7 @@ let collect_uuids view acc =
 let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } -> (
+      if built_in then V.clear_resource_watch inst else V.clear_catalog_watch inst;
       let state = V.get inst in
       let src = Option.value source ~default:state.V.qsrc in
       let page_title =
@@ -287,7 +288,22 @@ let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
                   ~f:(fun snap ->
                     if V.fetch_fresh inst gen then
                       match Db.snapshot_value snap key with
-                      | Some v -> finish ?results:(W.get v "function-macros") (decode_state v)
+                      | Some v ->
+                          (* The query snapshot supplies membership dependencies in
+                             place of a view catalog. Row watches alone miss new hits. *)
+                          let keys, watch_all = Wr.snapshot_slot_watch snap key in
+                          (* A transform can filter on attributes outside the query clauses. *)
+                          let all = watch_all || Option.is_some (W.get spec "result-transform-edn") in
+                          if built_in then V.set_resource_watch inst keys (all || W.get v "error" <> None)
+                          else if keys <> [] && W.get v "error" = None then begin
+                            let entity uuid = W.Array [W.kw "entity"; W.Uuid uuid] in
+                            let keys = Hashtbl.fold (fun uuid _ acc -> entity uuid :: acc)
+                              state.V.ref_titles (entity block_uuid :: keys) in
+                            let keys = if state.V.query_block_uuid = "" then keys
+                              else entity state.V.query_block_uuid :: keys in
+                            V.set_catalog_watch inst keys all
+                          end;
+                          finish ?results:(W.get v "function-macros") (decode_state v)
                       | None -> finish (query_error (I.t "query/error")))
                   [ Db.resource_query spec ]
             | Ok _ -> assert false

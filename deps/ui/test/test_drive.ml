@@ -3277,6 +3277,12 @@ let test_journal_reference_remount () =
     let* () = Properties_state.prime_tree_areas ~current:(fun () -> true) [embed] in
     check "Embedded journal children are primed before they first appear"
       (!areas = [W.Uuid sdk_u1]);
+    let background = {(block "pending-area") with block_db_collapsable=true} in
+    Properties_state.prime_tree_in_background [background];
+    Properties_state.refresh_affected [Subs_state.watch_key_uuid "entity" "other-note"];
+    let* () = (edit_flow_host ()).wait_ms 110 in
+    check "Unrelated edits preserve scheduled property prefetches"
+      (!areas = [W.Uuid "pending-area"]);
     let linked = W.Uuid sdk_u1 in
     let* unsaved = Views_view.prepare ~route:Model.Journals ~current:(fun () -> true) ~owner:linked ~kind in
     check "A journal prepares backlinks without starting default view creation"
@@ -3328,6 +3334,60 @@ let test_journal_reference_remount () =
   |> Js.Promise.then_ (fun () -> cleanup (); Js.Promise.resolve ())
   |> Js.Promise.catch (fun _ -> cleanup (); operation)
 
+let test_workspace_title_batch () =
+  let open Promise_ext in
+  let repo = "logseq_db_title_batch" in
+  let state = Layout_state.get () in
+  let previous_repo = state.repo and worker = !Runtime.worker and schedule = !Runtime.schedule_flush in
+  state.repo <- Some repo;
+  let queued = Queue.create () and calls = ref [] in
+  let drain () = while not (Queue.is_empty queued) do Queue.take queued () done in
+  Runtime.schedule_flush := (fun f -> Queue.add f queued);
+  let first = "ab000000-0000-4000-8000-000000000001"
+  and second = "ab000000-0000-4000-8000-000000000002" in
+  let row ref_ =
+    let title = if ref_ = W.Array [W.kw "block/uuid"; W.Uuid first] then "First" else "Second" in
+    W.Map [W.kw "block/title", W.String title] in
+  ignore (Fake_worker.install (fun name args ->
+    calls := name :: !calls;
+    match name, args with
+    | "thread-api/pull-many", [_; _; W.Array refs] -> W.Array (List.map row refs)
+    | "thread-api/pull", [_; _; ref_] -> row ref_
+    | _ -> W.Nil));
+  let title uuid = Pane_content.payload_title None (Layout_model.Page uuid) in
+  let operation =
+    let installed = Option.get !Runtime.worker in
+    let request () =
+      List.iter (fun uuid -> ignore (title uuid)) [first; second; first];
+      drain ();
+      (edit_flow_host ()).wait_ms 0 in
+    Runtime.worker := Some { installed with invoke_fn = (fun _ _ ->
+      Js.Promise.reject (Failure "title batch rejected")) };
+    let* () = request () in
+    Runtime.worker := Some installed;
+    let* () = request () in
+    drain ();
+    check "Restored tabs retry a failed batch together and keep their own titles"
+      (title first = "First" && title second = "Second" && !calls = ["thread-api/pull-many"]);
+    Render_inline.invalidate_pull_uuids [first];
+    ignore (title first);
+    ignore (title second);
+    drain ();
+    let* () = (edit_flow_host ()).wait_ms 0 in
+    drain ();
+    check "Only the invalidated workspace title is fetched again"
+      (title first = "First" && !calls = ["thread-api/pull"; "thread-api/pull-many"]);
+    Js.Promise.resolve ()
+  in
+  let cleanup () =
+    state.repo <- previous_repo;
+    Runtime.schedule_flush := schedule;
+    Runtime.worker := worker;
+    Hashtbl.remove Render_inline.pull_caches repo in
+  operation
+  |> Js.Promise.then_ (fun () -> cleanup (); Js.Promise.resolve ())
+  |> Js.Promise.catch (fun _ -> cleanup (); operation)
+
 let test_missing_name_refs () =
   let open Promise_ext in
   let repo = "logseq_db_missing_name_refs" in
@@ -3358,6 +3418,12 @@ let test_missing_name_refs () =
     let cached = resolve "missing" in
     check "a cached name supplies its UUID immediately on remount"
       (Signal.get_state cached = sdk_page_u && !pulls = 2);
+    Render_inline.invalidate_pull_uuids [sdk_page_u];
+    let state = resolve "Missing" in
+    let* () = Js.Promise.resolve () in
+    ignore (Lui_app.flush session.S.app);
+    check "invalidating a resolved name drops its cached UUID"
+      (!pulls = 3 && Signal.get (Signal.value state) = sdk_page_u);
     result := W.Nil;
     ignore (resolve "Late");
     Render_inline.invalidate_pull_uuids [];
@@ -3367,7 +3433,7 @@ let test_missing_name_refs () =
     let* () = Js.Promise.resolve () in
     ignore (Lui_app.flush session.S.app);
     check "a late miss cannot hide a new name after a graph change"
-      (!pulls = 4 && Signal.get (Signal.value state) = sdk_page_u);
+      (!pulls = 5 && Signal.get (Signal.value state) = sdk_page_u);
     Js.Promise.resolve ()
   in
   let cleanup () =
@@ -4129,6 +4195,7 @@ let run ~finish =
                                (fun () -> finish (); Js.Promise.resolve ())
                                (Js.Promise.then_
                                   (fun () -> test_title_refs_class_identity ()
+                                     |> Js.Promise.then_ test_workspace_title_batch
                                      |> Js.Promise.then_ test_missing_name_refs
                                      |> Js.Promise.then_ test_journal_reference_remount)
                                   (Js.Promise.then_

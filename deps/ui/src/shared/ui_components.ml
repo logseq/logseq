@@ -1421,15 +1421,6 @@ type calendar_value = {
   minutes : int;
 }
 
-let civil_is_leap_year y = (y mod 4 = 0 && y mod 100 <> 0) || y mod 400 = 0
-
-let civil_days_in_month ~y ~m =
-  match m with
-  | 1 | 3 | 5 | 7 | 8 | 10 | 12 -> 31
-  | 4 | 6 | 9 | 11 -> 30
-  | 2 -> if civil_is_leap_year y then 29 else 28
-  | _ -> 0
-
 let calendar_year_in_bounds ?min_year ?max_year y =
   (match min_year with Some min_y -> y >= min_y | None -> true)
   && (match max_year with Some max_y -> y <= max_y | None -> true)
@@ -1465,7 +1456,7 @@ let parse_calendar_input raw =
   if date_shape && len = 10 then
     match parse_ascii_digits s 0 4, parse_ascii_digits s 5 2, parse_ascii_digits s 8 2 with
     | Some y, Some m, Some d
-      when m >= 1 && m <= 12 && d >= 1 && d <= civil_days_in_month ~y ~m ->
+      when m >= 1 && m <= 12 && d >= 1 && d <= Dates.days_in_month ~y ~m ->
         Some (`Date (y, m, d))
     | _ -> None
   else if date_shape && local_time_shape then
@@ -1476,7 +1467,7 @@ let parse_calendar_input raw =
       parse_ascii_digits s 11 2, parse_ascii_digits s 14 2, sec, ms
     with
     | Some y, Some m, Some d, Some hours, Some minutes, Some seconds, Some _ms
-      when m >= 1 && m <= 12 && d >= 1 && d <= civil_days_in_month ~y ~m
+      when m >= 1 && m <= 12 && d >= 1 && d <= Dates.days_in_month ~y ~m
            && hours >= 0 && hours < 24 && minutes >= 0 && minutes < 60
            && seconds >= 0 && seconds < 60 ->
         Some (`Datetime (y, m, d, hours, minutes))
@@ -1540,12 +1531,12 @@ let calendar_grid_bounded ?min_year ?max_year ~week_starts_on ~month_label ~day_
          ~on_press:(fun _ -> if not disabled then on_pick y m d)
          [])
   in
-  let days = civil_days_in_month ~y:year ~m:month in
+  let days = Dates.days_in_month ~y:year ~m:month in
   let lead = Dates.weekday_offset ~week_starts_on
-      (Dates.fields (Dates.make ~year ~month ~day:1 ())).wday in
+      (Dates.weekday ~year ~month ~day:1) in
   let py, pm = if month = 1 then (year - 1, 12) else (year, month - 1) in
   let ny, nm = if month = 12 then (year + 1, 1) else (year, month + 1) in
-  let pdays = civil_days_in_month ~y:py ~m:pm in
+  let pdays = Dates.days_in_month ~y:py ~m:pm in
   column ~key:"grid" ~gap:4 ~width:276
     ~data_attrs:["role","grid";"aria-label",month_label ~year ~month;
                  "aria-multiselectable","false"]
@@ -1589,7 +1580,7 @@ let calendar_nav_button ~id ~label ~icon ~autofocus ~on_press =
   calendar_nav_button_el ~id ~label ~icon ~autofocus ~on_press ()
 
 let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
-    ?(preserve_time_on_date_submit=false) ?min_year ?max_year ?on_clear
+    ~inline ~selection ?min_year ?max_year ?on_clear
     ?register_flush ~week_starts_on ~month_label ~day_label ~translate ~on_pick () : t =
  Lui_elements.scoped (fun context ->
   let in_bounds y = calendar_year_in_bounds ?min_year ?max_year y in
@@ -1610,7 +1601,7 @@ let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
   let initial_time = Printf.sprintf "%02d:%02d" initial.hours initial.minutes in
   let time = Signal.state context.Lui_ui.ui_scheduler initial_time in
   let buffer = Signal.state context.Lui_ui.ui_scheduler "" in
-  let committed : calendar_value option ref = ref None in
+  let committed = ref None in
   let clean_time = ref initial_time in
   let time_dirty = ref false in
   let selected_date = ref (initial.year, initial.month, initial.day) in
@@ -1618,7 +1609,7 @@ let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
     if in_bounds y && m >= 1 && m <= 12 then begin
       let _, _, d = Signal.get_state date in
       Signal.set day_focused false;
-      Signal.set date (y, m, min d (civil_days_in_month ~y ~m))
+      Signal.set date (y, m, min d (Dates.days_in_month ~y ~m))
     end
   in
   let shift_month y m delta =
@@ -1648,9 +1639,9 @@ let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
       | _ -> None
     else None
   in
-  let commit ~select_date (value : calendar_value) =
+  let commit ?instant ~select_date (value : calendar_value) =
     if in_bounds value.year && value.month >= 1 && value.month <= 12
-       && value.day >= 1 && value.day <= civil_days_in_month ~y:value.year ~m:value.month
+       && value.day >= 1 && value.day <= Dates.days_in_month ~y:value.year ~m:value.month
        && value.hours >= 0 && value.hours < 24 && value.minutes >= 0 && value.minutes < 60
     then begin
       if select_date then begin
@@ -1664,6 +1655,7 @@ let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
         clean_time := value_time;
         time_dirty := false
       end;
+      let value = selection instant value in
       if !committed <> Some value then begin
         committed := Some value;
         on_pick value
@@ -1692,9 +1684,16 @@ let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
     end
   in
   let submit () =
-    match parse_calendar_input (Signal.get_state buffer) with
+    let input = String.trim (Signal.get_state buffer) in
+    if datetime && not inline then
+      Option.iter (fun instant ->
+        let f = Dates.fields instant in
+        commit ~instant ~select_date:true
+          { year = f.year; month = f.month; day = f.day; hours = f.hours; minutes = f.minutes })
+        (Dates.parse input)
+    else match parse_calendar_input input with
     | Some (`Date (y, m, d)) when in_bounds y ->
-        if datetime && preserve_time_on_date_submit then
+        if datetime then
           pick ~select_date:true y m d
         else
           publish ~select_date:true y m d 0 0
@@ -1715,7 +1714,7 @@ let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
                     ~icon:(`app "trash") ~on_press:(fun _ ->
                       reset_selection ();
                       clear ())) on_clear)
-                ~previous:(calendar_nav_button_el ~id:"calendar-prev" ~autofocus:(not initial_focus_day)
+                ~previous:(calendar_nav_button_el ~id:"calendar-prev" ~autofocus:(not inline && not initial_focus_day)
                     ~disabled:(reactive (fun d -> not (can_move (-1) d)) (Signal.value date))
                     ~label:(translate "editor.date-picker/previous-month")
                     ~icon:(`app "chevron-left") ~on_press:(fun _ -> move (-1)) ())
@@ -1812,7 +1811,7 @@ let civil_calendar ?initial ?(datetime=false) ?(initial_focus_day=false)
     ?min_year ?max_year ?on_clear ?register_flush ~week_starts_on ~month_label
     ~day_label ~translate ~on_pick () : t =
   calendar_core ?initial ~datetime ~initial_focus_day
-    ~preserve_time_on_date_submit:true ?min_year ?max_year ?on_clear
+    ~inline:true ~selection:(fun _ value -> value) ?min_year ?max_year ?on_clear
     ?register_flush ~week_starts_on ~month_label ~day_label ~translate
     ~on_pick ()
 
@@ -1827,12 +1826,13 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
       initial
   in
   calendar_core ?initial ~datetime ~initial_focus_day
-    ~preserve_time_on_date_submit:false ?on_clear ?register_flush
+    ~inline:false ?on_clear ?register_flush
     ~week_starts_on ~month_label ~day_label ~translate
-    ~on_pick:(fun v ->
-      on_pick
-        (Dates.make ~year:v.year ~month:v.month ~day:v.day
-           ~hours:v.hours ~minutes:v.minutes ()))
-    ()
+    ~selection:(fun instant v ->
+      match instant with
+      | Some ms -> ms
+      | None -> Dates.make ~year:v.year ~month:v.month ~day:v.day
+                  ~hours:v.hours ~minutes:v.minutes ())
+    ~on_pick ()
 
 let date_picker ~week_starts_on ~month_label ~day_label ~translate ~on_pick = calendar ~week_starts_on ~month_label ~day_label ~translate ~on_pick ()
