@@ -472,6 +472,148 @@ let split_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value state_px)
 
+let zoomed_canvas_controls_probe application scheduler =
+  let scope = Signal.scope "plugin-zoomed-controls-probe" in
+  let context = Lui_ui.context application scope in
+  let sized_text size content =
+    Plugin_ui.Text
+      { content;
+        style = { size = Some size; weight = None; line_height = Some 20.; color = None; mono = false; align = None } }
+  in
+  let make_canvas ~split_width ~split_fraction ~pop_content () =
+    Plugin_ui.Canvas
+      { children =
+          [| Plugin_ui.Canvas_node
+               { key = "split-px"; x = 0.; y = 0.; measure = false;
+                 child =
+                   Plugin_ui.Split
+                     { sizing = Plugin_ui.Split_first_width split_width; gap = 6; label = Some "ZoomPx";
+                       first = sized_text 14. "L"; second = sized_text 14. "R"; on_resize = Some 91 } }
+           ; Plugin_ui.Canvas_node
+               { key = "split-frac"; x = 0.; y = 40.; measure = false;
+                 child =
+                   Plugin_ui.Split
+                     { sizing = Plugin_ui.Split_fraction split_fraction; gap = 4; label = Some "ZoomFrac";
+                       first = sized_text 14. "FL"; second = sized_text 14. "FR"; on_resize = Some 92 } }
+           ; Plugin_ui.Canvas_node
+               { key = "pop"; x = 0.; y = 80.; measure = false;
+                 child =
+                   Plugin_ui.Popover
+                     { open_ = true; side = Plugin_ui.Popover_below; align = Plugin_ui.Popover_start; offset = 4.;
+                       trigger = sized_text 16. "Trigger";
+                       content = pop_content;
+                       on_dismiss = 93 } } |];
+        background = None; offset_x = 0.; offset_y = 0.; scale = 2.;
+        pan_enabled = false; zoom_enabled = false; cursor = None;
+        on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+  in
+  let initial = make_canvas ~split_width:240 ~split_fraction:0.4 ~pop_content:(sized_text 16. "Body-1") () in
+  let state = Signal.state scheduler initial in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let find_split label =
+    collect_kind Lui_protocol.Split root []
+    |> List.find (fun id ->
+         prop_of id Lui_protocol.AccessibilityLabel = Some (Lui_protocol.StringValue label))
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  (* Regression 2: zoomed canvas scales Split_first_width in lens and unscales resize callback *)
+  let split_px_id = find_split "ZoomPx" in
+  let split_frac_id = find_split "ZoomFrac" in
+  check "zoomed canvas scales initial Split_first_width and gap by 2x"
+    (prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 480.)
+     && prop_of split_px_id Lui_protocol.Gap = Some (Lui_protocol.IntValue 12));
+  check "zoomed canvas leaves Split_fraction unscaled"
+    (prop_of split_frac_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.4));
+  (* Regression 3: zoomed canvas scales Popover body alongside trigger and offset *)
+  let popover_id =
+    match collect_kind Lui_protocol.Popover root [] with
+    | [id] -> id
+    | _ -> failwith "zoomed controls probe: expected one Popover"
+  in
+  check "zoomed canvas scales popover anchor offset"
+    (prop_of popover_id Lui_protocol.AnchorOffset = Some (Lui_protocol.FloatValue 8.));
+  let pop_body_text_id =
+    match collect_kind Lui_protocol.Text popover_id [] with
+    | [id] -> id
+    | _ -> failwith "zoomed controls probe: expected one Text inside Popover"
+  in
+  let trigger_text_id =
+    collect_kind Lui_protocol.Text root []
+    |> List.find (fun id -> prop_of id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Trigger"))
+  in
+  check "zoomed canvas scales both trigger and popover body font size to 32px"
+    (prop_of trigger_text_id Lui_protocol.FontSize = Some (Lui_protocol.StringValue "32px")
+     && prop_of pop_body_text_id Lui_protocol.FontSize = Some (Lui_protocol.StringValue "32px")
+     && prop_of pop_body_text_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Body-1"));
+  (* Live updates while mounted at 2x zoom *)
+  Signal.set state (make_canvas ~split_width:300 ~split_fraction:0.6 ~pop_content:(sized_text 16. "Body-2") ());
+  ignore (Lui_runtime.flush application);
+  check "zoomed canvas live update scales updated Split_first_width to 600 and preserves node"
+    (find_split "ZoomPx" = split_px_id
+     && prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 600.)
+     && prop_of split_frac_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.6));
+  check "zoomed canvas live popover body text update preserves scaled font size and node identity"
+    (collect_kind Lui_protocol.Text popover_id [] = [pop_body_text_id]
+     && prop_of pop_body_text_id Lui_protocol.FontSize = Some (Lui_protocol.StringValue "32px")
+     && prop_of pop_body_text_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Body-2"));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_px_id, 640.)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_frac_id, 0.7)));
+  ignore (Lui_runtime.flush application);
+  check "zoomed canvas split resize converts rendered firstWidth back to canvas units and keeps fraction"
+    (List.rev !dispatched
+     = [ 91, Json.Object ["firstWidth", Json.Number 320.]
+       ; 92, Json.Object ["fraction", Json.Number 0.7] ]);
+  (* Structural update to popover body at 2x zoom, including nested Split_first_width *)
+  dispatched := [];
+  let nested_body =
+    Plugin_ui.Split
+      { sizing = Plugin_ui.Split_first_width 100; gap = 4; label = Some "PopSplit";
+        first = sized_text 20. "NestedLeft"; second = sized_text 14. "NestedRight";
+        on_resize = Some 94 }
+  in
+  Signal.set state (make_canvas ~split_width:300 ~split_fraction:0.6 ~pop_content:nested_body ());
+  ignore (Lui_runtime.flush application);
+  check "structural popover body update preserves popover node and scales nested split & text"
+    (collect_kind Lui_protocol.Popover root [] = [popover_id]);
+  let nested_split_id =
+    match collect_kind Lui_protocol.Split popover_id [] with
+    | [id] -> id
+    | _ -> failwith "zoomed controls probe: expected nested Split inside Popover"
+  in
+  let nested_texts = List.rev (collect_kind Lui_protocol.Text popover_id []) in
+  check "nested split and text inside zoomed popover body receive 2x scale"
+    (prop_of nested_split_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 200.)
+     && prop_of nested_split_id Lui_protocol.Gap = Some (Lui_protocol.IntValue 8)
+     && List.length nested_texts = 2
+     && prop_of (List.nth nested_texts 0) Lui_protocol.FontSize = Some (Lui_protocol.StringValue "40px")
+     && prop_of (List.nth nested_texts 1) Lui_protocol.FontSize = Some (Lui_protocol.StringValue "28px"));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (nested_split_id, 260.)));
+  ignore (Lui_runtime.flush application);
+  check "nested split inside zoomed popover unscales resize width back to canvas units"
+    (!dispatched = [94, Json.Object ["firstWidth", Json.Number 130.]]);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
 let controls_broker_probe () =
   let broker = Plugin_broker.create () in
   let id = success (plugin_id "controls-broker-probe") in
@@ -1043,6 +1185,7 @@ let run path =
   select_probe application scheduler;
   popover_probe application scheduler;
   split_probe application scheduler;
+  zoomed_canvas_controls_probe application scheduler;
   controls_broker_probe ();
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;

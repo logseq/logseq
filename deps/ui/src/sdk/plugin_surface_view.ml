@@ -155,18 +155,28 @@ let popover_align_name (align : Plugin_ui.popover_align) =
   | Popover_center -> "center"
   | Popover_end -> "end"
 
+let scaled_px zoom n =
+  if zoom = 1. then n
+  else max 0 (int_of_float (Float.floor ((float_of_int n *. zoom) +. 0.5)))
+
+let scale_split_sizing zoom (sizing : Plugin_ui.split_sizing) : Plugin_ui.split_sizing =
+  match sizing with
+  | Plugin_ui.Split_fraction _ as s -> s
+  | Split_first_width width -> Split_first_width (scaled_px zoom width)
+
 let lui_split_sizing (sizing : Plugin_ui.split_sizing) : Lui_elements.split_sizing =
   match sizing with
   | Plugin_ui.Split_fraction value -> Fraction value
   | Split_first_width width -> First_width (float_of_int width)
 
-let split_resize_args (sizing : Plugin_ui.split_sizing) next =
+let split_resize_args ?(zoom = 1.) (sizing : Plugin_ui.split_sizing) next =
   match sizing with
   | Plugin_ui.Split_fraction _ ->
       let clamped = Float.max 0.05 (Float.min 0.95 next) in
       Json.Object [ "fraction", Json.Number clamped ]
   | Plugin_ui.Split_first_width _ ->
-      let clamped = max 40 (min 4096 (int_of_float (Float.round next))) in
+      let logical = if zoom > 0. && zoom <> 1. then next /. zoom else next in
+      let clamped = max 40 (min 4096 (int_of_float (Float.round logical))) in
       Json.Object [ "firstWidth", Json.Number (float_of_int clamped) ]
 
 let select_display_text (options : Plugin_ui.select_option array) = function
@@ -827,10 +837,6 @@ let canvas_node_position_axis tree path key axis fallback =
       | _ -> fallback)
   | _ -> fallback
 
-let scaled_px zoom n =
-  if zoom = 1. then n
-  else max 0 (int_of_float (Float.floor ((float_of_int n *. zoom) +. 0.5)))
-
 (* The native backend has no subtree affine transform. Because the plugin
    vocabulary is closed data, canvas zoom is instead applied as geometry:
    positions, vector commands, stroke widths, text sizes and declarative
@@ -871,10 +877,7 @@ let rec scale_node zoom node =
     | Split split ->
         Split
           { split with
-            sizing =
-              (match split.sizing with
-               | Split_fraction _ as s -> s
-               | Split_first_width width -> Split_first_width (scaled_px zoom width))
+            sizing = scale_split_sizing zoom split.sizing
           ; gap = scaled_px zoom split.gap
           ; first = scale_node zoom split.first
           ; second = scale_node zoom split.second }
@@ -1309,11 +1312,14 @@ let render_navigation ?(sidebar = false) dispatch nav =
   Ui_navigation.view ~sidebar ~nav ~on_select ?on_close ?on_reorder ~on_action
     ~close_label:(I18n.t "ui/close-tab") ()
 
-let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
+let rec render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s path node =
   let open Plugin_ui in
+  let recurse ?(zoom = zoom) child_path child =
+    render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch tree_s child_path child
+  in
   let render_children children =
     if not sidebar || path <> [] then
-      List.mapi (fun index child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
+      List.mapi (fun index child -> recurse (path @ [Child_index index]) child)
         (Array.to_list children)
     else
       let items = function
@@ -1327,7 +1333,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
          ~key:fst ~cmp:compare ~mount:(fun entry ->
            scoped (fun context ->
              let child = Logseq_el.own context (Signal.map snd entry) in
-             render_signaled ?navigation_deadline ~sidebar:true dispatch child [] (Signal.get child)))]
+             render_signaled_at ?navigation_deadline ~sidebar:true ~zoom dispatch child [] (Signal.get child)))]
   in
   let fire extract args =
     match slot_at (Signal.get tree_s) path extract with
@@ -1368,7 +1374,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
           (render_button ~sidebar ?navigate ?autofocus ~label ~variant ~icon
             ~on_press:(fun () ->
               fire (function Button button -> Some button.on_press | _ -> None) Json.Null)
-            (List.mapi (fun index child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child)
+            (List.mapi (fun index child -> recurse (path @ [Child_index index]) child)
                (Array.to_list children))) in
       scoped (fun ctx ->
         let current = Logseq_el.own ctx (Signal.map (fun tree ->
@@ -1506,7 +1512,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
         else box children
       in
       container
-        [ render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) trigger
+        [ recurse (path @ [Child_index 0]) trigger
         ; if_
             ~test:(reactive (fun tree ->
               match at_path tree path with
@@ -1521,13 +1527,15 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                [ keyed
                    ~source:(reactive (fun tree ->
                      match at_path tree path with
-                     | Some (Popover current) -> [ fingerprint_string current.content, current.content ]
+                     | Some (Popover current) ->
+                         let scaled = scale_node zoom current.content in
+                         [ fingerprint_string scaled, scaled ]
                      | _ -> [ fingerprint_string content, content ]) tree_s)
                    ~key:fst
                    ~cmp:String.compare
                    ~mount:(fun entry ->
                      let _, node = Signal.get entry in
-                     render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 1]) node) ]) ]
+                     recurse (path @ [Child_index 1]) node) ]) ]
   | Split { sizing; gap; label; first; second; on_resize } ->
       let on_resize =
         match on_resize with
@@ -1540,17 +1548,17 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                     match current.on_resize with
                     | None -> ()
                     | Some slot ->
-                        dispatch ~slot ~args:(split_resize_args current.sizing next))
+                        dispatch ~slot ~args:(split_resize_args ~zoom current.sizing next))
                 | _ -> ())
       in
       split ~gap ~grow:1. ~min_width:0 ~min_height:0 ?label:(non_empty_label label)
         ~sizing:(reactive (fun tree ->
           match at_path tree path with
-          | Some (Split current) -> lui_split_sizing current.sizing
+          | Some (Split current) -> lui_split_sizing (scale_split_sizing zoom current.sizing)
           | _ -> lui_split_sizing sizing) tree_s)
         ?on_resize
-        (render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) first)
-        (render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 1]) second)
+        (recurse (path @ [Child_index 0]) first)
+        (recurse (path @ [Child_index 1]) second)
   | Link { label; url_target } when sidebar ->
       Ui_components.with_props [Ui_components.Prop.font_size "0.8125rem";
         Ui_components.Prop.hover_background Ui_navigation.hover;
@@ -1582,7 +1590,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
       overlay ~alignment:(overlay_align_of alignment) ?grow ?min_width ?min_height
         (List.mapi
            (fun index child ->
-             let rendered = render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index index]) child in
+             let rendered = recurse (path @ [Child_index index]) child in
              if index = 0 then rendered
              else
                match child with
@@ -1590,7 +1598,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                | _ -> rendered)
            (Array.to_list children))
   | Aligned { child; _ } ->
-      render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child
+      recurse (path @ [Child_index 0]) child
   | Hoverable { child; opacity; _ } ->
       box
         ~opacity:(reactive (fun tree -> match at_path tree path with
@@ -1601,7 +1609,7 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
         ~on_pointer_leave:(fun () ->
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
-        [render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
+        [recurse (path @ [Child_index 0]) child]
   | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
       let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
       with_panel_shadow shadow
@@ -1637,7 +1645,9 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
         reactive (fun token ->
           list ~key:("viewport-" ^ string_of_int token) ~scroll_end_pin:(anchor = `End) ~grow:1. ~min_height:0
             [reactive ~equal:(fun a b -> fingerprint_string a = fingerprint_string b)
-               (fun node -> render_signaled ?navigation_deadline ~sidebar dispatch content [] node) content]) version)
+               (fun node ->
+                 render_signaled_at ?navigation_deadline ~sidebar ~zoom dispatch content [] (scale_node zoom node))
+               content]) version)
   | Scroll { child; orientation; viewport = None } ->
       let grow, min_width, min_height = flex_fill (sidebar || subtree_has_canvas child) in
       scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) ?grow ?min_width ?min_height
@@ -1878,8 +1888,8 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
                       in
                       positioned_canvas_node_signal ?on_frame key x_signal y_signal
                         (reactive
-                           (fun zoom ->
-                             render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
+                           (fun child_zoom ->
+                             recurse ~zoom:child_zoom (path @ [Canvas_key key]) (scale_node child_zoom child))
                            zoom_s))
                 | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
                     Lui_elements.scoped (fun child_ctx ->
@@ -1897,15 +1907,18 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
             canvas_container ?plugin_cursor ~key ~wheel_key:key ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered
         | None, None -> canvas_container ?plugin_cursor ~on_pointer_down ~on_pointer_move ~on_pointer_up ~on_pointer_cancel rendered)
   | Rich_text { runs } ->
-      render_inline_runs (render_signaled ?navigation_deadline ~sidebar dispatch tree_s path) runs
+      render_inline_runs (recurse path) runs
   | Drop_target target ->
-      render_drop_target (fun child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child) target
+      render_drop_target (fun child -> recurse (path @ [Child_index 0]) child) target
   | Drag_source source ->
-      render_drag_source dispatch (fun child -> render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child) source
+      render_drag_source dispatch (fun child -> recurse (path @ [Child_index 0]) child) source
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
       block_embed path uuid editable
+
+let render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
+  render_signaled_at ?navigation_deadline ~sidebar ~zoom:1. dispatch tree_s path node
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =

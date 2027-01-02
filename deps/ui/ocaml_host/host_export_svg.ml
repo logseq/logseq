@@ -133,9 +133,9 @@ let select_display_label (options : Plugin_ui.select_option array) value placeho
       | None -> placeholder, true)
   | None -> placeholder, true
 
-let rec measure node =
+let rec measure ?max_w node =
   match node with
-  | Navigation nav -> measure (navigation_text nav)
+  | Navigation nav -> measure ?max_w (navigation_text nav)
   | Text { content; style } -> text_dims content style
   | Button { label; children; _ } ->
       if Array.length children = 0 then
@@ -156,9 +156,9 @@ let rec measure node =
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
       let text = text_dims display style in
       { w = Float.max 120. (text.w +. 40.); h = 32. }
-  | Popover { trigger; _ } -> measure trigger
+  | Popover { trigger; _ } -> measure ?max_w trigger
   | Split { sizing; gap; first; second; _ } ->
-      let first_w, second_w, gap, height = split_layout ~sizing ~gap ~first ~second in
+      let first_w, second_w, gap, height = split_layout ?max_w ~sizing ~gap first second in
       { w = first_w +. gap +. second_w; h = height }
   | Link { label; _ } ->
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
@@ -183,11 +183,17 @@ let rec measure node =
   | Slider _ -> { w = 120.; h = 24. }
   | Overlay { children; _ } ->
       Array.fold_left
-        (fun acc child -> { w = Float.max acc.w (measure child).w; h = Float.max acc.h (measure child).h })
+        (fun acc child ->
+          let d = measure ?max_w child in
+          { w = Float.max acc.w d.w; h = Float.max acc.h d.h })
         { w = 0.; h = 0. } children
-  | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure child
-  | Column column -> measure_column_children column.gap column.padding (Array.to_list column.children)
-  | Row row -> measure_row_in row.gap row.padding (Array.to_list row.children)
+  | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure ?max_w child
+  | Column column ->
+      let raw = measure_column_children ?max_w column.gap column.padding (Array.to_list column.children) in
+      (match max_w with Some limit -> { raw with w = Float.min raw.w limit } | None -> raw)
+  | Row row ->
+      let raw = measure_row_in row.gap row.padding (Array.to_list row.children) in
+      (match max_w with Some limit -> { raw with w = Float.min raw.w limit } | None -> raw)
   | Grid grid ->
       let columns = max 1 grid.columns in
       let items = Array.to_list grid.children in
@@ -222,8 +228,8 @@ let rec measure node =
   | Block _ -> { w = 320.; h = 80. }
   | Canvas _ -> { w = 0.; h = 0. }
   | Rich_text _ -> { w = 240.; h = 20. }
-  | Drop_target target -> measure target.target_child
-  | Drag_source source -> measure source.source_child
+  | Drop_target target -> measure ?max_w target.target_child
+  | Drag_source source -> measure ?max_w source.source_child
 
 and measure_row_children gap children =
   let rec loop width height count = function
@@ -239,27 +245,45 @@ and measure_row_in gap padding children =
   let content = measure_row_children (float_of_int gap) children in
   add content { w = 2. *. float_of_int padding; h = 2. *. float_of_int padding }
 
-and measure_column_children gap padding children =
+and measure_column_children ?max_w gap padding children =
+  let child_max_w =
+    Option.map (fun limit -> Float.max 0. (limit -. (2. *. float_of_int padding))) max_w
+  in
   let rec loop width height count = function
     | [] ->
         { w = width +. (2. *. float_of_int padding);
           h = height +. (if count > 1 then float_of_int (count - 1) *. float_of_int gap else 0.)
               +. (2. *. float_of_int padding) }
     | child :: rest ->
-        let d = measure child in
+        let d = measure ?max_w:child_max_w child in
         loop (Float.max width d.w) (height +. d.h) (count + 1) rest
   in
   loop 0. 0. 0 children
 
-and split_layout ~sizing ~gap ~first ~second =
-  let first_d = measure first and second_d = measure second in
+and split_layout ?max_w ~sizing ~gap first second =
   let gap = float_of_int gap in
-  let first_w, second_w =
-    match sizing with
-    | Split_first_width width -> float_of_int width, second_d.w
-    | Split_fraction fraction ->
+  let first_w, second_w, first_d, second_d =
+    match sizing, max_w with
+    | Split_first_width width, None ->
+        let fw = float_of_int width in
+        let first_d = measure ~max_w:fw first and second_d = measure second in
+        fw, second_d.w, first_d, second_d
+    | Split_first_width width, Some limit ->
+        let avail = Float.max 0. (limit -. gap) in
+        let fw = Float.min (float_of_int width) avail in
+        let sw = Float.max 0. (avail -. fw) in
+        let first_d = measure ~max_w:fw first and second_d = measure ~max_w:sw second in
+        fw, sw, first_d, second_d
+    | Split_fraction fraction, Some limit ->
+        let avail = Float.max 0. (limit -. gap) in
+        let fw = avail *. fraction in
+        let sw = avail *. (1. -. fraction) in
+        let first_d = measure ~max_w:fw first and second_d = measure ~max_w:sw second in
+        fw, sw, first_d, second_d
+    | Split_fraction fraction, None ->
+        let first_d = measure first and second_d = measure second in
         let total = Float.max (first_d.w +. second_d.w) 1. in
-        total *. fraction, total *. (1. -. fraction)
+        total *. fraction, total *. (1. -. fraction), first_d, second_d
   in
   first_w, second_w, gap, Float.max first_d.h second_d.h
 
@@ -344,9 +368,36 @@ let scaled_path_commands factor commands =
 (* The declarative tree carries a provider token but no live child frames. *)
 exception Missing_layout_frames
 
-let rec render_node b x y node =
+type render_ctx = {
+  defs : Buffer.t;
+  mutable next_clip_id : int;
+  mutable overlays : (Buffer.t -> unit) list;
+}
+
+let add_clip ctx x y (d : dims) =
+  ctx.next_clip_id <- ctx.next_clip_id + 1;
+  let id = "clip-" ^ string_of_int ctx.next_clip_id in
+  Buffer.add_string ctx.defs "<clipPath";
+  Buffer.add_string ctx.defs (attr "id" id);
+  Buffer.add_string ctx.defs "><rect";
+  Buffer.add_string ctx.defs (attr "x" (num x));
+  Buffer.add_string ctx.defs (attr "y" (num y));
+  Buffer.add_string ctx.defs (attr "width" (num (Float.max 0. d.w)));
+  Buffer.add_string ctx.defs (attr "height" (num (Float.max 0. d.h)));
+  Buffer.add_string ctx.defs "/></clipPath>";
+  id
+
+let rec flush_overlays ctx b =
+  match List.rev ctx.overlays with
+  | [] -> ()
+  | pending ->
+      ctx.overlays <- [];
+      List.iter (fun paint -> paint b) pending;
+      flush_overlays ctx b
+
+let rec render_node ctx b ?max_w x y node =
   match node with
-  | Navigation nav -> render_node b x y (navigation_text nav)
+  | Navigation nav -> render_node ctx b ?max_w x y (navigation_text nav)
   | Text { content; style } -> render_text b x y content style
   | Button { label; variant; children; _ } ->
       let d = measure node in
@@ -367,7 +418,7 @@ let rec render_node b x y node =
       end else begin
         let content_width = (measure_row_children 4. (Array.to_list children)).w in
         let child_x = x +. 16. +. Float.max 0. ((d.w -. 32. -. content_width) /. 2.) in
-        ignore (render_row_items b child_x (y +. 8.) 4. (Array.to_list children))
+        ignore (render_row_items ctx b child_x (y +. 8.) 4. (Array.to_list children))
       end
   | Text_input { value; placeholder; _ } ->
       let d = measure node in
@@ -396,9 +447,11 @@ let rec render_node b x y node =
            (num cx) (num cy) (num (cx +. 4.)) (num (cy +. 4.)) (num (cx +. 8.)) (num cy)
            (stroke_attrs "foreground"))
   | Popover { open_; side; align; offset; trigger; content; _ } ->
-      render_node b x y trigger;
+      render_node ctx b ?max_w x y trigger;
       if open_ then begin
-        let td = measure trigger and cd = measure content in
+        let td = measure ?max_w trigger in
+        let td = match max_w with Some limit -> { td with w = Float.min td.w limit } | None -> td in
+        let cd = measure content in
         let card = { w = Float.max 128. (cd.w +. 8.); h = cd.h +. 8. } in
         let align_axis base span target =
           match align with
@@ -413,15 +466,28 @@ let rec render_node b x y node =
           | Popover_right -> x +. td.w +. offset, align_axis y td.h card.h
           | Popover_left -> x -. card.w -. offset, align_axis y td.h card.h
         in
-        rect_element px py card ~rx:6. (Some "background") (Some "border") 1. 1. b;
-        render_node b (px +. 4.) (py +. 4.) content
+        ctx.overlays <-
+          (fun overlay_buf ->
+            rect_element px py card ~rx:6. (Some "background") (Some "border") 1. 1. overlay_buf;
+            render_node ctx overlay_buf (px +. 4.) (py +. 4.) content)
+          :: ctx.overlays
       end
   | Split { sizing; gap; first; second; _ } ->
-      let first_w, _second_w, gap, height = split_layout ~sizing ~gap ~first ~second in
-      render_node b x y first;
+      let first_w, second_w, gap, height = split_layout ?max_w ~sizing ~gap first second in
+      let render_pane px pw child =
+        if pw > 0. && height > 0. then begin
+          let clip_id = add_clip ctx px y { w = pw; h = height } in
+          Buffer.add_string b "<g";
+          Buffer.add_string b (attr "clip-path" ("url(#" ^ clip_id ^ ")"));
+          Buffer.add_string b ">";
+          render_node ctx b ~max_w:pw px y child;
+          Buffer.add_string b "</g>"
+        end
+      in
+      render_pane x first_w first;
       if height > 0. then
         rect_element (x +. first_w +. (gap /. 2.)) y { w = 1.; h = height } (Some "border") None 0. 1. b;
-      render_node b (x +. first_w +. gap) y second
+      render_pane (x +. first_w +. gap) second_w second
   | Link { label; _ } ->
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "primary"; mono = false; align = None } in
       render_text b x y label style;
@@ -471,27 +537,31 @@ let rec render_node b x y node =
       Buffer.add_string b (stroke_attrs "border");
       Buffer.add_string b "/>"
   | Overlay { children; _ } | Grid { children; _ } ->
-      Array.iter (render_node b x y) children
-  | Aligned { child; _ } | Scroll { child } -> render_node b x y child
+      Array.iter (render_node ctx b ?max_w x y) children
+  | Aligned { child; _ } | Scroll { child } -> render_node ctx b ?max_w x y child
   | Hoverable { child; opacity; _ } ->
       Buffer.add_string b "<g";
       Buffer.add_string b (attr "opacity" (num opacity));
       Buffer.add_string b ">";
-      render_node b x y child;
+      render_node ctx b ?max_w x y child;
       Buffer.add_string b "</g>"
   | Column { layout = Some _; _ } -> raise Missing_layout_frames
   | Column column ->
-      render_column b x y ~gap:column.gap ~padding:column.padding ~cross:column.cross
+      render_column ctx b ?max_w x y ~gap:column.gap ~padding:column.padding ~cross:column.cross
         ~background:column.background ~border_color:column.border_color
         ~border_width:column.border_width ~corner_radius:column.corner_radius
         (Array.to_list column.children)
   | Row row ->
-      render_row b x y ~gap:row.gap ~padding:row.padding ~cross:row.cross
+      render_row ctx b ?max_w x y ~gap:row.gap ~padding:row.padding ~cross:row.cross
         ~background:row.background ~border_color:row.border_color
         ~border_width:row.border_width ~corner_radius:row.corner_radius
         (Array.to_list row.children)
   | Divider ->
-      let width = Float.max 1. (measure node).w in
+      let width =
+        match max_w with
+        | Some limit -> Float.max 0. limit
+        | None -> Float.max 1. (measure node).w
+      in
       rect_element x y { w = width; h = 1. } (Some "border") None 0. 1. b
   | Spacer _ -> ()
   | Progress { value } ->
@@ -506,31 +576,31 @@ let rec render_node b x y node =
   | Rich_text { runs } ->
       let plain = Array.fold_left (fun acc -> function Plugin_ui.Inline_text r -> acc ^ r.text | Plugin_ui.Inline_link r -> acc ^ r.text | Plugin_ui.Inline_image r -> acc ^ r.alt) "" runs in
       render_text b x y plain { size = Some 13.; weight = None; line_height = Some 18.; color = Some "foreground"; mono = false; align = None }
-  | Drop_target target -> render_node b x y target.target_child
-  | Drag_source source -> render_node b x y source.source_child
+  | Drop_target target -> render_node ctx b ?max_w x y target.target_child
+  | Drag_source source -> render_node ctx b ?max_w x y source.source_child
 
-and render_row_items b x y gap children =
+and render_row_items ctx b x y gap children =
   let cursor = ref x in
   List.iter
     (fun child ->
       let d = measure child in
-      render_node b !cursor y child;
+      render_node ctx b !cursor y child;
       cursor := !cursor +. d.w +. gap)
     children;
   !cursor
 
-and render_column_items b x y width gap cross children =
+and render_column_items ctx b ?max_w x y width gap cross children =
   let cursor = ref y in
   List.iter
     (fun child ->
-      let d = measure child in
+      let d = measure ?max_w child in
       let child_x =
         match cross with
         | Some "center" -> x +. ((width -. d.w) /. 2.)
         | Some "end" -> x +. width -. d.w
         | _ -> x
       in
-      render_node b child_x !cursor child;
+      render_node ctx b ?max_w child_x !cursor child;
       cursor := !cursor +. d.h +. float_of_int gap)
     children
 
@@ -538,15 +608,30 @@ and container_box b x y d ?(rx = 0.) background border_color border_width =
   if background <> None || (border_width > 0 && border_color <> None) then
     rect_element x y d ~rx background border_color (float_of_int border_width) 1. b
 
-and render_column b x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
-  let d = measure_column_children gap padding children in
+and render_column ctx b ?max_w x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
+  let raw = measure_column_children ?max_w gap padding children in
+  let d =
+    match max_w with
+    | Some limit -> { raw with w = Float.min raw.w limit }
+    | None -> raw
+  in
   container_box b x y d ~rx:(float_of_int corner_radius) background border_color border_width;
   let padding_f = float_of_int padding in
-  let content_width = d.w -. (2. *. padding_f) in
-  render_column_items b (x +. padding_f) (y +. padding_f) content_width gap cross children
+  let content_width = Float.max 0. (d.w -. (2. *. padding_f)) in
+  let child_max_w =
+    match max_w with
+    | Some _ -> Some content_width
+    | None -> None
+  in
+  render_column_items ctx b ?max_w:child_max_w (x +. padding_f) (y +. padding_f) content_width gap cross children
 
-and render_row b x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
-  let d = measure_row_in gap padding children in
+and render_row ctx b ?max_w x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
+  let raw = measure_row_in gap padding children in
+  let d =
+    match max_w with
+    | Some limit -> { raw with w = Float.min raw.w limit }
+    | None -> raw
+  in
   container_box b x y d ~rx:(float_of_int corner_radius) background border_color border_width;
   let padding_f = float_of_int padding in
   let content_height = d.h -. (2. *. padding_f) in
@@ -560,7 +645,7 @@ and render_row b x y ~gap ~padding ~cross ~background ~border_color ~border_widt
         | Some "end" -> y +. d.h -. padding_f -. cd.h
         | _ -> y +. padding_f
       in
-      render_node b !cursor child_y child;
+      render_node ctx b !cursor child_y child;
       cursor := !cursor +. cd.w +. float_of_int gap)
     children
 
@@ -580,7 +665,7 @@ let rec find_canvas node =
   | Popover popover -> (
       match find_canvas popover.trigger with
       | Some _ as found -> found
-      | None -> find_canvas popover.content)
+      | None -> if popover.open_ then find_canvas popover.content else None)
   | Split split -> (
       match find_canvas split.first with
       | Some _ as found -> found
@@ -594,7 +679,30 @@ let render_canvas ~width ~height tree =
   | Some (Canvas canvas) ->
       if width < 1. || height < 1. then None
       else begin
-        let b = Buffer.create 8192 in
+        let ctx = { defs = Buffer.create 256; next_clip_id = 0; overlays = [] } in
+        let body = Buffer.create 8192 in
+        Array.iter
+          (fun child ->
+            match child with
+            | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
+                let tx = canvas.offset_x +. (x *. canvas.scale) in
+                let ty = canvas.offset_y +. (y *. canvas.scale) in
+                Buffer.add_string body "<path";
+                Buffer.add_string body (attr "d" (path_d (scaled_path_commands canvas.scale commands)));
+                Buffer.add_string body (attr "transform" (Printf.sprintf "translate(%s %s)" (num tx) (num ty)));
+                Buffer.add_string body (attr "fill" "none");
+                Buffer.add_string body (stroke_attrs stroke);
+                Buffer.add_string body (attr "stroke-width" (num (stroke_width *. canvas.scale)));
+                Buffer.add_string body (attr "stroke-linecap" "round");
+                Buffer.add_string body (attr "stroke-linejoin" "round");
+                Buffer.add_string body "/>\n"
+            | Canvas_node { x; y; child; _ } ->
+                let tx = canvas.offset_x +. (x *. canvas.scale) in
+                let ty = canvas.offset_y +. (y *. canvas.scale) in
+                render_node ctx body tx ty (Plugin_surface_view.scale_node canvas.scale child))
+          canvas.children;
+        flush_overlays ctx body;
+        let b = Buffer.create (Buffer.length body + Buffer.length ctx.defs + 512) in
         Buffer.add_string b "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
         Buffer.add_string b "<svg xmlns=\"http://www.w3.org/2000/svg\"";
         Buffer.add_string b (attr "width" (num width));
@@ -604,7 +712,9 @@ let render_canvas ~width ~height tree =
         Buffer.add_string b "<defs><clipPath id=\"viewport\"><rect x=\"0\" y=\"0\"";
         Buffer.add_string b (attr "width" (num width));
         Buffer.add_string b (attr "height" (num height));
-        Buffer.add_string b "/></clipPath></defs>\n";
+        Buffer.add_string b "/></clipPath>";
+        Buffer.add_buffer b ctx.defs;
+        Buffer.add_string b "</defs>\n";
         let background =
           match canvas.background with
           | Some color -> color
@@ -612,26 +722,7 @@ let render_canvas ~width ~height tree =
         in
         rect_element 0. 0. { w = width; h = height } (Some background) None 0. 1. b;
         Buffer.add_string b "<g clip-path=\"url(#viewport)\">\n";
-        Array.iter
-          (fun child ->
-            match child with
-            | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
-                let tx = canvas.offset_x +. (x *. canvas.scale) in
-                let ty = canvas.offset_y +. (y *. canvas.scale) in
-                Buffer.add_string b "<path";
-                Buffer.add_string b (attr "d" (path_d (scaled_path_commands canvas.scale commands)));
-                Buffer.add_string b (attr "transform" (Printf.sprintf "translate(%s %s)" (num tx) (num ty)));
-                Buffer.add_string b (attr "fill" "none");
-                Buffer.add_string b (stroke_attrs stroke);
-                Buffer.add_string b (attr "stroke-width" (num (stroke_width *. canvas.scale)));
-                Buffer.add_string b (attr "stroke-linecap" "round");
-                Buffer.add_string b (attr "stroke-linejoin" "round");
-                Buffer.add_string b "/>\n"
-            | Canvas_node { x; y; child; _ } ->
-                let tx = canvas.offset_x +. (x *. canvas.scale) in
-                let ty = canvas.offset_y +. (y *. canvas.scale) in
-                render_node b tx ty (Plugin_surface_view.scale_node canvas.scale child))
-          canvas.children;
+        Buffer.add_buffer b body;
         Buffer.add_string b "</g>\n</svg>\n";
         Some (Buffer.contents b)
       end
