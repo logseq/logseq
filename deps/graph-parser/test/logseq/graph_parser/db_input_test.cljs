@@ -55,4 +55,19 @@
                          :logseq.property.node/display-type :code
                          :logseq.property/created-from-property {:db/ident :logseq.property/query}})]
       (is (= query-destructuring-title (:block/title result)))
-      (is (empty? (page-ref-titles result))))))
+      (is (empty? (page-ref-titles result)))))
+
+  (testing "existing page filters stay bound without creating new pages"
+    (let [home-uuid #uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+          title "(and [[Home]] \"follow up\")"
+          result (db-input/parse-block-input
+                  {:block/title title
+                   :logseq.property/created-from-property {:db/ident :logseq.property/query}}
+                  {:repo "logseq_db_query-ref-test"
+                   :user-config {}
+                   :date-formatter date-time-util/default-journal-title-formatter
+                   :cached-refs [{:block/uuid home-uuid :block/title "Home"}]
+                   :resolve-refs (fn [refs _ast _tags] refs)})]
+      (is (= (str "(and [[" home-uuid "]] \"follow up\")")
+             (:block/title result)))
+      (is (= #{home-uuid} (into #{} (map :block/uuid) (:block/refs result)))))))

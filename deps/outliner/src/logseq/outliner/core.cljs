@@ -695,7 +695,8 @@
           (update-page-when-save-block db *txs-state block-entity))
         ;; Remove orphaned refs from block
         (when (and (not encrypted-title?)
-                   (:block/title m) (not= (:block/title m) (:block/title block-entity)))
+                   (:block/title m) (not= (:block/title m) (:block/title block-entity))
+                   (not (db-property/query-property-value-block? block-entity)))
           (remove-orphaned-refs-when-save db *txs-state block-entity m)))
 
       ;; handle others txs

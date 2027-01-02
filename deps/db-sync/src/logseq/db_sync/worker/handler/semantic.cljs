@@ -334,18 +334,35 @@
       {:block/uuid (:block/uuid page)
        :block/title (:block/title page)})))
 
+(defn- existing-uuid-title-refs [conn title]
+  (let [refs (->> (db-content/get-matched-ids title)
+                  (keep (fn [id]
+                          (when-let [entity (d/entity @conn [:block/uuid id])]
+                            {:block/uuid id
+                             :block/title (:block/title entity)})))
+                  vec)]
+    (cond-> {:block/title title}
+      (seq refs) (assoc :block/refs (mapv #(vector :block/uuid (:block/uuid %)) refs)))))
+
 (defn- prepare-block-title! [conn e2ee? title existing]
   ;; E2EE titles are opaque ciphertext packages — they contain no resolvable
   ;; [[refs]] (and transit punctuation must never be parsed as refs).
-  ;; Query property values are DSL/Clojure/EDN, so [[...]] is not a page ref.
-  (if (or e2ee? (db-property/query-property-value-block? existing))
+  ;; Query property values are DSL/Clojure/EDN, so named [[...]] is not a page
+  ;; ref. Existing [[uuid]] filters are still indexed without creating pages.
+  (cond
+    e2ee?
     {:block/title title}
+
+    (db-property/query-property-value-block? existing)
+    (existing-uuid-title-refs conn title)
+
+    :else
     (let [refs (->> (page-ref-values title)
-                  (keep #(resolve-page-ref! conn %))
-                  (reduce (fn [result ref]
-                            (assoc result (:block/uuid ref) ref)) {})
-                  vals
-                  vec)]
+                    (keep #(resolve-page-ref! conn %))
+                    (reduce (fn [result ref]
+                              (assoc result (:block/uuid ref) ref)) {})
+                    vals
+                    vec)]
       {:block/title (db-content/title-ref->id-ref title refs :replace-tag? false)
        :block/refs (mapv #(vector :block/uuid (:block/uuid %)) refs)})))
 

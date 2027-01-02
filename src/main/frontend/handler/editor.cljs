@@ -120,7 +120,8 @@
   [block value opts refs]
   (let [block (cond-> (assoc (select-keys block [:block/uuid
                                                  :logseq.property.node/display-type
-                                                 :logseq.property/created-from-property])
+                                                 :logseq.property/created-from-property
+                                                 :block/refs])
                              :block/title value)
                 (seq refs) (assoc :block/refs refs))
         block' (-> (wrap-parse-block block)

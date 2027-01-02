@@ -214,6 +214,30 @@
         (is (= title (raw-title conn id))
             "Simple query [[page]] syntax is stored as text, not rewritten to a UUID ref")))))
 
+(deftest query-value-input-does-not-delete-empty-page-still-used-as-filter
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Inbox"}
+                :blocks []}
+               {:page {:block/title "Home"}
+                :blocks [{:block/title "Query block"
+                          :build/tags [:logseq.class/Query]
+                          :build/properties
+                          {:logseq.property/query
+                           {:build/property-value :block
+                            :block/title ""}}}]}])
+        query-value (:logseq.property/query (db-test/find-block-by-content @conn "Query block"))
+        id (:block/uuid query-value)
+        inbox (ldb/get-page @conn "Inbox")
+        uuid-title (str "[[" (:block/uuid inbox) "]]")]
+    (with-pipeline
+      (fn []
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title uuid-title} {}]]])
+        (call! conn [[:logseq.outliner/save-block-input [{:block/uuid id :block/title "(and [[Inbox]] \"follow up\")"} {}]]])
+        (is (some? (ldb/get-page @conn "Inbox"))
+            "Empty page used as a query filter must not be deleted on edit")
+        (is (= (str "(and [[" (:block/uuid inbox) "]] \"follow up\")")
+               (raw-title conn id)))))))
+
 (deftest query-value-input-keeps-uuid-refs-from-query-builder-syntax
   (let [{:keys [conn query-value]} (query-value-fixture)
         id (:block/uuid query-value)

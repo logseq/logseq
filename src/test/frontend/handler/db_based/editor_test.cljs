@@ -244,7 +244,17 @@
           (is (= title (:block/title result)))
           (is (empty? (page-ref-titles result)))
           (is (not-any? #(when (string? %) (re-find #"/" %))
-                        (page-ref-titles result))))))))
+                        (page-ref-titles result))))))
+
+    (testing "existing page filters are rewritten to UUID refs"
+      (let [home-uuid #uuid "cccccccc-cccc-cccc-cccc-cccccccccccc"
+            result (db-editor-handler/wrap-parse-block
+                    {:block/title "(and [[Home]] \"follow up\")"
+                     :logseq.property/created-from-property {:db/ident :logseq.property/query}
+                     :block/refs [{:block/uuid home-uuid :block/title "Home"}]})]
+        (is (= (str "(and [[" home-uuid "]] \"follow up\")")
+               (:block/title result)))
+        (is (= #{home-uuid} (into #{} (map :block/uuid) (:block/refs result))))))))
 
 (deftest save-file-transacts-through-worker-test
   (async done

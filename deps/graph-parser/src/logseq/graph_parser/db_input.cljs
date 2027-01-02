@@ -3,6 +3,7 @@
   (:require [clojure.string :as string]
             [logseq.common.config :as common-config]
             [logseq.common.util :as common-util]
+            [logseq.common.util.page-ref :as page-ref]
             [logseq.db.frontend.content :as db-content]
             [logseq.graph-parser.block :as gp-block]
             [logseq.graph-parser.mldoc :as gp-mldoc]
@@ -19,6 +20,27 @@
     (boolean
      (or (= :logseq.property/query from)
          (= :logseq.property/query (:db/ident from))))))
+
+(defn- query-value-kept-refs
+  "Keep existing refs whose UUID or title still appears as `[[...]]`.
+  Do not invent pages from unmatched spans such as Clojure destructuring."
+  [title cached-refs]
+  (let [inners (map second (re-seq page-ref/page-ref-re (or title "")))
+        cached (remove nil? cached-refs)
+        by-uuid (into {} (keep (fn [ref]
+                                 (when-let [id (:block/uuid ref)]
+                                   [(str id) ref]))
+                               cached))
+        by-title (into {} (keep (fn [ref]
+                                  (when (string? (:block/title ref))
+                                    [(:block/title ref) ref]))
+                                cached))]
+    (->> inners
+         (keep (fn [inner]
+                 (or (get by-uuid inner)
+                     (get by-title inner))))
+         (common-util/distinct-by-last-wins :block/uuid)
+         vec)))
 
 (defn- standalone-display-block
   [block]
@@ -190,9 +212,13 @@
   | `:extract-blocks` | Optional extraction wrapper passed through the default block parser. |"
   [{:block/keys [title level] :as block} options]
   (if (query-property-value-block? block)
-    (cond-> (dissoc block :block/format)
-      (some? level) (assoc :block/level level)
-      (string? title) (assoc :block/title title :block/refs []))
+    (let [kept (query-value-kept-refs title (:cached-refs options))
+          title' (if (and (string? title) (seq kept))
+                   (db-content/title-ref->id-ref title kept :replace-tag? false)
+                   title)]
+      (cond-> (dissoc block :block/format)
+        (some? level) (assoc :block/level level)
+        (string? title) (assoc :block/title title' :block/refs kept)))
     (let [block (if (nil? title)
                 block
                 (let [title (if (= :math (:logseq.property.node/display-type block))

@@ -7,6 +7,7 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.db :as ldb]
+            [logseq.db.frontend.content :as db-content]
             [logseq.graph-parser.block :as gp-block]
             [logseq.graph-parser.db-input :as db-input]
             [logseq.outliner.op :as outliner-op]
@@ -75,7 +76,12 @@
                                     :user-config {}
                                     :date-formatter date-time-util/default-journal-title-formatter}
                                    options
-                                   {:cached-refs (mapv ref-summary (:block/refs existing))
+                                   {:cached-refs (into (mapv ref-summary (:block/refs existing))
+                                                       (keep (fn [id]
+                                                               (some-> (d/entity @conn [:block/uuid id])
+                                                                       ref-summary))
+                                                             (when (string? (:block/title block))
+                                                               (db-content/get-matched-ids (:block/title block)))))
                                     :resolve-refs (partial resolve-input-refs! conn)})))
         resolved-tags (keep (fn [tag]
                               (or (some (fn [ref]
