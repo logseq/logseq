@@ -53,6 +53,12 @@ module Opfs_file = struct
 
   external write : writable -> string -> unit Js.Promise.t = "write" [@@mel.send]
   external close : writable -> unit Js.Promise.t = "close" [@@mel.send]
+
+  external remove_entry
+    :  dir_handle
+    -> string
+    -> < recursive : bool > Js.t
+    -> unit Js.Promise.t = "removeEntry" [@@mel.send]
 end
 
 external promise_error_message : Js.Promise.error -> string option = "message"
@@ -163,7 +169,12 @@ let readdir path =
   else wrap (fun () -> Array.to_list (Node.Fs.readdirSync path))
 
 let remove path =
-  if is_browser () then unsupported "remove" (* cljs delete-file! throws *)
+  if is_browser () then
+    Db_worker_effect.bind
+      (task_of_promise (Opfs_file.get_directory ()))
+      (fun root ->
+        task_of_promise
+          (Opfs_file.remove_entry root path [%mel.obj { recursive = true }]))
   else
     wrap (fun () ->
         Fs_ext.rmSync (expand_home path) [%mel.obj { recursive = true; force = true }])

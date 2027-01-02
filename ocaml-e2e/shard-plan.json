@@ -9,6 +9,10 @@
       "slow": false
     },
     {
+      "file": "test_import_opfs_lifecycle.js",
+      "slow": false
+    },
+    {
       "file": "test_rtc_extra_part2.js",
       "shard": "slow:online-two-clients-u",
       "shardNames": [

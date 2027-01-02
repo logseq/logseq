@@ -1226,6 +1226,57 @@ let adopt_scan_txs conn scan_txs =
     Datascript.Conn.update_db conn (fun _ -> db_before);
     raise error
 
+let terminal_result_publishable result =
+  let status_is s = Wire.get "status" result = Some (Wire.Keyword s) in
+  let persisted = Wire.get "persisted?" result = Some (Wire.Bool true) in
+  let validation_passed =
+    match Wire.get "validation" result with
+    | Some validation ->
+        Wire.get "status" validation = Some (Wire.Keyword "passed")
+        && Wire.get "error-count" validation = Some (Wire.Int 0)
+    | None -> false
+  in
+  if
+    status_is "completed" && persisted && validation_passed
+    && Wire.get "issue-count" result = Some (Wire.Int 0)
+  then true
+  else status_is "completed-with-errors" && persisted && validation_passed
+
+(* An unacknowledged create-only import target must not stay Ready in this
+   worker: the normal open fast path would otherwise return that in-memory
+   partial conn before lifecycle cleanup can run.  Drop the datascript conn
+   before the full close so even a close failure cannot re-expose it through
+   the Ready short-circuit.
+
+   Browser sqlite-wasm caches OPFS pool initialization by VFS name and
+   pauseVfs does not invalidate that cache.  While the import lifecycle
+   lock is still held, remove the create-only target's pool through
+   removeVfs as well: this both retires the unpublishable storage and
+   drops the cached initialization before another worker can reclaim the
+   directory.  The pending marker lives outside the pool directory and is
+   deliberately preserved for idempotent rollback/list cleanup. *)
+let close_pending_import_graph_resources repo : unit Eff.t =
+  Import_lifecycle.pending repo >>= fun pending ->
+  if not pending then Eff.pure ()
+  else begin
+    Worker_state.drop_datascript_conn repo;
+    let close_result =
+      try
+        !Worker_state.close_graph_resources_fn repo;
+        Eff.pure ()
+      with exn -> Eff.error exn
+    in
+    Eff.finally close_result (fun () ->
+        if Runtime_env.kind () = Runtime_env.Browser_worker then
+          Sqlite.remove_vfs ~repo
+        else Eff.pure ())
+  end
+
+let close_unpublishable_import_then_release repo : unit Eff.t =
+  Eff.finally
+    (close_pending_import_graph_resources repo)
+    (fun () -> Import_lifecycle.release repo)
+
 (* ---- <import-file-graph! ---- *)
 
 let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
@@ -1357,6 +1408,31 @@ let import_file_graph (args : Wire.t list) : Wire.t Eff.t =
              (fun () -> discard_scan_cache_effect cache)
        in
        mark_import_active repo;
+       let run =
+         Eff.bind run (fun result ->
+             (* Scan-cache adoption writes the database snapshot synchronously
+                before producing this terminal result.  Publish only the
+                outcomes the importer accepts; validation failures stay
+                pending so rollback or post-crash cleanup cannot expose them.
+                Non-publishable terminals must also retire this worker's Ready
+                conn before the lifecycle lock can make regular creation
+                eligible again. *)
+             (if terminal_result_publishable result then
+                Import_lifecycle.clear_pending repo
+                >>= fun () -> Import_lifecycle.release repo
+              else close_unpublishable_import_then_release repo)
+             >>= fun () -> Eff.pure result)
+       in
+       let run =
+         Eff.catch run (fun error ->
+             (* A failed/cancelled attempt can never resume: browser file
+                handles are owned by the importing page.  Retire the in-memory
+                target before releasing the cross-worker reclamation lock; the
+                pending marker remains so list/open cleanup can retire the
+                storage. *)
+             close_unpublishable_import_then_release repo
+             >>= fun () -> Eff.error error)
+       in
        Eff.finally run (fun () -> clear_import_state repo; Eff.pure ()))
   | _ -> invalid_arg "import-file-graph expects (repo config-file files opts)"
 

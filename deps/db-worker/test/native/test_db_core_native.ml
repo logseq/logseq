@@ -3548,11 +3548,21 @@ let test_import_terminal_includes_validation_details () =
   (match wire_field "validation-errors-detail" terminal with
    | Some (Wire.Array [ item ]) when item = validation_error -> ()
    | _ -> Alcotest.fail "terminal import result drops validation error details");
-  match wire_field "validation" terminal with
-  | Some validation ->
-      if wire_field "status" validation <> Some (Wire.Keyword "failed") then
-        Alcotest.fail "terminal validation status is not failed"
-  | None -> Alcotest.fail "terminal import result lacks validation status"
+  (match wire_field "validation" terminal with
+   | Some validation ->
+       if wire_field "status" validation <> Some (Wire.Keyword "failed") then
+         Alcotest.fail "terminal validation status is not failed"
+   | None -> Alcotest.fail "terminal import result lacks validation status");
+  check "failed validation terminal is not publishable"
+    (not (Endpoint_import.terminal_result_publishable terminal));
+  let clean_validation = Wire.Map [ Wire.keyword "errors", Wire.Array [] ] in
+  let clean_terminal =
+    Endpoint_import.terminal_import_result "run-clean"
+      (Endpoint_import.compact_import_result [] [] clean_validation)
+  in
+  check "clean terminal is publishable"
+    (Endpoint_import.terminal_result_publishable clean_terminal)
+
 let create_pipeline_storage_conn path =
   let sqlite = Sqlite.open_db ~path in
   Graph_store.create_kvs_table sqlite;
@@ -3604,6 +3614,15 @@ let await_unit (t : unit Db_worker_effect.t) : unit =
     (fun () -> result := true)
     (fun e -> raise e);
   if not !result then failwith "task still pending"
+
+let await_bool (t : bool Db_worker_effect.t) : bool =
+  let result = ref None in
+  Db_worker_effect.on_any t
+    (fun value -> result := Some value)
+    (fun e -> raise e);
+  match !result with
+  | Some value -> value
+  | None -> failwith "task still pending"
 
 let test_import_file_graph_reuses_scan_cache () =
   let repo = fresh_repo () in
@@ -4351,6 +4370,12 @@ let test_import_file_graph_scan_cache_hits_create_only_fresh_graph () =
       check "create-only fresh graph reuses scan cache"
         (wire_field "scan-cache-hit?" result = Some (Wire.Bool true));
       check "create-only cache import completed" (import_completed result);
+      let encoded = Option.get (Graph_dir.repo_to_encoded_graph_dir_name repo) in
+      check "publishable terminal import clears pending marker"
+        (not
+           (Sys.file_exists
+              (Filename.concat (Filename.concat root encoded)
+                 "file-graph-import-in-progress")));
       match Worker_state.datascript_conn repo with
       | Some conn ->
           check "create-only cache import writes document page"
@@ -4484,6 +4509,132 @@ let test_import_file_graph_honors_pending_cancellation () =
     (match Ldb.get_page (db_of conn) (String "home") with
      | Some page -> Ldb.value page "block/title" = Some (String "Home")
      | None -> false)
+
+let test_cancelled_create_only_import_closes_target_before_release () =
+  let root = Filename.temp_dir "import-cancel-create-only" "" in
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" root;
+  let repo = fresh_repo () in
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try ignore (api "close-db" [ Wire.String repo ]) with _ -> ());
+      ignore (await_unit (Import_lifecycle.release repo));
+      (try await_unit (File_sys.remove root) with _ -> ()))
+    (fun () ->
+      ignore
+        (api "create-or-open-db"
+           [ Wire.String repo
+           ; Wire.Map
+               [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+               ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+               ; kw "import-type", Wire.Keyword "file-graph"
+               ; kw "background?", Wire.Bool true
+               ; kw "create-only?", Wire.Bool true
+               ; kw "close-other-db?", Wire.Bool false ] ]);
+      check "create-only import target starts ready"
+        (Worker_state.datascript_conn repo <> None);
+      check "create-only import target starts pending"
+        (await_bool (Import_lifecycle.pending repo));
+      ignore (api "cancel-import-file-graph" [ Wire.String repo ]);
+      let cancelled =
+        match
+          api "import-file-graph"
+            [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map [] ]
+        with
+        | exception Gp_exporter.Import_cancelled -> true
+        | _ -> false
+      in
+      check "pending cancellation rejects create-only import" cancelled;
+      check "cancelled import target is no longer ready in memory"
+        (Worker_state.datascript_conn repo = None);
+      check "cancelled import marker remains pending"
+        (await_bool (Import_lifecycle.pending repo));
+      let regular_create_rejected =
+        try
+          ignore
+            (api "create-or-open-db"
+               [ Wire.String repo
+               ; Wire.Map
+                   [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+                   ; kw "close-other-db?", Wire.Bool false ] ]);
+          false
+        with
+        | Failure message ->
+            message = "Cannot create a graph over an interrupted directory import"
+        | _ -> false
+      in
+      check "regular creation cannot adopt cancelled import target"
+        regular_create_rejected)
+
+let test_invalid_create_only_import_terminal_closes_target_before_release () =
+  let root = Filename.temp_dir "import-invalid-create-only" "" in
+  let previous_db_dir = Sys.getenv_opt "LOGSEQ_WORKER_DB_DIR" in
+  Unix.putenv "LOGSEQ_WORKER_DB_DIR" root;
+  let repo = fresh_repo () in
+  Fun.protect
+    ~finally:(fun () ->
+      (match previous_db_dir with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_DB_DIR" value
+       | None -> Unix.unsetenv "LOGSEQ_WORKER_DB_DIR");
+      (try ignore (api "close-db" [ Wire.String repo ]) with _ -> ());
+      ignore (await_unit (Import_lifecycle.release repo));
+      (try await_unit (File_sys.remove root) with _ -> ()))
+    (fun () ->
+      ignore
+        (api "create-or-open-db"
+           [ Wire.String repo
+           ; Wire.Map
+               [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+               ; kw "graph-git-sha", Wire.String (Common_version.revision ())
+               ; kw "import-type", Wire.Keyword "file-graph"
+               ; kw "background?", Wire.Bool true
+               ; kw "create-only?", Wire.Bool true
+               ; kw "close-other-db?", Wire.Bool false ] ]);
+      let conn =
+        match Worker_state.datascript_conn repo with
+        | Some conn -> conn
+        | None -> Alcotest.fail "create-only graph connection missing"
+      in
+      (* A normal page without block/updated-at is invalid to the final db
+         validator.  Write it below the tx pipeline so the import terminal
+         itself is the non-publishable validation failure under test. *)
+      ignore
+        (Datascript.transact_conn_string conn
+           "[{:block/uuid #uuid \"dddddddd-0000-4000-8000-00000000bad0\" :block/name \"invalidterminal\" :block/title \"invalidterminal\" :block/tags #{:logseq.class/Page} :block/created-at 1}]");
+      let result =
+        api "import-file-graph"
+          [ Wire.String repo; import_config_file; scan_cache_test_files; Wire.Map [] ]
+      in
+      let validation_failed =
+        match wire_field "validation" result with
+        | Some validation ->
+            wire_field "status" validation = Some (Wire.Keyword "failed")
+        | None -> false
+      in
+      check "seeded invalid page fails terminal validation" validation_failed;
+      check "invalid terminal import target is no longer ready in memory"
+        (Worker_state.datascript_conn repo = None);
+      check "invalid terminal import marker remains pending"
+        (await_bool (Import_lifecycle.pending repo));
+      let regular_create_rejected =
+        try
+          ignore
+            (api "create-or-open-db"
+               [ Wire.String repo
+               ; Wire.Map
+                   [ kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"
+                   ; kw "close-other-db?", Wire.Bool false ] ]);
+          false
+        with
+        | Failure message ->
+            message = "Cannot create a graph over an interrupted directory import"
+        | _ -> false
+      in
+      check "regular creation cannot adopt invalid import target"
+        regular_create_rejected)
 
 (* (deftest import-file-graph-reports-lazy-read-failure-test ...) —
    a missing fs-path surfaces a read failure (Native reads fs directly
@@ -7132,6 +7283,10 @@ let cases =
       test_scan_cache_replay_failure_restores_target
   ; Alcotest.test_case "import-file-graph-honors-pending-cancellation" `Quick
       test_import_file_graph_honors_pending_cancellation
+  ; Alcotest.test_case "cancelled-create-only-import-closes-target-before-release" `Quick
+      test_cancelled_create_only_import_closes_target_before_release
+  ; Alcotest.test_case "invalid-create-only-import-terminal-closes-target-before-release" `Quick
+      test_invalid_create_only_import_terminal_closes_target_before_release
   ; Alcotest.test_case "import-file-graph-reports-lazy-read-failure-test" `Quick
       test_import_file_graph_reports_lazy_read_failure
   ; Alcotest.test_case "import-file-graph-reports-asset-read-failure" `Quick

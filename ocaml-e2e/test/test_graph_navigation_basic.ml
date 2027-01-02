@@ -12,6 +12,106 @@ let uuid = random_uuid
 let has_text env text sel =
   Ls_locator.filter env ~has_text:text sel
 
+let write_orphan_import_marker env graph_name =
+  Pw.eval_js_arg env
+    {|async graph => {
+      const root = await navigator.storage.getDirectory();
+      const handle = await root.getFileHandle('.logseq-imp-' + graph, {create: true});
+      const writable = await handle.createWritable();
+      await writable.write('pending\n');
+      await writable.close();
+      return true;
+    }|}
+    graph_name
+
+let write_interrupted_import_state env graph_name =
+  Pw.eval_js_arg env
+    {|async graph => {
+      const root = await navigator.storage.getDirectory();
+      const marker = await root.getFileHandle('.logseq-imp-' + graph, {create: true});
+      const markerWritable = await marker.createWritable();
+      await markerWritable.write('pending\n');
+      await markerWritable.close();
+      const pool = await root.getDirectoryHandle('.logseq-pool-' + graph, {create: true});
+      const sentinel = await pool.getFileHandle('zz-interrupted-sentinel', {create: true});
+      const sentinelWritable = await sentinel.createWritable();
+      await sentinelWritable.write('partial import content must not survive');
+      await sentinelWritable.close();
+      return true;
+    }|}
+    graph_name
+
+let interrupted_sentinel_exists env graph_name =
+  Pw.eval_js_arg env
+    {|async graph => {
+      try {
+        const root = await navigator.storage.getDirectory();
+        const pool = await root.getDirectoryHandle('.logseq-pool-' + graph);
+        await pool.getFileHandle('zz-interrupted-sentinel');
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }|}
+    graph_name
+
+let opfs_entries_containing env graph_name =
+  Pw.eval_js_arg env
+    {|async graph => {
+      const root = await navigator.storage.getDirectory();
+      const entries = [];
+      for await (const entry of root.values()) {
+        if (entry.name.includes(graph)) entries.push(entry.kind + ':' + entry.name);
+      }
+      return entries.sort().join('|');
+    }|}
+    graph_name
+
+let () =
+  Fest.Promise.test "orphan-import-marker-cannot-delete-regular-graph" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let graph_name = "orphan-marker-" ^ uuid () in
+    let marker_entry = "file:.logseq-imp-" ^ graph_name in
+    let pool_entry = "directory:.logseq-pool-" ^ graph_name in
+    let* (_ : bool) = write_orphan_import_marker env graph_name in
+    let* () = Graph.new_graph env graph_name ~enable_sync:false () in
+    let* (after_create : string) = opfs_entries_containing env graph_name in
+    Fest.equal (Util.contains_sub after_create marker_entry) false Fest.expect;
+    Fest.equal (Util.contains_sub after_create pool_entry) true Fest.expect;
+    let row_selector = Printf.sprintf "[data-testid='logseq_db_%s']" graph_name in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* () = Graph.goto_all_graphs env in
+    let* () = E2e_assert.have_count env row_selector 1 in
+    let* (after_listing : string) = opfs_entries_containing env graph_name in
+    Fest.equal (Util.contains_sub after_listing marker_entry) false Fest.expect;
+    Fest.equal (Util.contains_sub after_listing pool_entry) true Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "regular-graph-creation-discards-interrupted-import-storage" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let graph_name = "interrupted-adopt-" ^ uuid () in
+    let marker_entry = "file:.logseq-imp-" ^ graph_name in
+    let pool_entry = "directory:.logseq-pool-" ^ graph_name in
+    let* (_ : bool) = write_interrupted_import_state env graph_name in
+    let* (seeded_sentinel : bool) = interrupted_sentinel_exists env graph_name in
+    Fest.equal seeded_sentinel true Fest.expect;
+    let* () = Graph.new_graph env graph_name ~enable_sync:false () in
+    let* (after_create : string) = opfs_entries_containing env graph_name in
+    let* (sentinel_after_create : bool) = interrupted_sentinel_exists env graph_name in
+    Fest.equal (Util.contains_sub after_create marker_entry) false Fest.expect;
+    Fest.equal (Util.contains_sub after_create pool_entry) true Fest.expect;
+    Fest.equal sentinel_after_create false Fest.expect;
+    let row_selector = Printf.sprintf "[data-testid='logseq_db_%s']" graph_name in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* () = Graph.goto_all_graphs env in
+    let* () = E2e_assert.have_count env row_selector 1 in
+    let* (sentinel_after_listing : bool) = interrupted_sentinel_exists env graph_name in
+    Fest.equal sentinel_after_listing false Fest.expect;
+    Fixtures.validate_graph env)
+
 let () =
   Fest.Promise.test "graph-open-empty-state-navigates-in-app-test" (fun () ->
     let* env = env in

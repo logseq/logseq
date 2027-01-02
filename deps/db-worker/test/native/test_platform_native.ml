@@ -597,6 +597,133 @@ let test_storage_list_graphs_ignores_backup_root () =
                  = Some (Wire.String "logseq_db_alpha"))
           | _ -> check "only alpha listed" false))
 
+let test_list_db_filters_interrupted_file_graph_import () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          List.iter
+            (fun d -> ignore (File_sys.mkdir_p (Filename.concat root d) |> await))
+            [ "alpha"; "interrupted" ];
+          let interrupted_dir = Filename.concat root "interrupted" in
+          ignore
+            (File_sys.write_text
+               (Filename.concat interrupted_dir "file-graph-import-in-progress")
+               "pending\n"
+             |> await);
+          ignore
+            (File_sys.write_text
+               (Filename.concat interrupted_dir "db.sqlite") "partial"
+             |> await);
+          let names =
+            match await (Dispatcher.invoke "thread-api/list-db" []) with
+            | Wire.Array rows ->
+                List.filter_map
+                  (fun row ->
+                     match Wire.get "name" row with
+                     | Some (Wire.String name) -> Some name
+                     | _ -> None)
+                  rows
+            | _ -> []
+          in
+          check "interrupted import is not listed"
+            (not (List.mem "logseq_db_interrupted" names));
+          check "complete sibling graph remains listed"
+            (List.mem "logseq_db_alpha" names);
+          (* Native has no cross-process import lock in the platform
+             interface, so filtering must not risk deleting storage under a
+             separate live worker.  Browser reclamation is covered by the
+             real-client interruption matrix. *)
+          check "unprovable native storage is left untouched"
+            (Sys.file_exists interrupted_dir)))
+
+let test_import_reclaim_rechecks_pending_before_delete () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          let repo = "logseq_db_completed-before-reclaim" in
+          let deleted = ref false in
+          let delete_storage () =
+            deleted := true;
+            Db_worker_effect.pure ()
+          in
+          (* This is the state after a publishable import clears its marker
+             and releases the lifecycle lock.  The locked reclamation helper
+             must observe that terminal state instead of acting on the stale
+             pre-lock pending check. *)
+          check "cleared terminal marker stops reclamation"
+            (not (await (Import_lifecycle.delete_if_still_pending repo delete_storage)));
+          check "cleared terminal storage is not deleted" (not !deleted);
+          await (Import_lifecycle.mark_pending repo);
+          check "still-pending storage is reclaimed"
+            (await (Import_lifecycle.delete_if_still_pending repo delete_storage));
+          check "still-pending delete callback ran" !deleted;
+          check "reclaimed marker is removed"
+            (not (await (Import_lifecycle.pending repo)))))
+
+let test_regular_graph_creation_excludes_and_releases_import_lock () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          let repo = "logseq_db_regular-lifecycle" in
+          let create () =
+            await
+              (Dispatcher.invoke "thread-api/create-or-open-db"
+                 [ Wire.String repo
+                 ; Wire.Map [ Wire.Keyword "config", Wire.String "{}" ] ])
+          in
+          Fun.protect
+            ~finally:(fun () ->
+              (try ignore (await (Dispatcher.invoke "thread-api/close-db" [ Wire.String repo ]))
+               with _ -> ());
+              ignore (await (Import_lifecycle.release repo)))
+            (fun () ->
+              check "test acquires lifecycle lock"
+                (await (Import_lifecycle.acquire repo));
+              let rejected =
+                try
+                  ignore (create ());
+                  false
+                with
+                | Failure message ->
+                    message = "Graph creation is already in progress for this graph"
+                | _ -> false
+              in
+              check "held lifecycle lock rejects regular creation" rejected;
+              await (Import_lifecycle.release repo);
+              ignore (create ());
+              let reacquired = await (Import_lifecycle.acquire repo) in
+              check "settled regular creation releases lifecycle lock" reacquired;
+              if reacquired then await (Import_lifecycle.release repo))))
+
+let test_regular_graph_creation_rejects_pending_marker_native () =
+  with_tmp_dir (fun root ->
+      with_env "LOGSEQ_WORKER_DB_DIR" (Some root) (fun () ->
+          let repo = "logseq_db_regular-pending-native" in
+          await (Import_lifecycle.mark_pending repo);
+          let rejected =
+            try
+              ignore
+                (await
+                   (Dispatcher.invoke "thread-api/create-or-open-db"
+                      [ Wire.String repo
+                      ; Wire.Map [ Wire.Keyword "config", Wire.String "{}" ] ]));
+              false
+            with
+            | Failure message ->
+                message = "Cannot create a graph over an interrupted directory import"
+            | _ -> false
+          in
+          check "pending marker rejects native regular creation" rejected;
+          check "native pending marker is not cleared"
+            (await (Import_lifecycle.pending repo));
+          let graph_dir =
+            match Graph_dir.repo_to_encoded_graph_dir_name repo with
+            | Some dir -> Filename.concat root dir
+            | None -> failwith "cannot encode repo"
+          in
+          check "rejected creation does not create the database"
+            (not (Sys.file_exists (Filename.concat graph_dir "db.sqlite")));
+          let reacquired = await (Import_lifecycle.acquire repo) in
+          check "rejected creation releases lifecycle lock" reacquired;
+          if reacquired then await (Import_lifecycle.release repo)))
+
 (* (deftest remove-vfs-clears-graph-resources ...) — cljs installs an
    OPFS SAH pool and calls (:remove-vfs! storage) on it; the observable
    contract is "the repo dir's entries are gone". Native remove_vfs
@@ -761,6 +888,14 @@ let cases =
     , test_sqlite_backup_db_creates_importable_copy
     ; "storage-list-graphs-ignores-backup-root"
     , test_storage_list_graphs_ignores_backup_root
+    ; "list-db-filters-interrupted-file-graph-import"
+    , test_list_db_filters_interrupted_file_graph_import
+    ; "import-reclaim-rechecks-pending-before-delete"
+    , test_import_reclaim_rechecks_pending_before_delete
+    ; "regular-graph-creation-excludes-and-releases-import-lock"
+    , test_regular_graph_creation_excludes_and_releases_import_lock
+    ; "regular-graph-creation-rejects-pending-marker-native"
+    , test_regular_graph_creation_rejects_pending_marker_native
     ; "asset-path-uses-encoded-graph-dir"
     , test_asset_path_uses_encoded_graph_dir
     ; "remove-vfs-clears-graph-resources"
