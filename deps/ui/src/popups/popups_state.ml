@@ -1332,7 +1332,7 @@ let run_node_search t ac =
 ;;
 
 (* Reuse the exact-title index only while the renderer still trusts page names. *)
-let load_page_titles t =
+let rec load_page_titles t =
   let session = !(t.session) and graph = repo () in
   let generation = !Render_inline.name_generation in
   let revision = (Runtime.model ()).Model.context_revision in
@@ -1350,9 +1350,13 @@ let load_page_titles t =
               [ Wire.String
                   "[:find ?title :where (or [?page :block/tags :logseq.class/Page] [?page :block/tags :logseq.class/Journal]) [?page :block/title ?title] (not [?page :block/parent])]" ])
        in
-       if session = !(t.session) && graph = repo () && t.page_titles_state = pending
-          && generation = !Render_inline.name_generation
-          && revision = (Runtime.model ()).Model.context_revision then (
+       if session <> !(t.session) || graph <> repo () || t.page_titles_state <> pending then ()
+       else if generation <> !Render_inline.name_generation
+               || revision <> (Runtime.model ()).Model.context_revision then (
+         match (get t).ac with
+         | Some { kind = Page_ref; query; _ } when String.trim query <> "" -> load_page_titles t
+         | _ -> ())
+       else (
          t.page_titles_state <- ready;
          List.iter (fun row ->
            match Wire.elems row with
