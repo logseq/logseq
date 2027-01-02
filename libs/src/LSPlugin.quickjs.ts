@@ -1507,6 +1507,8 @@ export const ui = surface({
   button(props: {
     label: unknown
     onPress: UiEventHandler
+    /** Focus this button when remounting after keyboard navigation in this pane. */
+    navigationTarget?: boolean
     onNavigate?: (event: { key: string }) => unknown
     /** Unique within this surface. Combine the action name with its target ID. */
     actionKey?: string
@@ -1514,7 +1516,8 @@ export const ui = surface({
     icon?: unknown
     children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'onNavigate', 'actionKey', 'variant', 'icon', 'children'])
+    checkedKeys(props as UiProps, ['label', 'onPress', 'onNavigate', 'navigationTarget', 'actionKey', 'variant', 'icon', 'children'])
+    if (props.navigationTarget !== undefined && typeof props.navigationTarget !== 'boolean') failure('Invalid_request')
     if (props.onNavigate !== undefined && typeof props.onNavigate !== 'function') failure('Invalid_request')
     if (props.actionKey !== undefined &&
         (typeof props.actionKey !== 'string' || !props.actionKey || bytes(props.actionKey) > 256))
