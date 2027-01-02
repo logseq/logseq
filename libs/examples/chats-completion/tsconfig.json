@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.quickjs.json",
+  "include": ["index.ts"],
+  "logseq": { "operations": ["UI.paneFactory", "services.resolve"] }
+}
