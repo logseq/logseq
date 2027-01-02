@@ -26,6 +26,47 @@ let () =
   | _ -> failwith "remote image URLs should use the fetch loader"
 
 let () =
+  let execute, pump = Lui_resource.executor_queued () in
+  let images = Host_images.create ~executor:execute ~on_change:ignore () in
+  let store = Lui_store.create () in
+  let initial = Theme_vars.current_dark () in
+  Fun.protect ~finally:(fun () -> Host_images.dispose images; Theme_vars.set_dark initial) (fun () ->
+    Theme_vars.set_dark false;
+    let tex = "\\frac{x}{2}+\\sqrt{y}" in
+    let url = Native_katex.resource_url ~tex ~display:true ~dark:false () in
+    let run ops =
+      let batch = batch ops in
+      Lui_store.apply_batch store batch;
+      Host_images.sync_batch images store batch in
+    run (add 1 url @ add 2 url);
+    Theme_vars.set_dark true;
+    let run_worker () = Domain.join (Domain.spawn pump) in
+    check "Two equal formulas share one job" (run_worker () = 1);
+    Host.drain ();
+    let image id = Option.get (Host_images.image_of images id) in
+    let light = image 1 in
+    check "Formula owners share the bitmap" (light == image 2);
+    Host_images.refresh_math images store;
+    check "Refreshing the captured theme queues one new raster" (run_worker () = 1);
+    Host.drain ();
+    let dark = image 1 in
+    check "A theme switch during a pending load cannot recolor the original formula"
+      (light.ipix <> dark.ipix && light.iw = dark.iw && light.ih = dark.ih);
+    let red = Native_katex.resource_url ~ink:"#ff0000" ~tex ~display:true ~dark:true () in
+    run (add 3 red);
+    ignore (run_worker ());
+    Host.drain ();
+    let pixels = (image 3).ipix in
+    let visible = ref false in
+    for i = 0 to Bytes.length pixels / 4 - 1 do
+      let channel n = Bytes.get_uint8 pixels (4 * i + n) in
+      if channel 3 > 0 then visible := true;
+      check "Direct math pixels are premultiplied RGBA"
+        (channel 0 = channel 3 && channel 1 = 0 && channel 2 = 0)
+    done;
+    check "Explicit formula ink survives theme changes" !visible)
+
+let () =
   let install mode =
     let snapshot = Ui_theme.snapshot mode in
     Theme_vars.install_snapshot
@@ -36,26 +77,86 @@ let () =
            ]));
     Theme_vars.set_dark (mode = Ui_theme.Dark)
   in
-  install Ui_theme.Dark;
-  List.iter
-    (fun ink ->
-      let url = Native_katex.resource_url ~ink ~tex:"x^2" ~display:false ~dark:true () in
-      check ("math resource_of_url accepts " ^ ink)
-        (match Native_katex.resource_of_url url with
-         | Some r -> r.ink = Some ink
-         | None -> false);
-      match Host_images.source_of_url url with
-      | Lui_resource_loaders.Bytes bytes ->
-          check ("math source_of_url renders PNG for " ^ ink)
-            (Bytes.starts_with ~prefix:(Bytes.of_string "\x89PNG") bytes)
-      | _ -> failwith ("expected PNG bytes for math color " ^ ink))
-    [ "accent"; "popover-foreground"; "info"; "#112233"; "#112233aa" ];
-  let invalid_url =
-    Native_katex.resource_url ~ink:"muted-fg" ~tex:"x^2" ~display:false ~dark:true ()
+  let check_ink_pixels label expected (image : Lui_scene.image) =
+    let pixels = image.ipix in
+    let visible = ref false in
+    for i = 0 to Bytes.length pixels / 4 - 1 do
+      let r = Bytes.get_uint8 pixels (4 * i) in
+      let g = Bytes.get_uint8 pixels (4 * i + 1) in
+      let b = Bytes.get_uint8 pixels (4 * i + 2) in
+      let a = Bytes.get_uint8 pixels (4 * i + 3) in
+      if a > 0 then begin
+        visible := true;
+        let premul c = (c * a + 127) / 255 in
+        check (label ^ ": premultiplied RGB matches resolved theme ink")
+          (abs (r - premul expected.Lui_scene.r) <= 1
+           && abs (g - premul expected.Lui_scene.g) <= 1
+           && abs (b - premul expected.Lui_scene.b) <= 1)
+      end else
+        check (label ^ ": transparent pixels stay zeroed") (r = 0 && g = 0 && b = 0)
+    done;
+    check (label ^ ": rasterized formula has visible ink") !visible
   in
-  check "math resource_of_url rejects unknown color token"
-    (Native_katex.resource_of_url invalid_url = None);
-  install Ui_theme.Light;
+  let execute, pump = Lui_resource.executor_queued () in
+  let images = Host_images.create ~executor:execute ~on_change:ignore () in
+  let store = Lui_store.create () in
+  let initial = Theme_vars.current_dark () in
+  let run ops =
+    let batch = batch ops in
+    Lui_store.apply_batch store batch;
+    Host_images.sync_batch images store batch
+  in
+  let run_worker () = Domain.join (Domain.spawn pump) in
+  Fun.protect
+    ~finally:(fun () ->
+      Host_images.dispose images;
+      install (if initial then Ui_theme.Dark else Ui_theme.Light))
+    (fun () ->
+      install Ui_theme.Dark;
+      let inks = [ "accent"; "popover-foreground"; "info"; "#112233"; "#112233aa" ] in
+      List.iteri
+        (fun index ink ->
+          let id = index + 1 in
+          let url = Native_katex.resource_url ~ink ~tex:"x^2" ~display:false ~dark:true () in
+          check ("math resource_of_url accepts " ^ ink)
+            (match Native_katex.resource_of_url url with
+             | Some r -> r.ink = Some ink
+             | None -> false);
+          run (add id url);
+          check ("math job queued for " ^ ink) (run_worker () = 1);
+          Host.drain ();
+          let image = Option.get (Host_images.image_of images id) in
+          let expected = Option.get (Theme_vars.color_of ink) in
+          check_ink_pixels ("dark math " ^ ink) expected image)
+        inks;
+      let dark_accent = Option.get (Host_images.image_of images 1) in
+      install Ui_theme.Light;
+      Host_images.refresh_math images store;
+      check "theme switch queues refreshed rasters for mounted formulas" (run_worker () = List.length inks);
+      Host.drain ();
+      let light_accent = Option.get (Host_images.image_of images 1) in
+      check "semantic math ink recolors on light/dark theme switch"
+        (dark_accent.ipix <> light_accent.ipix);
+      check_ink_pixels "light math accent"
+        (Option.get (Theme_vars.color_of "accent")) light_accent;
+      Theme_vars.set_var "--lui-info" "#12ab34";
+      Host_images.refresh_math images store;
+      check "semantic math cache key tracks resolved token color within the same mode"
+        (run_worker () = 1);
+      Host.drain ();
+      check_ink_pixels "re-themed light math info"
+        (Lui_scene.color 0x12 0xab 0x34 255)
+        (Option.get (Host_images.image_of images 3));
+      let invalid_url =
+        Native_katex.resource_url ~ink:"muted-fg" ~tex:"x^2" ~display:false ~dark:true ()
+      in
+      check "math resource_of_url rejects unknown color token"
+        (Native_katex.resource_of_url invalid_url = None);
+      run (add 99 invalid_url);
+      ignore (run_worker ());
+      Host.drain ();
+      check "invalid math ink URL fails without publishing a bitmap"
+        (Host_images.image_of images 99 = None));
   print_endline "native math semantic color resolution: OK"
 
 let () =

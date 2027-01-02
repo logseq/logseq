@@ -1413,55 +1413,28 @@ let load_tag_titles t =
     | Some u -> not (Editor_actions.anchor_is_page_title u)
     | None -> false
   in
-  let wopts extra =
-    Wire.Map
-      (List.map
-         (fun (k, v) -> (Wire.kw k, v))
-         ([ ("except-root-class?", Wire.Bool true) ]
-          @ extra))
-  in
+  let ident row = Option.bind (Wire.get row "db/ident") Wire.as_keyword in
   ignore
     ((let* w =
-       Runtime.invoke2 "thread-api/get-all-classes"
-         (Wire.String graph)
-         (wopts [ ("except-private-tags?", Wire.Bool true) ])
+       Runtime.invoke2 "thread-api/get-all-classes" (Wire.String graph)
+         (Wire.Map [ Wire.kw "except-root-class?", Wire.Bool true
+                   ; Wire.kw "except-private-tags?", Wire.Bool false ])
      in
-     let rows = Wire.elems w in
-     let* () =
-       let titles = class_titles_of rows in
-       (* the full class list (private tags included) feeds only
-          tag_exact_titles; Page is kept separately and only joins the
-          fuzzy candidates for a non-empty query on a non-page block
-          (cljs get-matched-classes / empty search-pages). *)
-       let* w2 =
-         Runtime.invoke2 "thread-api/get-all-classes"
-           (Wire.String graph)
-           (wopts [ ("except-private-tags?", Wire.Bool false) ])
-       in
-       let rows2 = Wire.elems w2 in
-       if session = !(t.session) && graph = repo () then (
+     if session = !(t.session) && graph = repo () then (
+       let public, private_rows = List.partition (fun row ->
+         not (Option.exists Model.private_tag_ident (ident row))) (Wire.elems w) in
+       let titles = class_titles_of public in
        t.tag_titles := titles;
+       (* Private names and aliases suppress duplicate creation without
+          appearing among the public matches. *)
        t.tag_exact_titles :=
          List.concat_map
-           (fun choice ->
-              choice.title
-              :: (match choice.alias with Some alias -> [ alias ] | None -> []))
-           (class_titles_of rows2);
+           (fun choice -> choice.title :: Option.to_list choice.alias)
+           (titles @ class_titles_of private_rows);
        t.tag_page_class :=
          if editing_block then
-           let page_class =
-             List.filter
-               (fun r ->
-                 (* entity_map_wire emits db/ident as a keyword
-                    value, not a string *)
-                 Wire.get r "db/ident"
-                 = Some (Wire.Keyword "logseq.class/Page"))
-               rows2
-           in
-           class_titles_of page_class
+           class_titles_of (List.filter (fun row -> ident row = Some "logseq.class/Page") private_rows)
          else []);
-       Js.Promise.resolve ()
-     in
      (match (get t).ac with
       | _ when session <> !(t.session) || graph <> repo () -> ()
       | Some ({ kind = Tag_search; _ } as ac) ->

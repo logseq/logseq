@@ -70,28 +70,21 @@ let resolve_math_ink = function
       | None -> theme_math_ink ())
 
 let source_of_url url =
-  if Native_katex.is_resource_url url then
-    let png = Option.bind (Native_katex.resource_of_url url) (fun (resource : Native_katex.resource) ->
-      let ink = resolve_math_ink resource.ink in
-      Host_math.png_bytes ?ink ?font_size:resource.font_size
-        ~dark:(Theme_vars.current_dark ()) ~tex:resource.tex ~display:resource.display ()) in
-    Loaders.Bytes (Option.value png ~default:Bytes.empty)
-  else
-    let uri = Uri.of_string url in
-    match Uri.scheme uri, Uri.host uri with
-    | Some "file", (None | Some "") -> Loaders.Path (Platform_native.file_uri_path uri)
-    | Some "file", Some host when Sys.win32 ->
-        (match Option.bind (Resource_native.current_asset_dir ()) (fun asset_dir ->
-           shared_asset_path ~asset_dir uri) with
-         | Some path -> Loaders.Path path
-         | None when host = "localhost" -> Loaders.Path (Platform_native.file_uri_path uri)
-         | None -> Loaders.Bytes Bytes.empty)
-    | Some "file", Some "localhost" -> Loaders.Path (Platform_native.file_uri_path uri)
-    | _ ->
-        (* Browser image loading in master does not impose a Logseq-level
-           private-network policy. Match it for remote image content; general
-           application fetches keep their stricter default. *)
-        Loaders.Fetch { (Lui_plugin_fetch.request url) with allow_private = true }
+  let uri = Uri.of_string url in
+  match Uri.scheme uri, Uri.host uri with
+  | Some "file", (None | Some "") -> Loaders.Path (Platform_native.file_uri_path uri)
+  | Some "file", Some host when Sys.win32 ->
+      (match Option.bind (Resource_native.current_asset_dir ()) (fun asset_dir ->
+         shared_asset_path ~asset_dir uri) with
+       | Some path -> Loaders.Path path
+       | None when host = "localhost" -> Loaders.Path (Platform_native.file_uri_path uri)
+       | None -> Loaders.Bytes Bytes.empty)
+  | Some "file", Some "localhost" -> Loaders.Path (Platform_native.file_uri_path uri)
+  | _ ->
+      (* Browser image loading in master does not impose a Logseq-level
+         private-network policy. Match it for remote image content; general
+         application fetches keep their stricter default. *)
+      Loaders.Fetch { (Lui_plugin_fetch.request url) with allow_private = true }
 
 let animation_executor = lazy (
   let jobs = Queue.create () in
@@ -259,6 +252,49 @@ let decode ~max_edge ~defer_webp ~source ~file task encoded =
         | None -> still ())
   else still ()
 
+let request_image t store id url max_edge scope =
+  let source = t.source store id url in
+  let load task =
+    let file = match source with
+      | Loaders.Path path when max_edge > 0 -> local_file path
+      | _ -> None in
+    match Loaders.bytes_of_source task source with
+    | Error _ as error -> error
+    | Ok encoded -> decode ~max_edge ~defer_webp:t.defer_webp ~source ~file task encoded
+  in
+  Resource.request t.cache ~scope ~load
+    (Loaders.key_of_source ~kind:("img:" ^ string_of_int max_edge) source)
+
+let request_math t url scope =
+  let dark = Theme_vars.current_dark () in
+  let resource = Native_katex.resource_of_url url in
+  let ink =
+    match resource with
+    | Some (r : Native_katex.resource) -> resolve_math_ink r.ink
+    | None -> theme_math_ink ()
+  in
+  let key = Printf.sprintf "math:%b:%s:%s" dark (Option.value ink ~default:"auto") url in
+  let prepare () =
+    match resource with
+    | None -> Error "Invalid formula URL"
+    | Some resource ->
+        Host_math.prepare ?ink ?font_size:resource.font_size ~dark
+          ~tex:resource.tex ~display:resource.display () in
+  let load =
+    (* On a hit request only attaches the new scope. Avoid shaping twice. *)
+    if Resource.mem t.cache key then fun _ -> invalid_arg "Existing formula requested a second load"
+    else
+      let prepared = prepare () in
+      fun task ->
+        Semaphore.Counting.acquire still_image_slots;
+        Fun.protect ~finally:(fun () -> Semaphore.Counting.release still_image_slots) (fun () ->
+          if Resource.task_cancelled task then Error "cancelled"
+          else Result.map (fun draw ->
+            let image = draw () in
+            Still {image; size = (image.Lui_scene.iw, image.ih); original = None; file = None})
+            prepared) in
+  Resource.request t.cache ~scope ~load key
+
 let sync_node t retired store id =
   let url =
     if Lui_store.mem store id && Lui_store.kind store id = "image"
@@ -299,19 +335,12 @@ let sync_node t retired store id =
           else begin
             Hashtbl.remove t.pending id;
             let scope = Signal.scope "native-image" in
-            let source = t.source store id url in
-            let load task =
-              let file = match source with
-                | Loaders.Path path when max_edge > 0 -> local_file path
-                | _ -> None in
-              match Loaders.bytes_of_source task source with
-              | Error _ as error -> error
-              | Ok encoded -> decode ~max_edge ~defer_webp:t.defer_webp ~source ~file task encoded
-            in
             let entry =
-              Resource.request t.cache ~scope ~load
-                (Loaders.key_of_source ~kind:("img:" ^ string_of_int max_edge) source)
-            in
+              if Native_katex.is_resource_url url
+                 && Lui_query.data_attr store id "data-plugin-image-private" = None
+                 && Lui_query.data_attr store id "data-chat-attachment" <> Some "true"
+              then request_math t url scope
+              else request_image t store id url max_edge scope in
             let owner = { url; max_edge; scope; entry; preview } in
             Hashtbl.add t.owners id owner;
             Resource.watch ~scope entry (fun entry ->

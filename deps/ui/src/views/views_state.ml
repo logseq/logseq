@@ -350,15 +350,14 @@ let data_watch_hit inst affected =
       watch_hit resource affected || watch_entities_hit inst affected
   | None -> true
 
+let catalog_watch_hit inst affected =
+  affected = [] ||
+  match !(inst.catalog_watch) with
+  | Some catalog -> watch_hit catalog affected
+  | None -> true
+
 let resource_watch_hit inst affected =
-  affected = []
-  ||
-  match (!(inst.catalog_watch), !(inst.resource_watch)) with
-  | Some catalog, Some resource ->
-      watch_hit catalog affected
-      || watch_hit resource affected
-      || watch_entities_hit inst affected
-  | _ -> true
+  catalog_watch_hit inst affected || data_watch_hit inst affected
 
 let get inst : vstate = Runtime.signal_get inst.st
 

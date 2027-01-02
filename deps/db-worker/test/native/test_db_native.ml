@@ -250,6 +250,69 @@ let create_order_list_delta_conn ?(other_list_size = 0) () =
                 let eid = 100 + i in
                 child eid 99 (Printf.sprintf "a%02d" i) (Some "number") eid))))
 
+let test_order_list_batch () =
+  let conn = create_order_list_delta_conn ~other_list_size:64 () in
+  let db = db_of conn in
+  let uuids = List.init 64 (fun i ->
+    Wire.Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" (100 + i))) in
+  let snapshot db ids =
+    Ldb.entity_lookups := 0;
+    let blocks = Wire.get_exn "blocks" (Render_snapshot.canonical_blocks db ids) in
+    blocks, !Ldb.entity_lookups
+  in
+  let verify db =
+    let blocks, lookups = snapshot db (List.rev uuids) in
+    let pairs = match blocks with Wire.Map pairs -> pairs | _ -> assert false in
+    List.iteri (fun i u ->
+      check "reverse-requested siblings keep their displayed position"
+        (Wire.get_exn "block.temp/order-list-index" (List.assoc u pairs) = Wire.Int (i + 1)))
+      uuids;
+    check "batch avoids a left chain per row" (lookups < 64 * 16)
+  in
+  verify db;
+  let crowded = List.init 70 (fun i ->
+    Add (Entity_id (200 + i), "block/order", String "a62V")) in
+  verify (Datascript.db_with crowded db)
+
+let test_stale_order_positions () =
+  let db = db_of (create_stale_sibling_conn ()) in
+  let uuid e = Printf.sprintf "00000000-0000-4000-8000-%012d" e in
+  let ids = [10; 11; 12; 13] in
+  let db = Datascript.db_with (List.concat_map (fun id ->
+    [ Add (Entity_id id, "block/uuid", Uuid (uuid id));
+      Add (Entity_id id, "logseq.property/order-list-type", String "number") ]) ids) db in
+  let verify db =
+    let requested = List.map (fun id -> Wire.Uuid (uuid id)) (List.rev ids) in
+    let blocks = Wire.get_exn "blocks" (Render_snapshot.canonical_blocks db requested) in
+    let pairs = match blocks with Wire.Map pairs -> pairs | _ -> assert false in
+    let parent = Option.get (Ldb.ent_of_id db 1) in
+    let markers = Render_delta.sibling_index_markers (Ldb.get_children parent) in
+    List.iteri (fun i id ->
+      let block = List.assoc (Wire.Uuid (uuid id)) pairs in
+      check "snapshots use live sibling positions"
+        (Wire.get_exn "block.temp/order-list-index" block = Wire.Int (i + 1));
+      check "delta markers use live sibling positions"
+        (Hashtbl.find markers id = Render_delta.Present (Wire.Int (i + 1)))) ids
+  in
+  verify db;
+  verify (Datascript.db_with (List.init 70 (fun i ->
+    Add (Entity_id (200 + i), "block/order", String "a4V"))) db)
+
+let test_linked_reference_descendants () =
+  let db = Datascript.conn_from_datoms ~schema:(Db_test_util.schema ())
+    (datom ~e:11 ~a:"block/refs" ~v:(Ref 99) () ::
+     datom ~e:13 ~a:"block/refs" ~v:(Ref 98) () ::
+     List.map (fun (e, parent) -> datom ~e ~a:"block/parent" ~v:(Ref parent) ())
+       [10, 11; 11, 12; 12, 10; 13, 12]) |> db_of in
+  check "overlapping and cyclic subtrees only contribute each descendant once"
+    (Db_view.descendant_ids db [10; 11] = [10; 11; 12; 13]);
+  List.iter (fun roots ->
+    check "an excluded ancestor applies to every entry into a cycle"
+      (Db_view.matched_ref_block_ids_under_top db roots [] [99] [] = []);
+    check "a descendant can satisfy includes from every entry into a cycle"
+      (Db_view.matched_ref_block_ids_under_top db roots [98] [] [] = [10; 11; 12; 13]))
+    [[10; 11; 12]; [12; 11; 10]]
+
 (* sibling_index_markers must agree with the per-child
    order_list_index/emitted value on every child *)
 let test_order_list_index_markers_match_per_child () =
@@ -1038,6 +1101,26 @@ let test_closed_graph_connection_lifetime () =
       ignore (Db_tx.transact conn lifetime_tx);
       Endpoint_lifecycle.close_db_aux repo)
 
+let test_closed_graph_unlinked_snapshot_lifetime () =
+  let repo = "test/unlinked-snapshot-lifetime" in
+  let snapshot = Weak.create 1 in
+  let open_and_close () =
+    let conn = Db_test_util.create_conn () in
+    Worker_state.set_datascript_conn repo conn;
+    ignore (Datascript.transact_conn_string conn
+      "[{:block/title \"Needle\" :block/name \"needle\"} {:block/title \"A needle\"}]");
+    let db = db_of conn in
+    Weak.set snapshot 0 (Some db);
+    let page = Option.get (Ldb.get_page db (String "needle")) in
+    Alcotest.(check int) "unlinked mention" 1
+      (List.length (Db_view.get_unlinked_references db page.id));
+    Endpoint_lifecycle.close_db_aux repo
+  in
+  open_and_close ();
+  Gc.full_major ();
+  Gc.full_major ();
+  Alcotest.(check bool) "closed graph snapshot released" false (Weak.check snapshot 0)
+
 let connection_lifetime_cases =
   List.map (fun mode -> Alcotest.test_case ("typed-temp-" ^ mode) `Quick
                          (test_temp_batch_connection_lifetime mode))
@@ -1050,7 +1133,8 @@ let connection_lifetime_cases =
   @ List.map (fun mode -> Alcotest.test_case ("sync-temp-" ^ mode) `Quick
                            (test_sync_temp_batch_connection_lifetime mode))
       [ "success"; "body-failure"; "before-commit-failure" ]
-  @ [ Alcotest.test_case "closed-graph" `Quick test_closed_graph_connection_lifetime ]
+  @ [ Alcotest.test_case "closed-graph" `Quick test_closed_graph_connection_lifetime
+    ; Alcotest.test_case "closed-graph-unlinked-snapshot" `Quick test_closed_graph_unlinked_snapshot_lifetime ]
 
 (* (deftest batch-transact-with-temp-conn-before-commit-can-abort-live-commit-test
    ...) — before-commit runs after the temp work and before the live conn
@@ -4467,6 +4551,9 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "ordinary-sibling-skips-closed-value-property-children" `Quick test_ordinary_sibling_skips_closed_value_property_children;
     Alcotest.test_case "ordinary-sibling-ignores-stale-order-datoms" `Quick test_ordinary_sibling_ignores_stale_order_datoms;
     Alcotest.test_case "ordinary-sibling-preserves-parent-and-tie-order" `Quick test_ordinary_sibling_preserves_parent_and_tie_order;
+    Alcotest.test_case "linked-reference-descendants" `Quick test_linked_reference_descendants;
+    Alcotest.test_case "stale-order-positions" `Quick test_stale_order_positions;
+    Alcotest.test_case "order-list-batch" `Quick test_order_list_batch;
     Alcotest.test_case "order-list-index-markers-match-per-child" `Quick test_order_list_index_markers_match_per_child;
     Alcotest.test_case "order-list-shifted-uuids-reports-displaced-sibling" `Quick test_order_list_shifted_uuids_reports_displaced_sibling;
     Alcotest.test_case "order-list-shifted-uuids-covers-descendants" `Quick test_order_list_shifted_uuids_covers_descendants;

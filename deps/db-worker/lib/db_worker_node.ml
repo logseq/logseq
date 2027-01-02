@@ -1010,11 +1010,12 @@ let show_help () : unit =
     "  logs: <root-dir>/graphs/<graph-dir>/log/{db-worker-node,slow-queries}-YYYYMMDD.log (retains 7 each)"
 
 let startup_db_opts ~(create_empty_db : bool) : Wire.t =
-  if create_empty_db then
-    Wire.Map
+  let options =
+    if create_empty_db then
       [ Wire.Keyword "datoms", Wire.Array []
       ; Wire.Keyword "sync-download-graph?", Wire.Bool true ]
-  else Wire.Map []
+    else [] in
+  Wire.Map ((Wire.Keyword "return-schema?", Wire.Bool false) :: options)
 
 let close_server (server : Http_server.server) : bool E.t =
   Http_server.close server

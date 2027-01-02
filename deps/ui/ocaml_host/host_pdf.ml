@@ -13,7 +13,7 @@ external open_document : string -> string option -> open_result = "logseq_pdf_op
 external close_document : document -> unit = "logseq_pdf_close"
 external count_pages : document -> int = "logseq_pdf_page_count"
 external size_of_page : document -> int -> float * float = "logseq_pdf_page_size"
-external render_page_ppm : document -> int -> float -> Bytes.t = "logseq_pdf_render_ppm"
+external render_page_rgba : document -> int -> float -> int * int * bytes = "logseq_pdf_render_rgba"
 external select_json : document -> int -> float -> float -> float -> float -> string = "logseq_pdf_selection_json_bytecode" "logseq_pdf_selection_json"
 external select_across_pages : document -> int -> (float * float) -> int -> (float * float) -> string list
   = "logseq_pdf_selection_across_pages"
@@ -109,10 +109,11 @@ let page_size path page =
   if page < 1 then invalid_arg "PDF page must be positive";
   with_document path (fun document -> size_of_page document (page - 1))
 
-let render_ppm path page scale =
+let render_image path page scale =
   if page < 1 then invalid_arg "PDF page must be positive";
   if not (Float.is_finite scale) || scale <= 0. then invalid_arg "PDF scale must be positive";
-  with_document path (fun document -> render_page_ppm document (page - 1) scale)
+  let w, h, pixels = with_document path (fun document -> render_page_rgba document (page - 1) scale) in
+  Lui_scene.new_image ~w ~h pixels
 
 let selection_json path page x1 y1 x2 y2 =
   if page < 1 then invalid_arg "PDF page must be positive";

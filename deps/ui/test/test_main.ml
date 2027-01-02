@@ -152,6 +152,31 @@ let () =
      = "file:///C:/Zotero/%C3%A9%20%23.pdf")
 
 let () =
+  let prefix = U.han_grin ^ String.make 4096 '{' ^ " " in
+  check "an unmatched macro prefix preserves the following emphasis offsets"
+    (match Render_inline.match_tokens (prefix ^ "**ok**") with
+     | [span] -> span.tok_start = String.length prefix && span.tok_stop = String.length prefix + 6
+     | _ -> false);
+  let module G = Render_inline.Uuid_gens in
+  let uuid = "be420d00-51e9-4719-8e53-184df8ade682" in
+  let other = "bf420d00-51e9-4719-8e53-184df8ade682" in
+  let before = G.add uuid 1 G.empty in
+  let changed = G.add uuid 2 before in
+  let unrelated = G.add other 3 before in
+  let reference = "before [[" ^ uuid ^ "]] after" in
+  check "uuid reference invalidation detects a changed generation"
+    (Render_inline.title_uuid_gen_bumped reference before changed);
+  check "uuid reference invalidation ignores an unchanged generation"
+    (not (Render_inline.title_uuid_gen_bumped reference before unrelated));
+  check "uuid reference invalidation detects nested overlapping brackets"
+    (Render_inline.title_uuid_gen_bumped ("[[x[[" ^ uuid ^ "]]") before changed);
+  check "uuid reference invalidation scans Unicode prefixes"
+    (Render_inline.title_uuid_gen_bumped (U.han_grin ^ " [[" ^ uuid ^ "]]") before changed);
+  check "uuid reference invalidation ignores unclosed and non-uuid brackets"
+    (not (Render_inline.title_uuid_gen_bumped ("[[" ^ uuid ^ " and [[plain]]") before changed)
+     && not (Render_inline.title_uuid_gen_bumped "[[plain]]" before changed))
+
+let () =
   check "HTML sanitizer removes executable surfaces"
     (Render_html_safety.sanitize_attrs ~tag:"iframe"
        [ "srcdoc", "<script>alert(1)</script>"
@@ -1789,6 +1814,17 @@ let test_editor_state () =
         page = page blocks; is_last = true}] in
   let rows projection = List.filter_map (function P.Block row -> Some row | _ -> None)
       (P.rows projection) in
+  let embedded_first = project [linking; linked] in
+  check "Threading chooses the first projected UUID even across embed scopes"
+    (match P.first_block_for_uuid embedded_first "linked" with
+     | Some row -> row.block.block_original = Some ("linking", "main")
+                   && not (Lazy.is_val embedded_first.all_rows)
+     | None -> false);
+  let ordinary = project [linked] in
+  check "Threading resolves a nested UUID without flattening the projection"
+    (match P.first_block_for_uuid ordinary "embed-child" with
+     | Some row -> row.depth = 1 && not (Lazy.is_val ordinary.all_rows)
+     | None -> false);
   let projected = rows (project [linking]) in
   check "Embed projection retains linked reference count"
     ((List.hd projected).P.block.Model.block_ref_count = 1);
@@ -2587,6 +2623,7 @@ let test_cmdk_filter_dispatch ~finish =
   let module C = Cmdk_state in
   let previous_services = !C.services_ref in
   let timers = ref [] and searches = ref [] in
+  let zoom = ref true and pulls = ref 0 in
   let scheduler = Signal.scheduler () in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
   let held_search, release_search, _ = Ui_task.pending () in
@@ -2594,7 +2631,8 @@ let test_cmdk_filter_dispatch ~finish =
     "block/title", Wire.String uuid; "page?", Wire.Bool false] in
   let services = { (Cmdk_host.services ()) with
     repo = (fun () -> Some "cmdk-fixture");
-    route_is_page = (fun () -> true); route_page_uuid = (fun () -> Some "zoom-b");
+    route_is_page = (fun () -> true); route_is_block_zoom = (fun () -> !zoom);
+    route_page_uuid = (fun () -> Some (if !zoom then "zoom-b" else "page-p"));
     set_input_value = (fun _ -> ()); focus_search_input = (fun () -> ());
     set_timeout = (fun f ms -> timers := (ms, f) :: !timers);
     scroll_row_index = (fun _ -> ());
@@ -2602,6 +2640,7 @@ let test_cmdk_filter_dispatch ~finish =
     invoke = (fun name args ->
       let answer = match name, args with
         | "thread-api/pull", _ ->
+            incr pulls;
             wmap ["block/uuid", Wire.Uuid "zoom-b";
               "block/page", wmap ["block/uuid", Wire.Uuid "page-p"]]
         | "thread-api/search-blocks", [_; Wire.String q; opts] ->
@@ -2629,6 +2668,14 @@ let test_cmdk_filter_dispatch ~finish =
         (List.exists (fun (g : C.group) -> g.gid = C.G_current_page && g.gtotal = 23
            && List.exists (fun (it : C.item) -> it.act = C.Open_block "page-hit") g.gitems)
            (C.get st).groups);
+      zoom := false;
+      searches := []; timers := [];
+      dispatch_filter C.G_current_page "";
+      settle (fun () ->
+      check "An ordinary current page searches without a second entity pull"
+        (!pulls = 1 && match !searches with
+         | ["needle", opts] -> Wire.get opts "page" = Some (Wire.String "page-p")
+         | _ -> false);
       dispatch_filter C.G_codes "";
       settle (fun () ->
       check "Codes dispatch loads code results with an independent matched count"
@@ -2677,7 +2724,7 @@ let test_cmdk_filter_dispatch ~finish =
          && !(st.source_query) = "latest");
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
-      finish ()))))) )
+      finish ())))))) )
 
 let test_cmdk_files_cache_regression ~finish =
   let module C = Cmdk_state in
@@ -3236,6 +3283,11 @@ let test_cmdk_groups () =
     (match after_shortcuts with
      | c :: _ -> c.Cmdk_services.id = "ui/toggle-wide-mode"
      | [] -> false);
+  Ui_services.storage_set "commands-history" {|[{"id":"editor/move-blocks","timestamp":1}]|};
+  let first () = (List.hd (Cmdk_state.command_table ())).Cmdk_services.id in
+  check "Palette ranking sees stored invocations" (first () = "editor/move-blocks");
+  Ui_services.storage_set "commands-history" {|[{"id":"go/search-in-page","timestamp":2}]|};
+  check "Palette ranking observes a replaced history" (first () = "go/search-in-page");
   Ui_services.storage_remove "commands-history"
 
 let test_cmdk_cached_filters () =
@@ -5406,6 +5458,10 @@ let test_pane_document () =
       ; []; [ Wire.Array [ Wire.Keyword "page-membership" ] ] ]);
   check "a pane ignores other pages"
     (not (Pane_document.affected_by (changed "entity" "other") document));
+  check "a UUID lookup for an unrelated block does not refresh the pane"
+    (not (Pane_document.affected_by (changed "page-lookup" "other") document));
+  check "page name changes refresh the pane"
+    (Pane_document.affected_by [Wire.Array [Wire.Keyword "page-lookup"; Wire.String "renamed"]] document);
   check "new rows keep the pane frame"
     (Pane_document.same_frame document { document with blocks = [ child ] });
   check "a new title replaces the pane frame"
@@ -8328,6 +8384,38 @@ let test_views_table2 () =
 
 (* ---- Properties_data pure helpers ---- *)
 
+let test_checkbox_batch ~finish =
+  let open Promise_ext in
+  let worker = !Runtime.worker and model = !model_stub in
+  model_stub := { model with repo = Some "checkbox-test" };
+  let calls = ref [] in
+  ignore (Fake_worker.install (fun name args ->
+    calls := name :: !calls;
+    match name, args with
+    | "thread-api/pull-many", [_; _; Wire.Array ids] ->
+        Wire.Array (List.map (function
+          | Wire.List [_; Wire.Uuid "task"] ->
+              wmap ["db/id", Wire.Int 1; "block/tags", Wire.Array [
+                wmap ["db/id", Wire.Int 2;
+                      "logseq.property/checkbox-display-properties", Wire.Array [Wire.Int 3];
+                      "logseq.property/choice-exclusions", Wire.Array [wmap ["db/id", Wire.Int 4]]]]]
+          | _ -> Wire.Nil) ids)
+    | _ -> Wire.Nil));
+  ignore (
+    let* scopes = Js.Promise.all (Array.map (fun uuid ->
+      Properties_data.choice_checkbox_scope uuid 3) [| "task"; "other"; "task" |]) in
+    ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
+    let* disconnected = Properties_data.choice_checkbox_scope "task" 3 in
+    check "Closing a graph before a checkbox batch returns leaves the picker visible"
+      (disconnected = None);
+    Runtime.worker := worker;
+    model_stub := model;
+    check "Checkbox controls share a single worker request" (!calls = ["thread-api/pull-many"]);
+    check "Each checkbox keeps its own tag settings and exclusions"
+      (scopes = [| Some ([1; 2], [4]); None; Some ([1; 2], [4]) |]);
+    finish ();
+    Js.Promise.resolve ())
+
 let test_props_data () =
   let row =
     wmap
@@ -9134,6 +9222,7 @@ let () =
     [ (* Run before other scenarios queue debounced, global property refreshes. *)
       Shared_ui_regression_test.task_history_refetch_on_enable
         ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+    ; test_checkbox_batch
     ; test_zip_asset_exclusions
     ; test_startup_graph_resolution
     ; test_graph_creation_and_open
