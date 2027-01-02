@@ -386,6 +386,27 @@ let () =
     (match failed () with exception Startup_failure -> true | _ -> false);
   Host.drain ()
 
+let () =
+  let window = Domain.self () in
+  List.iter (fun graph_first ->
+    let ready = ref graph_first and owners = ref [] in
+    let start = Native_embed.plugin_startup ~graph_ready:(fun () -> !ready)
+        (fun () -> owners := Domain.self () :: !owners) in
+    let finish = Host_requests.start_accessory (fun () ->
+      Host.enqueue (fun () -> start `Graph_check);
+      []) in
+    ignore (finish ());
+    check "Startup cannot create a plugin runtime on the boot domain" (!owners = []);
+    Host.enqueue (fun () -> start `Window_ready);
+    ignore (Native_embed.pump ());
+    check "The window waits for a graph before starting plugins"
+      (!owners = if graph_first then [window] else []);
+    ready := true;
+    start `Graph_check;
+    start `Graph_check;
+    check "Plugins start once on the window thread" (!owners = [window])
+  ) [true; false]
+
 let legacy_auth_fixture =
   {|{"id-token":"fixture-id","access-token":"fixture-access","refresh-token":"fixture-refresh"}|}
 

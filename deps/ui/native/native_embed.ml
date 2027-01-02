@@ -513,38 +513,43 @@ let perf_mark name t0 =
   if Lazy.force perf_log
   then Printf.eprintf "[perf] %s %.1fms\n%!" name (perf_ms () -. t0)
 
-(* Portable plugin autoload is gated on a settled graph context:
-   activation snapshots the editing/graph state, and loading while the
-   reducer has not yet absorbed Boot_graph_ready captures a repo-less
-   snapshot that stays permanently stale (every read then fails its
-   coherence check). The boot chain attempts autoload directly, and
-   every UI flush re-checks the gate — events are constant in a live
-   app, so the load lands within the first interaction frames after the
-   graph is actually ready rather than racing it. *)
-let plugins_booted = ref false
-let plugin_graph = ref None
-let plugins_ready, finish_plugins, fail_plugins = Js.Promise.pending ()
+(* Boot can pump the mailbox on a temporary domain. QuickJS must be
+   created on the window thread, with a settled graph for its snapshot. *)
+let plugin_startup ~graph_ready load =
+  let phase = ref `Waiting_for_window in
+  fun (event : [ `Graph_check | `Window_ready ]) ->
+    if event = `Window_ready && !phase = `Waiting_for_window then
+      phase := `Waiting_for_graph;
+    if !phase = `Waiting_for_graph && graph_ready () then begin
+      phase := `Started;
+      load ()
+    end
 
-let maybe_autoload_plugins () =
-  (* The startup domain can finish boot before the SDL handoff. QuickJS
-     runtimes must be created on the thread that will dispatch events. *)
-  if Domain.is_main_domain () && Option.exists ((<>) (Runtime.repo ())) !plugin_graph then begin
-    plugin_graph := Some (Runtime.repo ());
-    Plugin_local.cancel_service_calls ()
-  end;
-  if not !plugins_booted && Domain.is_main_domain ()
-     && (Runtime.model ()).Model.repo <> None then begin
-    plugins_booted := true;
-    plugin_graph := Some (Runtime.repo ());
-    (* Same boot-frozen gate as Plugin_host.setup: the preference only
-       takes effect after a restart. *)
-    if Settings_state.plugin_system_boot () then
-      ignore (Ui_task.catch
-        (Ui_task.bind (Plugin_packages.autoload ()) (fun _ ->
-          finish_plugins (); Ui_task.resolve ()))
-        (fun error -> fail_plugins error; Ui_task.resolve ()))
-    else finish_plugins ()
-  end
+let plugins_ready, finish_plugins, fail_plugins = Js.Promise.pending ()
+let plugin_graph = ref None
+let start_plugins =
+  let start =
+    plugin_startup ~graph_ready:(fun () -> (Runtime.model ()).Model.repo <> None)
+      (fun () ->
+        plugin_graph := Some (Runtime.repo ());
+        (* Same boot-frozen gate as Plugin_host.setup: the preference only
+           takes effect after a restart. *)
+        if Settings_state.plugin_system_boot () then
+          ignore (Ui_task.catch
+            (Ui_task.bind (Plugin_packages.autoload ()) (fun _ ->
+              finish_plugins (); Ui_task.resolve ()))
+            (fun error -> fail_plugins error; Ui_task.resolve ()))
+        else finish_plugins ())
+  in
+  fun event ->
+    (match event with
+     | `Graph_check ->
+         if Domain.is_main_domain () && Option.exists ((<>) (Runtime.repo ())) !plugin_graph then begin
+           plugin_graph := Some (Runtime.repo ());
+           Plugin_local.cancel_service_calls ()
+         end
+     | `Window_ready -> ());
+    start event
 
 (* Plugin navigation follows the app's own route gating and alias redirects.
    Entity ids cannot route: they are local to a session. *)
@@ -677,8 +682,8 @@ let boot (window : Boot.window) =
          (match window with
           | Main ->
               if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
-              maybe_autoload_plugins ()
-          | Settings _ -> maybe_autoload_plugins (); Settings_state.poke ()
+              start_plugins `Graph_check
+          | Settings _ -> start_plugins `Graph_check; Settings_state.poke ()
           | Quick_capture _ -> ());
          Js.Promise.resolve ())
        (Boot.run ~window ()));
@@ -708,7 +713,6 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   Platform.install_ui_services ~paints_caret ~assert_owner:assert_entry_owner ~request_flush:Runtime.flush ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   load_dictionary ();
   Keyboard_capture.install ();
-  plugins_booted := (match window with Quick_capture _ -> true | _ -> false);
   Queue.clear pending_batches;
   let os =
     match platform_code with
@@ -879,7 +883,7 @@ let dispatch_lui (event : Lui_protocol.event) =
            let t1 = perf_ms () in
            ignore (Lui_app.flush app);
            perf_mark "flush" t1;
-           maybe_autoload_plugins ();
+           start_plugins `Graph_check;
        | None -> ());
       let t3 = perf_ms () in
       let out = take_patches_dbg "lui" in
