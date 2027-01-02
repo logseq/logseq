@@ -59,6 +59,71 @@ let test_canvas prefix =
       check "scaled text font serialized" (contains "font-size=\"32\"" svg && contains "font-weight=\"300\"" svg);
       check "text escaped" (contains (prefix ^ "A&amp;B&lt;node&gt;") svg);
       check "svg clipped to viewport" (contains "clip-path=\"url(#viewport)\"" svg);
+      (* Select, Popover, and Split SVG export coverage *)
+      let controls_canvas =
+        Canvas
+          { children =
+              [| Canvas_node
+                   { key = "select"; x = 0.; y = 0.; measure = false;
+                     child =
+                       Select
+                         { value = Some "high"; placeholder = "Priority"; label = Some "Priority";
+                           disabled = false;
+                           options =
+                             [| { opt_value = "low"; opt_label = "Low"; opt_icon = None; opt_disabled = false }
+                              ; { opt_value = "high"; opt_label = prefix ^ "High"; opt_icon = Some "flag"; opt_disabled = false } |];
+                           on_change = 1 } }
+               ; Canvas_node
+                   { key = "popover-open"; x = 0.; y = 40.; measure = false;
+                     child =
+                       Popover
+                         { open_ = true; side = Popover_below; align = Popover_start; offset = 4.;
+                           trigger = text_style (prefix ^ "Trigger") "#112233";
+                           content = text_style (prefix ^ "PopupBody") "#445566";
+                           on_dismiss = 2 } }
+               ; Canvas_node
+                   { key = "popover-closed"; x = 0.; y = 90.; measure = false;
+                     child =
+                       Popover
+                         { open_ = false; side = Popover_above; align = Popover_end; offset = 6.;
+                           trigger = text_style "ClosedTrigger" "#112233";
+                           content = text_style "HiddenBody" "#445566";
+                           on_dismiss = 3 } }
+               ; Canvas_node
+                   { key = "split"; x = 0.; y = 130.; measure = false;
+                     child =
+                       Split
+                         { sizing = Split_first_width 120; gap = 6; label = Some "Details";
+                           first = text_style (prefix ^ "LeftPane") "#112233";
+                           second = text_style (prefix ^ "RightPane") "#223344";
+                           on_resize = None } }
+               |];
+            background = None; offset_x = 0.; offset_y = 0.; scale = 1.;
+            pan_enabled = false; zoom_enabled = false; cursor = None;
+            on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
+      in
+      let wrapped =
+        Split
+          { sizing = Split_fraction 0.3; gap = 4; label = None;
+            first = text_style "Sidebar" "#112233";
+            second =
+              Popover
+                { open_ = false; side = Popover_below; align = Popover_start; offset = 4.;
+                  trigger = controls_canvas;
+                  content = text_style "Ignored" "#112233";
+                  on_dismiss = 4 };
+            on_resize = None }
+      in
+      (match Host_export_svg.render ~width:400. ~height:300. wrapped with
+       | None -> check "canvas inside split+popover serializes" false
+       | Some controls_svg ->
+           check "select renders selected option label" (contains (prefix ^ "High") controls_svg);
+           check "open popover renders trigger and body"
+             (contains (prefix ^ "Trigger") controls_svg && contains (prefix ^ "PopupBody") controls_svg);
+           check "closed popover omits hidden content"
+             (contains "ClosedTrigger" controls_svg && not (contains "HiddenBody" controls_svg));
+           check "split renders both panes"
+             (contains (prefix ^ "LeftPane") controls_svg && contains (prefix ^ "RightPane") controls_svg));
       if !failures <> [] then begin
         prerr_endline svg;
         List.iter (fun failure -> prerr_endline ("FAILED: " ^ failure)) !failures;

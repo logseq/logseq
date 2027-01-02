@@ -140,6 +140,391 @@ let plugin_viewport_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value state)
 
+let select_probe application scheduler =
+  let scope = Signal.scope "plugin-select-probe" in
+  let context = Lui_ui.context application scope in
+  let options =
+    [| { Plugin_ui.opt_value = "todo"; opt_label = "Todo"; opt_icon = Some "circle"; opt_disabled = false }
+     ; { Plugin_ui.opt_value = "active"; opt_label = "Active"; opt_icon = Some "check"; opt_disabled = false }
+     ; { Plugin_ui.opt_value = "locked"; opt_label = "Locked"; opt_icon = None; opt_disabled = true } |]
+  in
+  let make ?(value = None) ?(placeholder = "Pick status") ?(disabled = false) ?(slot = 11) () =
+    Plugin_ui.Select
+      { value; placeholder; label = Some "Status"; disabled; options; on_change = slot }
+  in
+  let tree = make () in
+  let state = Signal.state scheduler tree in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] tree)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let update next =
+    Signal.set state next;
+    ignore (Lui_runtime.flush application)
+  in
+  let fire_event ev =
+    ignore (Lui_runtime.dispatch application ev);
+    ignore (Lui_runtime.flush application);
+    Host.drain ()
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let select_id =
+    match collect_kind Lui_protocol.Select root [] with
+    | [id] -> id
+    | _ -> failwith "select probe: expected one Select node"
+  in
+  check "select initial text is empty when value unset"
+    (prop_of select_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue ""));
+  check "select placeholder set"
+    (prop_of select_id Lui_protocol.PlaceholderValue = Some (Lui_protocol.StringValue "Pick status"));
+  check "select accessibility label set"
+    (prop_of select_id Lui_protocol.AccessibilityLabel = Some (Lui_protocol.StringValue "Status"));
+  check "select menu initially closed"
+    (collect_kind Lui_protocol.DropdownMenu root [] = []);
+  check "select value/placeholder/disabled changes preserve structural fingerprint"
+    (Plugin_surface_view.fingerprint_string tree
+     = Plugin_surface_view.fingerprint_string (make ~value:(Some "active") ~placeholder:"Other" ~disabled:true ()));
+  fire_event (Lui_protocol.Press select_id);
+  let menu_id =
+    match collect_kind Lui_protocol.DropdownMenu root [] with
+    | [id] -> id
+    | _ -> failwith "select probe: expected DropdownMenu after pressing Select"
+  in
+  let items = List.rev (collect_kind Lui_protocol.MenuItem menu_id []) in
+  check "select menu renders all option items" (List.length items = 3);
+  let item_active = List.nth items 1 in
+  let item_locked = List.nth items 2 in
+  check "select option icon mapped to app icon"
+    (prop_of item_active Lui_protocol.InlineIconName = Some (Lui_protocol.StringValue "app:check"));
+  check "select disabled option disables menu item"
+    (prop_of item_locked Lui_protocol.Enabled = Some (Lui_protocol.BoolValue false));
+  fire_event (Lui_protocol.Press item_active);
+  check "selecting option dispatches value payload and closes menu"
+    (!dispatched = [11, Json.Object ["value", Json.String "active"]]
+     && collect_kind Lui_protocol.DropdownMenu root [] = []);
+  update (make ~value:(Some "active") ~slot:19 ());
+  check "updating selected value preserves Select node identity"
+    (collect_kind Lui_protocol.Select root [] = [select_id]);
+  check "updating selected value updates trigger text in place"
+    (prop_of select_id Lui_protocol.TextValue = Some (Lui_protocol.StringValue "Active"));
+  (* Reopen and verify slot refresh + disabled closing *)
+  fire_event (Lui_protocol.Press select_id);
+  let menu_id2 =
+    match collect_kind Lui_protocol.DropdownMenu root [] with
+    | [id] -> id
+    | _ -> failwith "select probe: expected DropdownMenu on reopen"
+  in
+  let items2 = List.rev (collect_kind Lui_protocol.MenuItem menu_id2 []) in
+  check "selected option reflects current value"
+    (prop_of (List.nth items2 1) Lui_protocol.Selected = Some (Lui_protocol.BoolValue true));
+  update (make ~value:(Some "active") ~disabled:true ~slot:19 ());
+  check "disabling select preserves identity, disables trigger, and closes open menu"
+    (collect_kind Lui_protocol.Select root [] = [select_id]
+     && prop_of select_id Lui_protocol.Enabled = Some (Lui_protocol.BoolValue false)
+     && collect_kind Lui_protocol.DropdownMenu root [] = []);
+  update (make ~value:(Some "active") ~disabled:false ~slot:19 ());
+  check "re-enabling select after disable keeps menu closed until pressed again"
+    (collect_kind Lui_protocol.Select root [] = [select_id]
+     && prop_of select_id Lui_protocol.Enabled = Some (Lui_protocol.BoolValue true)
+     && collect_kind Lui_protocol.DropdownMenu root [] = []);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
+let popover_probe application scheduler =
+  let scope = Signal.scope "plugin-popover-probe" in
+  let context = Lui_ui.context application scope in
+  let make ~open_ ~content ?(slot = 42) () =
+    Plugin_ui.Column
+      { layout = None; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
+        main = None; cross = None; background = None; border_color = None;
+        border_width = 0; corner_radius = 0; shadow = false;
+        width = None; max_width = None; height = None; width_viewport = None; height_viewport = None;
+        shrink = None;
+        children =
+          [| Plugin_ui.Popover
+               { open_; side = Plugin_ui.Popover_right; align = Plugin_ui.Popover_center; offset = 8.;
+                 trigger =
+                   Plugin_ui.Button
+                     { label = "Trigger"; on_press = 1; on_navigate = None;
+                       navigation_target = false; variant = Plugin_ui.Default;
+                       icon = None; children = [||] };
+                 content; on_dismiss = slot } |] }
+  in
+  let body_a text =
+    Plugin_ui.Column
+      { layout = None; gap = 2; padding = 0; padding_horizontal = None; padding_vertical = None;
+        main = None; cross = None; background = None; border_color = None;
+        border_width = 0; corner_radius = 0; shadow = false;
+        width = None; max_width = None; height = None; width_viewport = None; height_viewport = None;
+        shrink = None; children = [| probe_text text |] }
+  in
+  let body_b =
+    Plugin_ui.Row
+      { gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None;
+        main = None; cross = None; background = None; border_color = None;
+        border_width = 0; corner_radius = 0; shadow = false;
+        width = None; max_width = None; height = None; width_viewport = None; height_viewport = None;
+        shrink = None; flex_wrap = false;
+        children = [| probe_text "alpha"; probe_text "beta" |] }
+  in
+  let initial = make ~open_:false ~content:(body_a "initial") () in
+  check "popover open and content changes keep enclosing structural fingerprint stable"
+    (Plugin_surface_view.fingerprint_string initial
+     = Plugin_surface_view.fingerprint_string (make ~open_:true ~content:body_b ()));
+  let state = Signal.state scheduler initial in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let update next =
+    Signal.set state next;
+    ignore (Lui_runtime.flush application)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let trigger_id =
+    match collect_kind Lui_protocol.Button root [] with
+    | [id] -> id
+    | _ -> failwith "popover probe: expected one trigger Button"
+  in
+  check "closed popover mounts no Popover node"
+    (collect_kind Lui_protocol.Popover root [] = []);
+  update (make ~open_:true ~content:(body_a "initial") ());
+  check "opening popover does not remount trigger"
+    (collect_kind Lui_protocol.Button root [] = [trigger_id]);
+  let popover_id =
+    match collect_kind Lui_protocol.Popover root [] with
+    | [id] -> id
+    | _ -> failwith "popover probe: expected one Popover node when open"
+  in
+  check "popover anchor side/align/offset reach LUI props"
+    (prop_of popover_id Lui_protocol.AnchorValue = Some (Lui_protocol.StringValue "right")
+     && prop_of popover_id Lui_protocol.AnchorAlignmentValue = Some (Lui_protocol.StringValue "center")
+     && prop_of popover_id Lui_protocol.AnchorOffset = Some (Lui_protocol.FloatValue 8.));
+  let content_text_id =
+    match collect_kind Lui_protocol.Text popover_id [] with
+    | [id] -> id
+    | _ -> failwith "popover probe: expected content Text node"
+  in
+  update (make ~open_:true ~content:(body_a "updated") ~slot:99 ());
+  check "updating popover content value keeps trigger, popover, and content mounted"
+    (collect_kind Lui_protocol.Button root [] = [trigger_id]
+     && collect_kind Lui_protocol.Popover root [] = [popover_id]
+     && collect_kind Lui_protocol.Text popover_id [] = [content_text_id]
+     && runtime_texts application popover_id = ["updated"]);
+  update (make ~open_:true ~content:body_b ~slot:99 ());
+  check "changing popover content structure reconciles body without remounting trigger or popover"
+    (collect_kind Lui_protocol.Button root [] = [trigger_id]
+     && collect_kind Lui_protocol.Popover root [] = [popover_id]
+     && runtime_texts application popover_id = ["alpha"; "beta"]);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.Dismiss popover_id));
+  ignore (Lui_runtime.flush application);
+  check "popover dismiss dispatches latest onDismiss slot"
+    (!dispatched = [99, Json.Null]);
+  update (make ~open_:false ~content:body_b ~slot:99 ());
+  check "closing popover unmounts Popover while preserving trigger"
+    (collect_kind Lui_protocol.Popover root [] = []
+     && collect_kind Lui_protocol.Button root [] = [trigger_id]);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state)
+
+let split_probe application scheduler =
+  let scope = Signal.scope "plugin-split-probe" in
+  let context = Lui_ui.context application scope in
+  let make sizing ?(slot = 77) first second =
+    Plugin_ui.Split
+      { sizing; gap = 8; label = Some "Workspace split"; first; second; on_resize = Some slot }
+  in
+  let prop_of node prop =
+    Option.bind (Hashtbl.find_opt application.Lui_runtime.runtime_properties node)
+      (Lui_protocol.Property_map.find_opt prop)
+  in
+  let rec collect_kind target node acc =
+    let acc =
+      if Hashtbl.find_opt application.Lui_runtime.mounted_nodes node = Some target
+      then node :: acc else acc
+    in
+    List.fold_left (fun acc child -> collect_kind target child acc) acc
+      (Lui_runtime.children application node)
+  in
+  (* Fraction sizing mode *)
+  let initial = make (Plugin_ui.Split_fraction 0.4) (probe_text "left") (probe_text "right") in
+  check "split sizing value changes preserve structural fingerprint"
+    (Plugin_surface_view.fingerprint_string initial
+     = Plugin_surface_view.fingerprint_string
+         (make (Plugin_ui.Split_fraction 0.65) (probe_text "left2") (probe_text "right2")));
+  let state = Signal.state scheduler initial in
+  let dispatched = ref [] in
+  let dispatch ~slot ~args = dispatched := (slot, args) :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value state) [] initial)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let split_id =
+    match collect_kind Lui_protocol.Split root [] with
+    | [id] -> id
+    | _ -> failwith "split probe: expected one Split node"
+  in
+  let child_texts = List.rev (collect_kind Lui_protocol.Text split_id []) in
+  check "split mounts both panes with gap, label, and fraction sizing"
+    (List.length child_texts = 2
+     && prop_of split_id Lui_protocol.Gap = Some (Lui_protocol.IntValue 8)
+     && prop_of split_id Lui_protocol.AccessibilityLabel = Some (Lui_protocol.StringValue "Workspace split")
+     && prop_of split_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.4)
+     && prop_of split_id Lui_protocol.FirstPaneWidth = None);
+  Signal.set state (make (Plugin_ui.Split_fraction 0.65) ~slot:81 (probe_text "left-updated") (probe_text "right-updated"));
+  ignore (Lui_runtime.flush application);
+  check "split fraction update keeps split and child panes mounted"
+    (collect_kind Lui_protocol.Split root [] = [split_id]
+     && List.rev (collect_kind Lui_protocol.Text split_id []) = child_texts
+     && prop_of split_id Lui_protocol.ProgressValue = Some (Lui_protocol.FloatValue 0.65)
+     && runtime_texts application split_id = ["left-updated"; "right-updated"]);
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_id, 0.72)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_id, 0.0)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_id, 1.0)));
+  ignore (Lui_runtime.flush application);
+  check "split fraction resize dispatches clamped fraction payload to latest slot"
+    (List.rev !dispatched
+     = [ 81, Json.Object ["fraction", Json.Number 0.72]
+       ; 81, Json.Object ["fraction", Json.Number 0.05]
+       ; 81, Json.Object ["fraction", Json.Number 0.95] ]);
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state);
+  (* First_width sizing mode *)
+  let scope_px = Signal.scope "plugin-split-px-probe" in
+  let context_px = Lui_ui.context application scope_px in
+  let initial_px = make (Plugin_ui.Split_first_width 240) ~slot:88 (probe_text "nav") (probe_text "body") in
+  let state_px = Signal.state scheduler initial_px in
+  let dispatched_px = ref [] in
+  let dispatch_px ~slot ~args = dispatched_px := (slot, args) :: !dispatched_px in
+  let root_px =
+    Lui_elements.mount context_px
+      (Plugin_surface_view.render_signaled dispatch_px (Signal.value state_px) [] initial_px)
+  in
+  Signal.mount scope_px;
+  ignore (Lui_runtime.flush application);
+  let split_px_id =
+    match collect_kind Lui_protocol.Split root_px [] with
+    | [id] -> id
+    | _ -> failwith "split probe: expected pixel Split node"
+  in
+  check "split firstWidth sets FirstPaneWidth"
+    (prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 240.)
+     && prop_of split_px_id Lui_protocol.ProgressValue = None);
+  Signal.set state_px (make (Plugin_ui.Split_first_width 320) ~slot:88 (probe_text "nav") (probe_text "body"));
+  ignore (Lui_runtime.flush application);
+  check "split firstWidth update keeps node mounted"
+    (collect_kind Lui_protocol.Split root_px [] = [split_px_id]
+     && prop_of split_px_id Lui_protocol.FirstPaneWidth = Some (Lui_protocol.FloatValue 320.));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_px_id, 280.6)));
+  ignore (Lui_runtime.dispatch application (Lui_protocol.ValueChanged (split_px_id, 12.)));
+  ignore (Lui_runtime.flush application);
+  check "split firstWidth resize dispatches rounded clamped integer payload"
+    (List.rev !dispatched_px
+     = [ 88, Json.Object ["firstWidth", Json.Number 281.]
+       ; 88, Json.Object ["firstWidth", Json.Number 40.] ]);
+  (* scale_node check for Split and Popover *)
+  (match Plugin_surface_view.scale_node 2. initial_px with
+   | Plugin_ui.Split { sizing = Split_first_width 480; gap = 16; _ } -> ()
+   | _ -> failwith "split scale_node should scale firstWidth and gap");
+  (match Plugin_surface_view.scale_node 2. initial with
+   | Plugin_ui.Split { sizing = Split_fraction 0.4; gap = 16; _ } -> ()
+   | _ -> failwith "split scale_node should preserve fraction");
+  Signal.dispose_scope scope_px;
+  Lui_runtime.drop_subtree application root_px;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value state_px)
+
+let controls_broker_probe () =
+  let broker = Plugin_broker.create () in
+  let id = success (plugin_id "controls-broker-probe") in
+  let session = Plugin_broker.open_session broker id [Editor_command] in
+  let invocation =
+    Plugin_broker.begin_invocation broker session
+      { Plugin_broker.get_editing_context = (fun () -> Ui_task.resolve (Error Unsupported))
+      ; current = (fun () -> true) }
+  in
+  let desc =
+    success (Plugin_protocol.surface_descriptor
+      (Json.Object ["key", Json.String "p"; "title", Json.String "P"; "kind", Json.String "pane"]))
+  in
+  ignore (success (task (Plugin_broker.dispatch broker session invocation (Register_surface desc))));
+  let remote_img = Json.Object ["type", Json.String "image"; "url", Json.String "https://blocked.example/a.png"] in
+  let text_ok = Json.Object ["type", Json.String "text"; "content", Json.String "ok"] in
+  let cb slot = Json.Object ["slot", Json.Number slot] in
+  let popover_with_blocked_content =
+    Json.Object
+      [ "type", Json.String "popover"; "open", Json.Bool true
+      ; "trigger", text_ok; "content", remote_img; "onDismiss", cb 1. ]
+  in
+  let split_with_blocked_second =
+    Json.Object
+      [ "type", Json.String "split"; "first", text_ok; "second", remote_img ]
+  in
+  check "broker rejects ungranted image inside popover content"
+    (task (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("p", popover_with_blocked_content)))
+     = Error Invalid_request);
+  check "broker rejects ungranted image inside split pane"
+    (task (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("p", split_with_blocked_second)))
+     = Error Invalid_request);
+  let valid_tree =
+    Json.Object
+      [ "type", Json.String "split"
+      ; "fraction", Json.Number 0.35
+      ; "first", Json.Object
+          [ "type", Json.String "select"
+          ; "value", Json.String "a"
+          ; "options", Json.Array [| Json.Object ["value", Json.String "a"; "label", Json.String "A"] |]
+          ; "onChange", cb 2. ]
+      ; "second", Json.Object
+          [ "type", Json.String "popover"
+          ; "open", Json.Bool false
+          ; "trigger", text_ok
+          ; "content", text_ok
+          ; "onDismiss", cb 3. ] ]
+  in
+  check "broker accepts valid select/popover/split tree"
+    (task (Plugin_broker.dispatch broker session invocation (Set_ui_tree ("p", valid_tree)))
+     = Ok Ui_tree_updated);
+  Plugin_broker.close_session broker session
+
 let wheel_registration_probe application scheduler =
   let scope = Signal.scope "wheel-registration-probe" in
   let context = Lui_ui.context application scope in
@@ -655,6 +1040,10 @@ let run path =
   let scheduler, application = start_graph () in
   canvas_reconcile_probe application scheduler;
   plugin_viewport_probe application scheduler;
+  select_probe application scheduler;
+  popover_probe application scheduler;
+  split_probe application scheduler;
+  controls_broker_probe ();
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;
@@ -1045,7 +1434,9 @@ let run path =
         | Scroll node -> contains_canvas node.child
         | Drop_target node -> contains_canvas node.target_child
         | Drag_source node -> contains_canvas node.source_child
-        | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
+        | Popover node -> contains_canvas node.trigger || contains_canvas node.content
+        | Split node -> contains_canvas node.first || contains_canvas node.second
+        | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
         | Navigation _ | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> false
       in
       let has_canvas = contains_canvas tree in

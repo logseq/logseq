@@ -67,3 +67,67 @@ test('viewport anchors and multiline input validate options before publication',
   assert.throws(() => ui.input({ multiline: 1, onChange() {} }))
   assert.doesNotThrow(() => ui.input({ multiline: true, onChange() {}, onSubmit() {} }))
 })
+
+test('select, popover, and split validate props and serialize state refs', async () => {
+  const selected = logseq.state('todo')
+  const open = logseq.state(false)
+  const ratio = logseq.state(0.4)
+
+  const selectNode = ui.select({
+    value: selected,
+    placeholder: 'Pick status',
+    label: 'Status',
+    disabled: false,
+    options: [
+      { value: 'todo', label: 'Todo', icon: 'circle' },
+      { value: 'done', label: 'Done', disabled: true },
+    ],
+    onChange: ({ value }) => { selected.value = value },
+  })
+  assert.equal(selectNode.type, 'select')
+  assert.equal(selectNode.options.length, 2)
+  assert.doesNotThrow(() => ui.select({ value: null, options: [], onChange() {} }))
+  assert.throws(() => ui.select({ options: [{ value: 'a', label: 'A' }, { value: 'a', label: 'B' }], onChange() {} }))
+  assert.throws(() => ui.select({ options: [{ value: '', label: 'Empty' }], onChange() {} }))
+  assert.throws(() => ui.select({ options: [{ value: 'a', label: '' }], onChange() {} }))
+  assert.throws(() => ui.select({ options: [{ value: 'a', label: 'A', icon: 'Bad!' }], onChange() {} }))
+  assert.throws(() => ui.select({
+    options: Array.from({ length: 257 }, (_, i) => ({ value: 'v' + i, label: 'Item ' + i })),
+    onChange() {},
+  }))
+  assert.throws(() => ui.select({ options: [], onChange: 'bad' }))
+
+  const popoverNode = ui.popover({
+    open,
+    side: 'right',
+    align: 'center',
+    offset: 8,
+    trigger: ui.button({ label: 'Info', onPress: () => { open.value = !open.value } }),
+    content: ui.text('Details'),
+    onDismiss: () => { open.value = false },
+  })
+  assert.equal(popoverNode.type, 'popover')
+  assert.throws(() => ui.popover({ open: 'yes', trigger: ui.text('t'), content: ui.text('c'), onDismiss() {} }))
+  assert.throws(() => ui.popover({ open: true, side: 'top', trigger: ui.text('t'), content: ui.text('c'), onDismiss() {} }))
+  assert.throws(() => ui.popover({ open: true, align: 'stretch', trigger: ui.text('t'), content: ui.text('c'), onDismiss() {} }))
+  assert.throws(() => ui.popover({ open: true, offset: 65, trigger: ui.text('t'), content: ui.text('c'), onDismiss() {} }))
+  assert.throws(() => ui.popover({ open: true, trigger: ui.text('t'), content: ui.text('c'), onDismiss: null }))
+
+  const splitFrac = ui.split({
+    fraction: ratio,
+    gap: 6,
+    label: 'Two panes',
+    first: ui.text('Left'),
+    second: ui.text('Right'),
+    onResize: ({ fraction }) => { ratio.value = fraction },
+  })
+  assert.equal(splitFrac.type, 'split')
+  assert.doesNotThrow(() => ui.split({ firstWidth: 240, first: ui.text('L'), second: ui.text('R'), onResize() {} }))
+  assert.throws(() => ui.split({ fraction: 0.5, firstWidth: 200, first: ui.text('L'), second: ui.text('R') }))
+  assert.throws(() => ui.split({ fraction: 0.04, first: ui.text('L'), second: ui.text('R') }))
+  assert.throws(() => ui.split({ fraction: 0.96, first: ui.text('L'), second: ui.text('R') }))
+  assert.throws(() => ui.split({ firstWidth: 39, first: ui.text('L'), second: ui.text('R') }))
+  assert.throws(() => ui.split({ firstWidth: 240.5, first: ui.text('L'), second: ui.text('R') }))
+  assert.throws(() => ui.split({ gap: 65, first: ui.text('L'), second: ui.text('R') }))
+  assert.throws(() => ui.split({ first: ui.text('L'), second: ui.text('R'), onResize: 'bad' }))
+})

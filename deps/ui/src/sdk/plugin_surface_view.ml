@@ -129,6 +129,61 @@ let overlay_alignment_name (alignment : Plugin_ui.overlay_alignment) =
   | Bottom -> "bottom"
   | Bottom_trailing -> "bottom-trailing"
 
+let popover_side_of (side : Plugin_ui.popover_side) : Lui_elements.anchor =
+  match side with
+  | Plugin_ui.Popover_above -> `above
+  | Popover_below -> `below
+  | Popover_left -> `left
+  | Popover_right -> `right
+
+let popover_side_name (side : Plugin_ui.popover_side) =
+  match side with
+  | Plugin_ui.Popover_above -> "above"
+  | Popover_below -> "below"
+  | Popover_left -> "left"
+  | Popover_right -> "right"
+
+let popover_align_of (align : Plugin_ui.popover_align) : Lui_elements.anchor_alignment =
+  match align with
+  | Plugin_ui.Popover_start -> `start
+  | Popover_center -> `center
+  | Popover_end -> `end_
+
+let popover_align_name (align : Plugin_ui.popover_align) =
+  match align with
+  | Plugin_ui.Popover_start -> "start"
+  | Popover_center -> "center"
+  | Popover_end -> "end"
+
+let lui_split_sizing (sizing : Plugin_ui.split_sizing) : Lui_elements.split_sizing =
+  match sizing with
+  | Plugin_ui.Split_fraction value -> Fraction value
+  | Split_first_width width -> First_width (float_of_int width)
+
+let split_resize_args (sizing : Plugin_ui.split_sizing) next =
+  match sizing with
+  | Plugin_ui.Split_fraction _ ->
+      let clamped = Float.max 0.05 (Float.min 0.95 next) in
+      Json.Object [ "fraction", Json.Number clamped ]
+  | Plugin_ui.Split_first_width _ ->
+      let clamped = max 40 (min 4096 (int_of_float (Float.round next))) in
+      Json.Object [ "firstWidth", Json.Number (float_of_int clamped) ]
+
+let select_display_text (options : Plugin_ui.select_option array) = function
+  | None -> ""
+  | Some selected -> (
+      match
+        Array.find_opt
+          (fun (opt : Plugin_ui.select_option) -> opt.opt_value = selected)
+          options
+      with
+      | Some opt -> opt.opt_label
+      | None -> "")
+
+let non_empty_label = function
+  | Some s when s <> "" -> Some s
+  | _ -> None
+
 let rec fingerprint node buffer =
   let open Plugin_ui in
   let str s = Buffer.add_string buffer s in
@@ -185,6 +240,40 @@ let rec fingerprint node buffer =
   | Text_input { search; multiline; on_submit; _ } ->
       chr (if search then 'F' else if multiline then 'A' else 'I'); str (match on_submit with Some _ -> "1" | None -> "0")
   | Checkbox { label; _ } -> chr 'C'; num (String.length label); chr ':'; str label
+  | Select { label; options; _ } ->
+      (* value, placeholder, and disabled flow through signals so selection
+         or disable changes update in place without remounting. *)
+      chr 'U';
+      opt (fun s -> num (String.length s); chr ':'; str s) label; chr ',';
+      num (Array.length options);
+      Array.iter
+        (fun (opt_item : Plugin_ui.select_option) ->
+          chr ';';
+          num (String.length opt_item.opt_value); chr ':'; str opt_item.opt_value; chr ',';
+          num (String.length opt_item.opt_label); chr ':'; str opt_item.opt_label; chr ',';
+          opt (fun icon -> num (String.length icon); chr ':'; str icon) opt_item.opt_icon; chr ',';
+          chr (if opt_item.opt_disabled then '1' else '0'))
+        options
+  | Popover { side; align; offset; trigger; _ } ->
+      (* open_ and content are excluded so toggling the popover or updating
+         its body never remounts the trigger or enclosing pane; content
+         reconciles inside the popover via keyed fingerprint. *)
+      chr 'p';
+      str (popover_side_name side); chr ',';
+      str (popover_align_name align); chr ',';
+      flt offset; chr ',';
+      fingerprint trigger buffer
+  | Split { sizing; gap; label; first; second; on_resize } ->
+      (* The numeric sizing value flows through sizing_signal so interactive
+         divider drags never remount either pane; only the sizing mode stays
+         structural. *)
+      chr 'Y';
+      chr (match sizing with Split_fraction _ -> 'f' | Split_first_width _ -> 'w');
+      num gap; chr ',';
+      opt (fun s -> num (String.length s); chr ':'; str s) label; chr ',';
+      str (match on_resize with Some _ -> "1" | None -> "0"); chr ';';
+      fingerprint first buffer; chr ';';
+      fingerprint second buffer
   | Link { label; url_target } ->
       chr 'L';
       num (String.length label); chr ':'; str label;
@@ -369,6 +458,10 @@ let rec at_path root path =
       | Child_index 0, Hoverable hoverable -> at_path hoverable.child rest
       | Child_index 0, Drop_target target -> at_path target.target_child rest
       | Child_index 0, Drag_source source -> at_path source.source_child rest
+      | Child_index 0, Popover popover -> at_path popover.trigger rest
+      | Child_index 1, Popover popover -> at_path popover.content rest
+      | Child_index 0, Split split -> at_path split.first rest
+      | Child_index 1, Split split -> at_path split.second rest
       | Canvas_key key, Canvas canvas -> (
           match
             Array.find_opt
@@ -768,7 +861,23 @@ let rec scale_node zoom node =
     | Button button -> Button { button with children = children button.children }
     | Math math ->
         Math { math with font_size = Some ((Option.value math.font_size ~default:15.) *. zoom) }
-    | Navigation _ | Text_input _ | Checkbox _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
+    | Navigation _ | Text_input _ | Checkbox _ | Select _ | Link _ | Divider | Progress _ | Block _ | Slider _ -> node
+    | Popover popover ->
+        Popover
+          { popover with
+            offset = popover.offset *. zoom
+          ; trigger = scale_node zoom popover.trigger
+          ; content = scale_node zoom popover.content }
+    | Split split ->
+        Split
+          { split with
+            sizing =
+              (match split.sizing with
+               | Split_fraction _ as s -> s
+               | Split_first_width width -> Split_first_width (scaled_px zoom width))
+          ; gap = scaled_px zoom split.gap
+          ; first = scale_node zoom split.first
+          ; second = scale_node zoom split.second }
     | Rich_text rich ->
         Rich_text
           { runs =
@@ -851,7 +960,9 @@ let rec subtree_has_canvas node =
   | Scroll scroll -> subtree_has_canvas scroll.child
   | Drop_target target -> subtree_has_canvas target.target_child
   | Drag_source source -> subtree_has_canvas source.source_child
-  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
+  | Popover popover -> subtree_has_canvas popover.trigger
+  | Split split -> subtree_has_canvas split.first || subtree_has_canvas split.second
+  | Text _ | Navigation _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Divider | Spacer _
   | Progress _ | Block _ | Circle _ | Slider _ | Rich_text _ -> false
 
 let flex_fill filled =
@@ -1311,6 +1422,135 @@ let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s 
           fire (function Checkbox checkbox -> Some checkbox.on_toggle | _ -> None)
             (json_bool "checked" checked))
         []
+  | Select { value; placeholder; label; disabled; options; _ } ->
+      let path_key = String.concat "-" (List.map path_scope_segment path) in
+      scoped (fun ctx ->
+        let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
+        let disabled_s =
+          Logseq_el.own ctx
+            (Signal.map
+               (fun tree ->
+                 match at_path tree path with
+                 | Some (Select current) -> current.disabled
+                 | _ -> disabled)
+               tree_s)
+        in
+        let close () = Runtime.signal_set opened false in
+        ignore
+          (Signal.own ctx.Lui_ui.ui_scope
+             (Signal.subscribe ~emit_initial:false disabled_s (fun is_disabled ->
+                if is_disabled && Runtime.signal_get opened then close ())));
+        let menu_open =
+          Logseq_el.own ctx
+            (Signal.map2
+               (fun is_open is_disabled ->
+                 is_open && not is_disabled && Array.length options > 0)
+               (Signal.value opened) disabled_s)
+        in
+        box
+          [ Ui_components.select_feedback ~disabled_signal:disabled_s @@
+            Ui_components.with_props
+              [ Ui_components.Prop.font_size "0.875rem"
+              ; Ui_components.Prop.line_height "1.25rem" ] @@
+            Ui_parts.string_prop Lui_protocol.BorderColorValue
+              ~value:(reactive (fun is_open ->
+                if is_open then "hsl(var(--ring))" else "hsl(var(--border))") menu_open)
+              (select ?label:(non_empty_label label) ~height:32 ~min_width:0
+                 ~corner_radius:6 ~border_width:1
+                 ~background:(reactive (fun is_open ->
+                   if is_open then Ui_components.control_hover else "hsl(var(--background))") menu_open)
+                 ~text:(reactive (fun tree ->
+                   match at_path tree path with
+                   | Some (Select current) -> select_display_text current.options current.value
+                   | _ -> select_display_text options value) tree_s)
+                 ~placeholder:(reactive (fun tree ->
+                   match at_path tree path with
+                   | Some (Select current) -> current.placeholder
+                   | _ -> placeholder) tree_s)
+                 ~disabled_signal:disabled_s
+                 ~on_press:(fun () ->
+                   if not (Signal.get disabled_s) && Array.length options > 0 then
+                     Runtime.signal_set opened (not (Runtime.signal_get opened)))
+                 ~on_dismiss:close
+                 [])
+          ; if_ ~test:menu_open
+              (Ui_components.menu_card ~key:("plugin-select-menu-" ^ path_key) ~cls:"ls-select-content"
+                 ~anchor:`below ~anchor_alignment:`start ~offset:4. ~max_height:280
+                 ~on_dismiss:close
+                 (List.mapi
+                    (fun index (opt : Plugin_ui.select_option) ->
+                      Ui_components.dropdown_menu_item
+                        ~key:("plugin-select-opt-" ^ string_of_int index)
+                        ~text:opt.opt_label
+                        ?icon:(Option.map (fun name -> `app name) opt.opt_icon)
+                        ~selection_placement:`leading
+                        ~min_height:32
+                        ~disabled:opt.opt_disabled
+                        ~selected:(reactive (fun tree ->
+                          match at_path tree path with
+                          | Some (Select current) -> current.value = Some opt.opt_value
+                          | _ -> value = Some opt.opt_value) tree_s)
+                        ~on_press:(fun () ->
+                          if not opt.opt_disabled then begin
+                            close ();
+                            fire (function Select current -> Some current.on_change | _ -> None)
+                              (json_string "value" opt.opt_value)
+                          end)
+                        [])
+                    (Array.to_list options))) ])
+  | Popover { side; align; offset; trigger; content; _ } ->
+      let path_key = String.concat "-" (List.map path_scope_segment path) in
+      let container children =
+        if subtree_has_canvas trigger then
+          column ~grow:1. ~min_width:0 ~min_height:0 children
+        else box children
+      in
+      container
+        [ render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) trigger
+        ; if_
+            ~test:(reactive (fun tree ->
+              match at_path tree path with
+              | Some (Popover current) -> current.open_
+              | _ -> false) tree_s)
+            (Ui_components.popover_card ~key:("plugin-popover-" ^ path_key)
+               ~anchor:(popover_side_of side)
+               ~anchor_alignment:(popover_align_of align)
+               ~offset
+               ~on_dismiss:(fun () ->
+                 fire (function Popover current -> Some current.on_dismiss | _ -> None) Json.Null)
+               [ keyed
+                   ~source:(reactive (fun tree ->
+                     match at_path tree path with
+                     | Some (Popover current) -> [ fingerprint_string current.content, current.content ]
+                     | _ -> [ fingerprint_string content, content ]) tree_s)
+                   ~key:fst
+                   ~cmp:String.compare
+                   ~mount:(fun entry ->
+                     let _, node = Signal.get entry in
+                     render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 1]) node) ]) ]
+  | Split { sizing; gap; label; first; second; on_resize } ->
+      let on_resize =
+        match on_resize with
+        | None -> None
+        | Some _ ->
+            Some (fun next ->
+              if Float.is_finite next then
+                match at_path (Signal.get tree_s) path with
+                | Some (Split current) -> (
+                    match current.on_resize with
+                    | None -> ()
+                    | Some slot ->
+                        dispatch ~slot ~args:(split_resize_args current.sizing next))
+                | _ -> ())
+      in
+      split ~gap ~grow:1. ~min_width:0 ~min_height:0 ?label:(non_empty_label label)
+        ~sizing:(reactive (fun tree ->
+          match at_path tree path with
+          | Some (Split current) -> lui_split_sizing current.sizing
+          | _ -> lui_split_sizing sizing) tree_s)
+        ?on_resize
+        (render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) first)
+        (render_signaled ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 1]) second)
   | Link { label; url_target } when sidebar ->
       Ui_components.with_props [Ui_components.Prop.font_size "0.8125rem";
         Ui_components.Prop.hover_background Ui_navigation.hover;
@@ -1700,6 +1940,82 @@ let render dispatch node =
         Ui_components.checkbox ~label ~checked
           ~on_toggle:(fun checked -> dispatch ~slot:on_toggle ~args:(json_bool "checked" checked))
           []
+    | Select { value; placeholder; label; disabled; options; on_change } ->
+        scoped (fun ctx ->
+          let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
+          let active = Signal.value opened in
+          let disabled_s = Signal.constant ctx.Lui_ui.ui_scheduler disabled in
+          let close () = Runtime.signal_set opened false in
+          box
+            [ Ui_components.select_feedback ~disabled_signal:disabled_s @@
+              Ui_components.with_props
+                [ Ui_components.Prop.font_size "0.875rem"
+                ; Ui_components.Prop.line_height "1.25rem" ] @@
+              Ui_parts.string_prop Lui_protocol.BorderColorValue
+                ~value:(reactive (fun is_open ->
+                  if is_open && not disabled then "hsl(var(--ring))" else "hsl(var(--border))") active)
+                (select ?label:(non_empty_label label) ~height:32 ~min_width:0
+                   ~corner_radius:6 ~border_width:1
+                   ~background:(reactive (fun is_open ->
+                     if is_open && not disabled then Ui_components.control_hover else "hsl(var(--background))") active)
+                   ~text:(select_display_text options value)
+                   ~placeholder
+                   ~disabled
+                   ~on_press:(fun () ->
+                     if not disabled && Array.length options > 0 then
+                       Runtime.signal_set opened (not (Runtime.signal_get opened)))
+                   ~on_dismiss:close
+                   [])
+            ; if_
+                ~test:(reactive (fun is_open ->
+                  is_open && not disabled && Array.length options > 0) active)
+                (Ui_components.menu_card ~key:"plugin-select-menu" ~cls:"ls-select-content"
+                   ~anchor:`below ~anchor_alignment:`start ~offset:4. ~max_height:280
+                   ~on_dismiss:close
+                   (List.mapi
+                      (fun index (opt : Plugin_ui.select_option) ->
+                        Ui_components.dropdown_menu_item
+                          ~key:("plugin-select-opt-" ^ string_of_int index)
+                          ~text:opt.opt_label
+                          ?icon:(Option.map (fun name -> `app name) opt.opt_icon)
+                          ~selection_placement:`leading
+                          ~min_height:32
+                          ~disabled:opt.opt_disabled
+                          ~selected:(value = Some opt.opt_value)
+                          ~on_press:(fun () ->
+                            if not opt.opt_disabled then begin
+                              close ();
+                              dispatch ~slot:on_change ~args:(json_string "value" opt.opt_value)
+                            end)
+                          [])
+                      (Array.to_list options))) ])
+    | Popover { open_; side; align; offset; trigger; content; on_dismiss } ->
+        let container children =
+          if subtree_has_canvas trigger then
+            column ~grow:1. ~min_width:0 ~min_height:0 children
+          else box children
+        in
+        container
+          (static trigger
+           :: (if open_ then
+                 [ Ui_components.popover_card ~key:"plugin-popover-card"
+                     ~anchor:(popover_side_of side)
+                     ~anchor_alignment:(popover_align_of align)
+                     ~offset
+                     ~on_dismiss:(fun () -> dispatch ~slot:on_dismiss ~args:Json.Null)
+                     [ static content ] ]
+               else []))
+    | Split { sizing; gap; label; first; second; on_resize } ->
+        let on_resize =
+          Option.map
+            (fun slot next ->
+              if Float.is_finite next then
+                dispatch ~slot ~args:(split_resize_args sizing next))
+            on_resize
+        in
+        split ~gap ~grow:1. ~min_width:0 ~min_height:0 ?label:(non_empty_label label)
+          ~sizing:(lui_split_sizing sizing) ?on_resize
+          (static first) (static second)
     | Link { label; url_target } -> link ~url:url_target ~text:label []
     | Image { image_source; image_allow_private; alt; width; height; min_width; min_height; max_width; max_height } ->
         image ~url:(image_url image_source) ~alt ?width ?height ?min_width ?min_height ?max_width ?max_height

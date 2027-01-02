@@ -125,6 +125,14 @@ let navigation_text (nav : Plugin_ui.navigation) =
     style = {size = Some 13.; weight = Some 500; line_height = Some 34.;
              color = None; mono = false; align = None}}
 
+let select_display_label (options : Plugin_ui.select_option array) value placeholder =
+  match value with
+  | Some selected -> (
+      match Array.find_opt (fun opt -> opt.opt_value = selected) options with
+      | Some opt -> opt.opt_label, false
+      | None -> placeholder, true)
+  | None -> placeholder, true
+
 let rec measure node =
   match node with
   | Navigation nav -> measure (navigation_text nav)
@@ -143,6 +151,15 @@ let rec measure node =
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
       let text = text_dims label style in
       { w = text.w +. 24.; h = 20. }
+  | Select { value; placeholder; options; _ } ->
+      let display, _ = select_display_label options value placeholder in
+      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
+      let text = text_dims display style in
+      { w = Float.max 120. (text.w +. 40.); h = 32. }
+  | Popover { trigger; _ } -> measure trigger
+  | Split { sizing; gap; first; second; _ } ->
+      let first_w, second_w, gap, height = split_layout ~sizing ~gap ~first ~second in
+      { w = first_w +. gap +. second_w; h = height }
   | Link { label; _ } ->
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
       text_dims label style
@@ -233,6 +250,18 @@ and measure_column_children gap padding children =
         loop (Float.max width d.w) (height +. d.h) (count + 1) rest
   in
   loop 0. 0. 0 children
+
+and split_layout ~sizing ~gap ~first ~second =
+  let first_d = measure first and second_d = measure second in
+  let gap = float_of_int gap in
+  let first_w, second_w =
+    match sizing with
+    | Split_first_width width -> float_of_int width, second_d.w
+    | Split_fraction fraction ->
+        let total = Float.max (first_d.w +. second_d.w) 1. in
+        total *. fraction, total *. (1. -. fraction)
+  in
+  first_w, second_w, gap, Float.max first_d.h second_d.h
 
 let rect_element x y (d : dims) ?(rx = 0.) fill stroke stroke_width opacity b =
   if d.w > 0. && d.h > 0. then begin
@@ -353,6 +382,46 @@ let rec render_node b x y node =
       end;
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
       render_text b (x +. 22.) (y -. 1.) label style
+  | Select { value; placeholder; disabled; options; _ } ->
+      let d = measure node in
+      let opacity = if disabled then 0.5 else 1. in
+      rect_element x y d ~rx:6. (Some "background") (Some "border") 1. opacity b;
+      let display, is_placeholder = select_display_label options value placeholder in
+      let color = if is_placeholder then Some "muted-foreground" else Some "foreground" in
+      let style = { size = Some 14.; weight = None; line_height = Some 20.; color; mono = false; align = None } in
+      render_text b (x +. 12.) (y +. 6.) display style;
+      let cx = x +. d.w -. 18. and cy = y +. (d.h /. 2.) -. 2. in
+      Buffer.add_string b
+        (Printf.sprintf "<path d=\"M%s %s L%s %s L%s %s\" fill=\"none\"%s stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+           (num cx) (num cy) (num (cx +. 4.)) (num (cy +. 4.)) (num (cx +. 8.)) (num cy)
+           (stroke_attrs "foreground"))
+  | Popover { open_; side; align; offset; trigger; content; _ } ->
+      render_node b x y trigger;
+      if open_ then begin
+        let td = measure trigger and cd = measure content in
+        let card = { w = Float.max 128. (cd.w +. 8.); h = cd.h +. 8. } in
+        let align_axis base span target =
+          match align with
+          | Popover_start -> base
+          | Popover_center -> base +. ((span -. target) /. 2.)
+          | Popover_end -> base +. span -. target
+        in
+        let px, py =
+          match side with
+          | Popover_below -> align_axis x td.w card.w, y +. td.h +. offset
+          | Popover_above -> align_axis x td.w card.w, y -. card.h -. offset
+          | Popover_right -> x +. td.w +. offset, align_axis y td.h card.h
+          | Popover_left -> x -. card.w -. offset, align_axis y td.h card.h
+        in
+        rect_element px py card ~rx:6. (Some "background") (Some "border") 1. 1. b;
+        render_node b (px +. 4.) (py +. 4.) content
+      end
+  | Split { sizing; gap; first; second; _ } ->
+      let first_w, _second_w, gap, height = split_layout ~sizing ~gap ~first ~second in
+      render_node b x y first;
+      if height > 0. then
+        rect_element (x +. first_w +. (gap /. 2.)) y { w = 1.; h = height } (Some "border") None 0. 1. b;
+      render_node b (x +. first_w +. gap) y second
   | Link { label; _ } ->
       let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "primary"; mono = false; align = None } in
       render_text b x y label style;
@@ -508,7 +577,15 @@ let rec find_canvas node =
   | Scroll scroll -> find_canvas scroll.child
   | Drop_target target -> find_canvas target.target_child
   | Drag_source source -> find_canvas source.source_child
-  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Link _ | Image _ | Media _ | Math _ | Circle _
+  | Popover popover -> (
+      match find_canvas popover.trigger with
+      | Some _ as found -> found
+      | None -> find_canvas popover.content)
+  | Split split -> (
+      match find_canvas split.first with
+      | Some _ as found -> found
+      | None -> find_canvas split.second)
+  | Navigation _ | Text _ | Text_input _ | Checkbox _ | Select _ | Link _ | Image _ | Media _ | Math _ | Circle _
   | Slider _ | Divider | Spacer _ | Progress _ | Block _ | Rich_text _ -> None
 
 let render_canvas ~width ~height tree =

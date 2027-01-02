@@ -418,4 +418,156 @@ let () =
                  ^ string_of_int (List.length (Plugin_ui.callbacks tree)))
    | Error error ->
        failwith ("drag callbacks enumerated: " ^ Plugin_ui.error_name error));
+  (* select *)
+  let opt ?icon ?disabled value label =
+    obj (["value", str value; "label", str label]
+         @ (match icon with Some i -> ["icon", str i] | None -> [])
+         @ (match disabled with Some d -> ["disabled", Json.Bool d] | None -> []))
+  in
+  let select_node ?value ?placeholder ?label ?disabled options =
+    obj (["type", str "select"; "options", Json.Array options; "onChange", cb 31.]
+         @ (match value with Some v -> ["value", v] | None -> [])
+         @ (match placeholder with Some p -> ["placeholder", p] | None -> [])
+         @ (match label with Some l -> ["label", l] | None -> [])
+         @ (match disabled with Some d -> ["disabled", d] | None -> []))
+  in
+  check_decode "select minimal valid"
+    (select_node [| opt "todo" "Todo"; opt ~icon:"check" ~disabled:true "done" "Done" |]) true;
+  check_decode "select full valid"
+    (select_node ~value:(str "todo") ~placeholder:(str "Pick status")
+       ~label:(str "Status") ~disabled:(Json.Bool false)
+       [| opt "todo" "Todo"; opt "done" "Done" |]) true;
+  check_decode "select null value valid"
+    (select_node ~value:Json.Null ~placeholder:(str "None") [| opt "a" "A" |]) true;
+  check_decode "select empty options valid"
+    (select_node [||]) true;
+  check_decode "select missing onChange rejected"
+    (obj ["type", str "select"; "options", Json.Array [| opt "a" "A" |]]) false;
+  check_decode "select invalid value type rejected"
+    (select_node ~value:(num 1.) [| opt "a" "A" |]) false;
+  check_decode "select invalid disabled type rejected"
+    (select_node ~disabled:(str "yes") [| opt "a" "A" |]) false;
+  check_decode "select duplicate option values rejected"
+    (select_node [| opt "dup" "First"; opt "dup" "Second" |]) false;
+  check_one "select empty option value rejected"
+    (select_node [| opt "" "Empty" |]) false;
+  check_one "select empty option label rejected"
+    (select_node [| opt "a" "" |]) false;
+  check_one "select oversized option value rejected"
+    (select_node [| opt (String.make 257 'x') "Long" |]) false;
+  check_decode "select invalid option icon rejected"
+    (select_node [| opt ~icon:"Bad_Icon!" "a" "A" |]) false;
+  check_one "select empty option icon rejected"
+    (select_node [| opt ~icon:"" "a" "A" |]) false;
+  check_decode "select unknown option key rejected"
+    (select_node [| obj ["value", str "a"; "label", str "A"; "style", str "x"] |]) false;
+  check_decode "select option cap enforced"
+    (select_node (Array.init 257 (fun i -> opt ("v" ^ string_of_int i) "Item"))) false;
+  check_decode "select unknown top-level key rejected"
+    (obj ["type", str "select"; "options", Json.Array [||]; "onChange", cb 31.; "html", str "x"]) false;
+  (match Plugin_ui.decode (select_node [| opt "a" "A" |]) with
+   | Ok tree when Plugin_ui.callbacks tree = [31] ->
+       incr pass_count; Printf.printf "PASS select callbacks enumerated\n%!"
+   | _ -> failwith "select callbacks must be enumerated");
+  (* popover *)
+  let trigger_btn = obj ["type", str "button"; "label", str "Open"; "onPress", cb 41.] in
+  let content_btn = obj ["type", str "button"; "label", str "Action"; "onPress", cb 42.] in
+  let popover_node ?open_ ?side ?align ?offset ?(trigger = trigger_btn) ?(content = content_btn) () =
+    obj (["type", str "popover"; "trigger", trigger; "content", content; "onDismiss", cb 40.]
+         @ (match open_ with Some v -> ["open", v] | None -> [])
+         @ (match side with Some v -> ["side", v] | None -> [])
+         @ (match align with Some v -> ["align", v] | None -> [])
+         @ (match offset with Some v -> ["offset", v] | None -> []))
+  in
+  check_decode "popover defaults valid"
+    (popover_node ~open_:(Json.Bool false) ()) true;
+  List.iter (fun side ->
+    List.iter (fun align ->
+      check_decode ("popover " ^ side ^ "/" ^ align)
+        (popover_node ~open_:(Json.Bool true) ~side:(str side) ~align:(str align) ~offset:(num 12.) ()) true)
+      ["start"; "center"; "end"])
+    ["above"; "below"; "left"; "right"];
+  check_decode "popover offset boundary 0 and 64 valid"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num 0.) ()) true;
+  check_decode "popover offset 64 valid"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num 64.) ()) true;
+  check_decode "popover negative offset rejected"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num (-1.)) ()) false;
+  check_decode "popover oversized offset rejected"
+    (popover_node ~open_:(Json.Bool true) ~offset:(num 64.5) ()) false;
+  check_decode "popover invalid side rejected"
+    (popover_node ~side:(str "top") ()) false;
+  check_decode "popover invalid align rejected"
+    (popover_node ~align:(str "stretch") ()) false;
+  check_decode "popover non-boolean open rejected"
+    (popover_node ~open_:(num 1.) ()) false;
+  check_decode "popover missing onDismiss rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "trigger", trigger_btn; "content", content_btn]) false;
+  check_decode "popover missing trigger rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "content", content_btn; "onDismiss", cb 40.]) false;
+  check_decode "popover missing content rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "trigger", trigger_btn; "onDismiss", cb 40.]) false;
+  check_decode "popover unknown key rejected"
+    (obj ["type", str "popover"; "open", Json.Bool true; "trigger", trigger_btn; "content", content_btn;
+          "onDismiss", cb 40.; "modal", Json.Bool true]) false;
+  (match Plugin_ui.decode (popover_node ~open_:(Json.Bool true) ()) with
+   | Ok tree when Plugin_ui.callbacks tree = [40; 41; 42] ->
+       incr pass_count; Printf.printf "PASS popover callbacks enumerated\n%!"
+   | _ -> failwith "popover callbacks must enumerate onDismiss, trigger, and content");
+  (* split *)
+  let first_pane = obj ["type", str "button"; "label", str "Left"; "onPress", cb 51.] in
+  let second_pane = obj ["type", str "button"; "label", str "Right"; "onPress", cb 52.] in
+  let split_node ?fraction ?first_width ?gap ?label ?on_resize () =
+    obj (["type", str "split"; "first", first_pane; "second", second_pane]
+         @ (match fraction with Some v -> ["fraction", v] | None -> [])
+         @ (match first_width with Some v -> ["firstWidth", v] | None -> [])
+         @ (match gap with Some v -> ["gap", v] | None -> [])
+         @ (match label with Some v -> ["label", v] | None -> [])
+         @ (match on_resize with Some v -> ["onResize", v] | None -> []))
+  in
+  check_decode "split defaults valid" (split_node ()) true;
+  (match Plugin_ui.decode (split_node ()) with
+   | Ok (Plugin_ui.Split s) when s.sizing = Split_fraction 0.5 && s.gap = 4 && s.on_resize = None ->
+       incr pass_count; Printf.printf "PASS split default sizing and gap\n%!"
+   | _ -> failwith "split defaults should be Fraction 0.5 and gap 4");
+  check_decode "split fraction valid"
+    (split_node ~fraction:(num 0.35) ~gap:(num 8.) ~label:(str "Editor split") ~on_resize:(cb 50.) ()) true;
+  check_decode "split fraction bounds 0.05 and 0.95 valid"
+    (split_node ~fraction:(num 0.05) ()) true;
+  check_decode "split fraction 0.95 valid"
+    (split_node ~fraction:(num 0.95) ()) true;
+  check_decode "split fraction too small rejected"
+    (split_node ~fraction:(num 0.04) ()) false;
+  check_decode "split fraction too large rejected"
+    (split_node ~fraction:(num 0.96) ()) false;
+  check_decode "split firstWidth valid"
+    (split_node ~first_width:(num 240.) ~gap:(num 0.) ~on_resize:(cb 50.) ()) true;
+  check_decode "split firstWidth bounds 40 and 4096 valid"
+    (split_node ~first_width:(num 40.) ()) true;
+  check_decode "split firstWidth 4096 valid"
+    (split_node ~first_width:(num 4096.) ()) true;
+  check_decode "split firstWidth too small rejected"
+    (split_node ~first_width:(num 39.) ()) false;
+  check_decode "split firstWidth too large rejected"
+    (split_node ~first_width:(num 4097.) ()) false;
+  check_decode "split fractional firstWidth rejected"
+    (split_node ~first_width:(num 240.5) ()) false;
+  check_decode "split fraction and firstWidth mutually exclusive"
+    (split_node ~fraction:(num 0.4) ~first_width:(num 200.) ()) false;
+  check_decode "split gap out of bounds rejected"
+    (split_node ~gap:(num 65.) ()) false;
+  check_decode "split negative gap rejected"
+    (split_node ~gap:(num (-1.)) ()) false;
+  check_decode "split missing first rejected"
+    (obj ["type", str "split"; "second", second_pane]) false;
+  check_decode "split missing second rejected"
+    (obj ["type", str "split"; "first", first_pane]) false;
+  check_decode "split invalid onResize rejected"
+    (split_node ~on_resize:(str "bad") ()) false;
+  check_decode "split unknown key rejected"
+    (obj ["type", str "split"; "first", first_pane; "second", second_pane; "orientation", str "vertical"]) false;
+  (match Plugin_ui.decode (split_node ~fraction:(num 0.5) ~on_resize:(cb 50.) ()) with
+   | Ok tree when Plugin_ui.callbacks tree = [50; 51; 52] ->
+       incr pass_count; Printf.printf "PASS split callbacks enumerated\n%!"
+   | _ -> failwith "split callbacks must enumerate onResize, first, and second");
   Printf.printf "plugin ui contract ok (%d cases)\n%!" !pass_count
