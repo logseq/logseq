@@ -1,6 +1,17 @@
 open Host_test_control
 
 let () =
+  let click fields =
+    parse ({|{"v":1,"op":"click","target":{"id":7}|} ^ fields ^ "}") in
+  if click "" <> Click ([Id 7], 1, [], 1) then failwith "Expected a single click";
+  if click {|,"count":2|} <> Click ([Id 7], 1, [], 2) then failwith "Expected a double-click";
+  List.iter (fun fields ->
+    match click fields with
+    | exception Request_error ("invalid_request", _) -> ()
+    | _ -> failwith "Accepted an invalid click count")
+    [{|,"count":0|}; {|,"count":3|}; {|,"count":"2"|}]
+
+let () =
   let dir = Filename.temp_dir ~temp_dir:"/tmp" "test-control-" "" in
   let path = Filename.concat dir "control.sock" in
   let listener = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in

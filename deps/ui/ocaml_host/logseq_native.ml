@@ -8700,7 +8700,7 @@ let () =
           Some (state (Lui_app.model app) ~include_blocks ~max_string_bytes
                   ~route:(Router.route_path ()) ~frame:!frame
                   ~selected_text:(selected_text ()) ~settings_window))
-    | Click (target, mouse_button, modifiers) ->
+    | Click (target, mouse_button, modifiers, count) ->
         let matching = Lui_store.preorder store |> List.filter_map (fun id ->
           if matches store target id then
             Option.map (fun rect -> id, rect) (visible_rect_in_viewport id)
@@ -8714,19 +8714,23 @@ let () =
         if not (List.mem id path) then
           fail "target_obscured" "Target center is outside its current hit path";
         let x = x /. !backing_scale and y = y /. !backing_scale in
-        let button : Sdl.Event.button = { x; y; button = mouse_button; clicks = 1 } in
         let modifier = match modifiers with
           | [] -> None
           | first :: _ -> Some (test_key (fst (modifier_key first)) modifiers) in
         if Host_platform.is_macos && mouse_button = 1 && modifiers = []
-           && Lui_store.kind store id = "extension:" ^ Browser_pane.identifier then
+           && Lui_store.kind store id = "extension:" ^ Browser_pane.identifier then begin
+          if count <> 1 then invalid "Webview targets only support single clicks";
           (* A WKWebView receives AppKit clicks outside the SDL hit path. *)
           ignore (control_gesture (Sdl.get_window_id !win) x y)
-        else begin
+        end else begin
           Option.iter (fun key -> enqueue (Key_down key)) modifier;
           enqueue (Mouse_motion { x; y; xrel = 0.; yrel = 0. });
-          enqueue (Mouse_button_down button);
-          enqueue (Mouse_button_up button);
+          (* Keep a double-click together across slow paints and socket round trips. *)
+          for clicks = 1 to count do
+            let button : Sdl.Event.button = { x; y; button = mouse_button; clicks } in
+            enqueue (Mouse_button_down button);
+            enqueue (Mouse_button_up button)
+          done;
           Option.iter (fun (key : Sdl.Event.key) ->
             enqueue (Key_up { key with keymod = Sdl.get_mod_state () })) modifier
         end;
