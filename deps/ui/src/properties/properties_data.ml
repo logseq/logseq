@@ -528,7 +528,8 @@ let checkbox_block =
             Hashtbl.remove batches graph;
             let keys = List.of_seq (Hashtbl.to_seq_keys ids) in
             let* rows = invoke "pull-many" [graph; selector; W.Array (List.map uuid_ref keys)] in
-            List.iter2 (Hashtbl.replace ids) keys (W.elems rows);
+            (* A closed graph has no connection and returns nil. *)
+            if rows <> W.Nil then List.iter2 (Hashtbl.replace ids) keys (W.elems rows);
             Js.Promise.resolve () in
           Hashtbl.add batches graph (ids, result);
           ids, result in

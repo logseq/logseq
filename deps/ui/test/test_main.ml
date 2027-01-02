@@ -8348,6 +8348,10 @@ let test_checkbox_batch ~finish =
   ignore (
     let* scopes = Js.Promise.all (Array.map (fun uuid ->
       Properties_data.choice_checkbox_scope uuid 3) [| "task"; "other"; "task" |]) in
+    ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
+    let* disconnected = Properties_data.choice_checkbox_scope "task" 3 in
+    check "Closing a graph before a checkbox batch returns leaves the picker visible"
+      (disconnected = None);
     Runtime.worker := worker;
     model_stub := model;
     check "Checkbox controls share a single worker request" (!calls = ["thread-api/pull-many"]);
