@@ -168,7 +168,7 @@ let rec measure node =
       Array.fold_left
         (fun acc child -> { w = Float.max acc.w (measure child).w; h = Float.max acc.h (measure child).h })
         { w = 0.; h = 0. } children
-  | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure child
+  | Keyed { child; _ } | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child; _ } -> measure child
   | Column column -> measure_column_children column.gap column.padding (Array.to_list column.children)
   | Row row -> measure_row_in row.gap row.padding (Array.to_list row.children)
   | Grid grid ->
@@ -403,7 +403,7 @@ let rec render_node b x y node =
       Buffer.add_string b "/>"
   | Overlay { children; _ } | Grid { children; _ } ->
       Array.iter (render_node b x y) children
-  | Aligned { child; _ } | Scroll { child } -> render_node b x y child
+  | Keyed { child; _ } | Aligned { child; _ } | Scroll { child; _ } -> render_node b x y child
   | Hoverable { child; opacity; _ } ->
       Buffer.add_string b "<g";
       Buffer.add_string b (attr "opacity" (num opacity));
@@ -503,6 +503,7 @@ let rec find_canvas node =
   | Column column -> Array.find_map find_canvas column.children
   | Row row -> Array.find_map find_canvas row.children
   | Grid grid -> Array.find_map find_canvas grid.children
+  | Keyed keyed -> find_canvas keyed.child
   | Aligned aligned -> find_canvas aligned.child
   | Hoverable hoverable -> find_canvas hoverable.child
   | Scroll scroll -> find_canvas scroll.child

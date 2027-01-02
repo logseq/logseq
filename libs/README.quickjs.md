@@ -465,6 +465,21 @@ Set `multiline: true` on `ui.input` for a growing text area. With an
 `onSubmit` handler, Enter submits and Shift+Enter adds a line. Moving
 focus to another control does not submit.
 
+### Preserve state across list updates with `key`
+
+Pass an optional `key` string on children of `ui.column`, `ui.row`, or
+`ui.grid` (for example board columns, cards, or calendar cells) so the host
+reconciles those children by identity instead of remounting the enclosing
+container or pane. When keyed items are inserted, removed, or reordered,
+surviving siblings and any enclosing `ui.scroll` stay mounted—preserving
+scroll offsets, focused `ui.input` controls, editable `ui.block` embeds,
+and stable event handler slots.
+
+Keys must be nonempty UTF-8 strings of at most 128 bytes without ASCII
+control characters, and must be unique among siblings in the same
+container. `ui.dropTarget` and `ui.dragSource` reuse their required `key`
+prop for sibling reconciliation automatically.
+
 ### Render a custom sidebar
 
 Pass a view function instead of the section list to replace the entire sidebar

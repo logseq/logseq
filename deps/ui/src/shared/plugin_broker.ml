@@ -482,6 +482,7 @@ let rec authorize_tree session node =
   let open Plugin_ui in
   let children values = Array.map (authorize_tree session) values in
   match node with
+  | Keyed record -> Keyed { record with child = authorize_tree session record.child }
   | Image image ->
       (match remote_image_grant session image.image_source with
        | None -> raise Invalid_image
@@ -915,6 +916,7 @@ let rec collect_media_sources acc node =
   let open Plugin_ui in
   let children acc values = Array.fold_left collect_media_sources acc values in
   match node with
+  | Keyed record -> collect_media_sources acc record.child
   | Media media ->
       if remote_media_url media.media_source && not (List.mem media.media_source acc)
       then media.media_source :: acc
@@ -948,6 +950,7 @@ let rec rewrite_media_sources mapping node =
     | None -> url
   in
   match node with
+  | Keyed record -> Keyed { record with child = rewrite_media_sources mapping record.child }
   | Media media -> Media { media with media_source = rewrite media.media_source }
   | Button record -> Button { record with children = children record.children }
   | Overlay record -> Overlay { record with children = children record.children }

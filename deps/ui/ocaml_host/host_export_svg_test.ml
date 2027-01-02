@@ -38,7 +38,7 @@ let test_canvas prefix =
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false;
                                 width = None; max_width = None; height = None; width_viewport = None; height_viewport = None; shrink = None;
-                                children = [| text_style (prefix ^ "A&B<node>") "#112233" |] } |] } }
+                                children = [| Keyed { key = "title"; child = text_style (prefix ^ "A&B<node>") "#112233" } |] } |] } }
            |];
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;
         pan_enabled = false; zoom_enabled = false; cursor = None; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }

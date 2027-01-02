@@ -461,6 +461,8 @@ export type ButtonVariant = typeof buttonVariants[number]
 type ReactiveValue<T> = T | StateRef<T>
 
 export type StackProps = {
+  /** Stable sibling identity within a column, row, or grid container. */
+  key?: ReactiveValue<string>
   gap?: ReactiveValue<number>
   padding?: ReactiveValue<number>
   paddingHorizontal?: ReactiveValue<number>
@@ -484,6 +486,7 @@ export type StackProps = {
 export type RowProps = StackProps & { flexWrap?: ReactiveValue<boolean> }
 
 export type TextProps = {
+  key?: ReactiveValue<string>
   content: ReactiveValue<string>
   size?: ReactiveValue<number>
   weight?: ReactiveValue<number>
@@ -495,6 +498,7 @@ export type TextProps = {
 }
 
 export type ActionCardProps = {
+  key?: ReactiveValue<string>
   title: string
   body?: string
   actions?: readonly { label: string; variant?: ButtonVariant; onPress: () => unknown }[]
@@ -508,6 +512,7 @@ export type NavigationItem = {
 }
 
 export type ShortcutDockProps = {
+  key?: ReactiveValue<string>
   items: readonly NavigationItem[]
   onSelect: (id: string) => unknown
 }
@@ -1192,6 +1197,27 @@ function commitHandlers(
 type PaneActions = { actions: Map<number, UiEventHandler>; fields: Map<string, number> }
 let nextPaneAction = 0
 
+function validUiKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.length) return false
+  if (bytes(value) > 128) return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 32 || code === 127) return false
+  }
+  return true
+}
+
+function checkUiKey(value: unknown, kind: string): void {
+  if (value === undefined) return
+  if (value !== null && typeof value === 'object' && stateRefs.has(value)) return
+  if (!validUiKey(value)) {
+    throw new PluginError(
+      'Invalid_request',
+      kind + '.key must be a nonempty string of at most 128 UTF-8 bytes without control characters'
+    )
+  }
+}
+
 async function serializeUiTree(
   node: unknown,
   depth: number,
@@ -1233,8 +1259,34 @@ async function serializeUiTree(
   if (Array.isArray(node)) {
     if (node.length > 512) failure('Resource_limit')
     const out: Data[] = []
-    for (let index = 0; index < node.length; index++)
-      out.push(await serializeUiTree(node[index], depth + 1, [...path, String(index)], pending, reads))
+    const seenKeys = new Set<string>()
+    for (let index = 0; index < node.length; index++) {
+      let item = node[index]
+      while (item !== null && typeof item === 'object' && stateRefs.has(item as object)) {
+        reads.add(item as object)
+        item = (item as StateRef<unknown>).value
+      }
+      let segment = String(index)
+      if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+        const props = item as UiProps
+        if (typeof props.type === 'string' && props.key !== undefined) {
+          let rawKey: unknown = props.key
+          while (rawKey !== null && typeof rawKey === 'object' && stateRefs.has(rawKey as object)) {
+            reads.add(rawKey as object)
+            rawKey = (rawKey as StateRef<unknown>).value
+          }
+          if (rawKey !== undefined) {
+            if (!validUiKey(rawKey)) failure('Invalid_request')
+            if (seenKeys.has(rawKey)) {
+              throw new PluginError('Invalid_request', 'Duplicate sibling UI key: ' + rawKey)
+            }
+            seenKeys.add(rawKey)
+            segment = 'k:' + rawKey
+          }
+        }
+      }
+      out.push(await serializeUiTree(item, depth + 1, [...path, segment], pending, reads))
+    }
     return out
   }
   if (typeof node === 'object') {
@@ -1257,7 +1309,11 @@ async function serializeUiTree(
           ? [path[0], 'button', target]
           : [path[0], 'press', String(++nextPaneAction)]
       }
-      out[key] = await serializeUiTree(value, depth + 1, child, pending, reads)
+      const serialized = await serializeUiTree(value, depth + 1, child, pending, reads)
+      if (key === 'key' && typeof (node as UiProps).type === 'string' && !validUiKey(serialized)) {
+        failure('Invalid_request')
+      }
+      out[key] = serialized
     }
     return out
   }
@@ -1401,7 +1457,7 @@ function frozenNode(kind: string, props: UiProps): UiTree {
   return Object.freeze({ type: kind, ...props }) as UiTree
 }
 
-const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
+const stackKeys = ['key', 'gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
   'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth',
   'height', 'widthViewport', 'heightViewport', 'shrink', 'children']
 const rowKeys = [...stackKeys, 'flexWrap']
@@ -1410,6 +1466,7 @@ const columnKeys = [...stackKeys, 'layout']
 function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: UiTree[]): UiTree {
   if (Array.isArray(props)) return frozenNode(kind, { children: props })
   checkedKeys(props, kind === 'row' ? rowKeys : columnKeys)
+  checkUiKey(props.key, kind)
   if (props.flexWrap !== undefined && typeof props.flexWrap !== 'boolean' && !stateRefs.has(props.flexWrap))
     throw new TypeError('row.flexWrap must be a boolean')
   for (const key of ['width', 'maxWidth', 'height'] as const) {
@@ -1424,8 +1481,9 @@ function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: Ui
 function navigation(kind: 'tab-list' | 'shortcut-dock', props: TabListProps): UiTree {
   const tabs = kind === 'tab-list'
   checkedKeys(props, tabs
-    ? ['items', 'onSelect', 'selected', 'heading', 'headingActions', 'emptyLabel', 'onClose', 'onReorder']
-    : ['items', 'onSelect'])
+    ? ['key', 'items', 'onSelect', 'selected', 'heading', 'headingActions', 'emptyLabel', 'onClose', 'onReorder']
+    : ['key', 'items', 'onSelect'])
+  checkUiKey(props.key, kind)
   if (!Array.isArray(props.items)) throw new TypeError(kind + '.items must be an array')
   if (props.items.length > 512) throw new PluginError('Resource_limit', kind + ' accepts at most 512 items')
   if (typeof props.onSelect !== 'function') throw new TypeError(kind + '.onSelect must be a function')
@@ -1473,8 +1531,9 @@ export const ui = surface({
   /** Use for a flashcard question and answer, or details of a selected result.
    * A single action is emphasized. Multiple actions share a two-column grid. */
   actionCard(props: ActionCardProps): UiTree {
-    checkedKeys(props, ['title', 'body', 'actions'])
-    const { title, body, actions = [] } = props
+    checkedKeys(props, ['key', 'title', 'body', 'actions'])
+    checkUiKey(props.key, 'actionCard')
+    const { key, title, body, actions = [] } = props
     if (typeof title !== 'string' || !title) throw new TypeError('actionCard.title must be a nonempty string')
     if (body !== undefined && typeof body !== 'string') throw new TypeError('actionCard.body must be a string')
     if (!Array.isArray(actions)) throw new TypeError('actionCard.actions must be an array')
@@ -1488,7 +1547,7 @@ export const ui = surface({
       })
       children.push(buttons.length === 1 ? buttons[0] : ui.grid({ columns: 2, gap: 6 }, buttons))
     }
-    return ui.column({ gap: 12, padding: 8 }, children)
+    return ui.column(key !== undefined ? { key, gap: 12, padding: 8 } : { gap: 12, padding: 8 }, children)
   },
   shortcutDock(props: ShortcutDockProps): UiTree {
     return navigation('shortcut-dock', props)
@@ -1498,18 +1557,22 @@ export const ui = surface({
     return navigation('tab-list', props)
   },
   /** Root for registerSidebar views. Handles spacing and scrolling, including long results. */
-  sidebar(props: { search?: UiTree; shortcuts?: UiTree; content: UiTree }): UiTree {
-    checkedKeys(props, ['search', 'shortcuts', 'content'])
+  sidebar(props: { key?: ReactiveValue<string>; search?: UiTree; shortcuts?: UiTree; content: UiTree }): UiTree {
+    checkedKeys(props, ['key', 'search', 'shortcuts', 'content'])
+    checkUiKey(props.key, 'sidebar')
     if (!props.content) throw new TypeError('sidebar.content requires a UI node')
     const children = [props.search, props.shortcuts, props.content].filter(child => child !== undefined)
-    return ui.scroll(ui.column({ paddingHorizontal: 12, paddingVertical: 10, gap: 12 }, children))
+    const body = ui.column({ paddingHorizontal: 12, paddingVertical: 10, gap: 12 }, children)
+    return props.key !== undefined ? ui.scroll(body, { key: props.key }) : ui.scroll(body)
   },
   text(props: string | TextProps): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
-    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'])
+    checkedKeys(props as UiProps, ['key', 'content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'])
+    checkUiKey(props.key, 'text')
     return frozenNode('text', props as UiProps)
   },
   button(props: {
+    key?: ReactiveValue<string>
     label: unknown
     onPress: UiEventHandler
     /** Focus this button when remounting after keyboard navigation in this pane. */
@@ -1521,7 +1584,8 @@ export const ui = surface({
     icon?: unknown
     children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'onNavigate', 'navigationTarget', 'actionKey', 'variant', 'icon', 'children'])
+    checkedKeys(props as UiProps, ['key', 'label', 'onPress', 'onNavigate', 'navigationTarget', 'actionKey', 'variant', 'icon', 'children'])
+    checkUiKey(props.key, 'button')
     if (props.navigationTarget !== undefined && typeof props.navigationTarget !== 'boolean') failure('Invalid_request')
     if (props.onNavigate !== undefined && typeof props.onNavigate !== 'function') failure('Invalid_request')
     if (props.actionKey !== undefined &&
@@ -1538,18 +1602,21 @@ export const ui = surface({
     return frozenNode('button', props as UiProps)
   },
   searchField(props: {
+    key?: ReactiveValue<string>
     value?: string | StateRef<string>
     placeholder?: string
     onChange: (event: { value: string }) => unknown
     onSubmit?: () => unknown
   }): UiTree {
-    checkedKeys(props, ['value', 'placeholder', 'onChange', 'onSubmit'])
+    checkedKeys(props, ['key', 'value', 'placeholder', 'onChange', 'onSubmit'])
+    checkUiKey(props.key, 'searchField')
     if (typeof props.onChange !== 'function') throw new TypeError('searchField.onChange must be a function')
     if (props.onSubmit !== undefined && typeof props.onSubmit !== 'function')
       throw new TypeError('searchField.onSubmit must be a function')
     return frozenNode('search-field', props)
   },
   input(props: {
+    key?: ReactiveValue<string>
     value?: unknown
     placeholder?: unknown
     onChange: (event: { value: string }) => unknown
@@ -1557,22 +1624,26 @@ export const ui = surface({
     /** Grow up to five lines. With onSubmit, Enter submits and Shift+Enter inserts a newline. */
     multiline?: boolean
   }): UiTree {
-    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit', 'multiline'])
+    checkedKeys(props as UiProps, ['key', 'value', 'placeholder', 'onChange', 'onSubmit', 'multiline'])
+    checkUiKey(props.key, 'input')
     if (props.multiline !== undefined && typeof props.multiline !== 'boolean') failure('Invalid_request')
     if (typeof props.onChange !== 'function') failure('Invalid_request')
     return frozenNode('text-input', props as UiProps)
   },
   checkbox(props: {
+    key?: ReactiveValue<string>
     checked?: unknown
     label: unknown
     onToggle: UiEventHandler
   }): UiTree {
-    checkedKeys(props as UiProps, ['checked', 'label', 'onToggle'])
+    checkedKeys(props as UiProps, ['key', 'checked', 'label', 'onToggle'])
+    checkUiKey(props.key, 'checkbox')
     if (typeof props.onToggle !== 'function') failure('Invalid_request')
     return frozenNode('checkbox', props as UiProps)
   },
-  link(props: { label: unknown; url: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'url'])
+  link(props: { key?: ReactiveValue<string>; label: unknown; url: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['key', 'label', 'url'])
+    checkUiKey(props.key, 'link')
     return frozenNode('link', props as UiProps)
   },
   column(props: (StackProps & { layout?: string }) | UiTree[], children?: UiTree[]): UiTree {
@@ -1581,9 +1652,10 @@ export const ui = surface({
   row(props: RowProps | UiTree[], children?: UiTree[]): UiTree {
     return stack('row', props, children)
   },
-  grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+  grid(props: { key?: ReactiveValue<string>; columns: unknown; gap?: unknown; padding?: unknown; children?: unknown[] } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('grid', { columns: 1, children: props })
-    checkedKeys(props as UiProps, ['columns', 'gap', 'padding', 'children'])
+    checkedKeys(props as UiProps, ['key', 'columns', 'gap', 'padding', 'children'])
+    checkUiKey((props as UiProps).key, 'grid')
     const columns = (props as UiProps).columns
     if (
       typeof columns !== 'number' &&
@@ -1595,73 +1667,119 @@ export const ui = surface({
   /* host-painted vector circle primitive for compact swatches and
      affordances. Geometry is logical pixels before canvas scaling. */
   circle(props: {
+    key?: ReactiveValue<string>
     diameter: unknown
     fill: unknown
     stroke?: unknown
     strokeWidth?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['diameter', 'fill', 'stroke', 'strokeWidth'])
+    checkedKeys(props as UiProps, ['key', 'diameter', 'fill', 'stroke', 'strokeWidth'])
+    checkUiKey(props.key, 'circle')
     return frozenNode('circle', props as UiProps)
   },
   /* normalized 0..1 scalar input; callers map it into their own units. */
   slider(props: {
+    key?: ReactiveValue<string>
     value: unknown
     label: unknown
     onChange: UiEventHandler
   }): UiTree {
-    checkedKeys(props as UiProps, ['value', 'label', 'onChange'])
+    checkedKeys(props as UiProps, ['key', 'value', 'label', 'onChange'])
+    checkUiKey(props.key, 'slider')
     if (typeof props.onChange !== 'function') failure('Invalid_request')
     return frozenNode('slider', props as UiProps)
   },
   /* first child is the layout base; later children float over it. Wrap
      floating children in ui.align to choose an edge or corner. */
-  overlay(props: { alignment?: unknown; children?: unknown[] } | unknown[], children?: unknown[]): UiTree {
+  overlay(props: { key?: ReactiveValue<string>; alignment?: unknown; children?: unknown[] } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('overlay', { children: props })
-    checkedKeys(props as UiProps, ['alignment', 'children'])
+    checkedKeys(props as UiProps, ['key', 'alignment', 'children'])
+    checkUiKey((props as UiProps).key, 'overlay')
     return frozenNode('overlay', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
-  align(props: { alignment: unknown; child: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['alignment', 'child'])
+  align(props: { key?: ReactiveValue<string>; alignment: unknown; child: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['key', 'alignment', 'child'])
+    checkUiKey(props.key, 'align')
     return frozenNode('align', props as UiProps)
   },
   /* pointer-enter/leave wrapper for hover-reveal chrome. The callback
      receives {hovered:boolean}; opacity is ordinary reactive tree data. */
   hoverable(props: {
+    key?: ReactiveValue<string>
     child: unknown
     opacity?: unknown
     onHover: UiEventHandler
   }): UiTree {
-    checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'])
+    checkedKeys(props as UiProps, ['key', 'child', 'opacity', 'onHover'])
+    checkUiKey(props.key, 'hoverable')
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
   },
   /** Keep sibling controls mounted as content changes. An end-anchored viewport
    * follows new output until scrolled away. Change resetToken to return to the anchor. */
-  viewport(child: unknown, props: { anchor: 'start' | 'end'; resetToken: number }): UiTree {
-    checkedKeys(props, ['anchor', 'resetToken'])
-    const { anchor, resetToken } = props
+  viewport(child: unknown, props: { key?: ReactiveValue<string>; anchor: 'start' | 'end'; resetToken: number }): UiTree {
+    checkedKeys(props, ['key', 'anchor', 'resetToken'])
+    checkUiKey(props.key, 'viewport')
+    const { key, anchor, resetToken } = props
     if ((anchor !== 'start' && anchor !== 'end') ||
         !Number.isInteger(resetToken) || resetToken < 0 || resetToken > 0x7fffffff)
       failure('Invalid_request')
-    return frozenNode('scroll', { child, anchor, resetToken })
+    return frozenNode('scroll', key !== undefined ? { key, child, anchor, resetToken } : { child, anchor, resetToken })
   },
-  scroll(child: unknown, orientation?: unknown): UiTree {
+  scroll(
+    child: unknown,
+    orientation?:
+      | 'vertical'
+      | 'horizontal'
+      | StateRef<'vertical' | 'horizontal'>
+      | { orientation?: ReactiveValue<'vertical' | 'horizontal'>; key?: ReactiveValue<string> }
+  ): UiTree {
+    if (orientation === undefined) return frozenNode('scroll', { child })
     if (
-      orientation !== undefined &&
-      orientation !== 'vertical' &&
-      orientation !== 'horizontal' &&
-      !(orientation !== null && typeof orientation === 'object' && stateRefs.has(orientation as object))
+      orientation === 'vertical' ||
+      orientation === 'horizontal' ||
+      (orientation !== null && typeof orientation === 'object' && stateRefs.has(orientation as object))
     )
-      failure('Invalid_request')
-    return frozenNode('scroll', orientation === undefined ? { child } : { child, orientation })
+      return frozenNode('scroll', { child, orientation })
+    if (orientation !== null && typeof orientation === 'object' && !Array.isArray(orientation)) {
+      const props = orientation as UiProps
+      checkedKeys(props, ['orientation', 'key'])
+      checkUiKey(props.key, 'scroll')
+      const dir = props.orientation
+      if (
+        dir !== undefined &&
+        dir !== 'vertical' &&
+        dir !== 'horizontal' &&
+        !(dir !== null && typeof dir === 'object' && stateRefs.has(dir as object))
+      )
+        failure('Invalid_request')
+      return frozenNode('scroll', { child, ...props })
+    }
+    failure('Invalid_request')
   },
-  divider(): UiTree {
-    return frozenNode('divider', {})
+  divider(props?: { key?: ReactiveValue<string> }): UiTree {
+    if (props === undefined) return frozenNode('divider', {})
+    if (props === null || typeof props !== 'object' || Array.isArray(props)) failure('Invalid_request')
+    checkedKeys(props as UiProps, ['key'])
+    checkUiKey(props.key, 'divider')
+    return frozenNode('divider', props as UiProps)
   },
-  spacer(size?: unknown): UiTree {
+  spacer(size?: unknown, props?: { key?: ReactiveValue<string> }): UiTree {
+    if (props !== undefined) {
+      if (props === null || typeof props !== 'object' || Array.isArray(props)) failure('Invalid_request')
+      checkedKeys(props as UiProps, ['key'])
+      checkUiKey(props.key, 'spacer')
+      return frozenNode('spacer', size === undefined ? { ...(props as UiProps) } : { size, ...(props as UiProps) })
+    }
     return frozenNode('spacer', size === undefined ? {} : { size })
   },
-  progress(value: unknown): UiTree {
+  progress(value: unknown, props?: { key?: ReactiveValue<string> }): UiTree {
+    if (props !== undefined) {
+      if (props === null || typeof props !== 'object' || Array.isArray(props)) failure('Invalid_request')
+      checkedKeys(props as UiProps, ['key'])
+      checkUiKey(props.key, 'progress')
+      return frozenNode('progress', { value, ...(props as UiProps) })
+    }
     return frozenNode('progress', { value })
   },
   /* drawing surface for positioned declarative content and typed connector
@@ -1669,6 +1787,7 @@ export const ui = surface({
      the canvas coordinate space. */
   canvas(
     props: {
+      key?: ReactiveValue<string>
       children?: unknown[]
       background?: unknown
       offsetX?: unknown
@@ -1685,7 +1804,8 @@ export const ui = surface({
     children?: unknown[]
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
-    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'zoomEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'])
+    checkedKeys(props as UiProps, ['key', 'children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'zoomEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'])
+    checkUiKey((props as UiProps).key, 'canvas')
     if (
       (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
       (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
@@ -1733,6 +1853,7 @@ export const ui = surface({
      props are logical pixels before canvas scaling; min/max constraints
      mirror CSS image sizing while preserving the host's aspect handling. */
   image(props: {
+    key?: ReactiveValue<string>
     url: unknown
     alt?: unknown
     width?: unknown
@@ -1742,34 +1863,39 @@ export const ui = surface({
     maxWidth?: unknown
     maxHeight?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'])
+    checkedKeys(props as UiProps, ['key', 'url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'])
+    checkUiKey(props.key, 'image')
     return frozenNode('image', props as UiProps)
   },
   /* embedded remote audio/video playback. The host owns the platform
      player, controls and codec fallback; plugins supply only the media
      kind, URL and logical dimensions. */
   media(props: {
+    key?: ReactiveValue<string>
     kind: unknown
     url: unknown
     width?: unknown
     height?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['kind', 'url', 'width', 'height'])
+    checkedKeys(props as UiProps, ['key', 'kind', 'url', 'width', 'height'])
+    checkUiKey(props.key, 'media')
     if (props.kind !== 'audio' && props.kind !== 'video') failure('Invalid_request')
     return frozenNode('media', props as UiProps)
   },
   /* host-typeset KaTeX math. display=true uses displayMode; the host
      owns platform rendering and may fall back to source text. */
-  math(props: { tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'])
+  math(props: { key?: ReactiveValue<string>; tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['key', 'tex', 'display', 'color', 'fontSize'])
+    checkUiKey(props.key, 'math')
     return frozenNode('math', props as UiProps)
   },
   /* Inline rich-text flow: mixed emphasis, internal/external links and
      inline images wrap as one paragraph-like flow. This is generic content
      vocabulary, unlike adjacent text/link nodes which are discrete blocks. */
-  richText(props: { runs: readonly UiInlineRun[] } | readonly UiInlineRun[]): UiTree {
+  richText(props: { key?: ReactiveValue<string>; runs: readonly UiInlineRun[] } | readonly UiInlineRun[]): UiTree {
     if (Array.isArray(props)) return frozenNode('rich-text', { runs: props })
-    checkedKeys(props as UiProps, ['runs'])
+    checkedKeys(props as UiProps, ['key', 'runs'])
+    checkUiKey((props as UiProps).key, 'richText')
     return frozenNode('rich-text', props as UiProps)
   },
   /* Generic drag vocabulary. dropTarget only registers geometry/identity;
@@ -1803,8 +1929,9 @@ export const ui = surface({
   /* host-rendered outliner block embed: the host renders and edits the
      block with the sidebar machinery — plugins never reimplement block
      rendering */
-  block(props: { uuid: unknown; editable?: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['uuid', 'editable'])
+  block(props: { key?: ReactiveValue<string>; uuid: unknown; editable?: unknown }): UiTree {
+    checkedKeys(props as UiProps, ['key', 'uuid', 'editable'])
+    checkUiKey(props.key, 'block')
     return frozenNode('block', props as UiProps)
   },
 })
