@@ -40,9 +40,11 @@ let surface_panel ?scope ?(fill = false) ?(frameless = false) surface_s =
   let surface = Signal.get surface_s in
   let key = surface.Plugin_host.surface_id ^ "/" ^
     Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor in
-  let sidebar = match Plugin_protocol.surface_kind surface.surface_descriptor with
+  let kind = Plugin_protocol.surface_kind surface.surface_descriptor in
+  let sidebar = match kind with
     | Sidebar_surface | Sidebar_widget -> true
     | _ -> false in
+  let popup = kind = Plugin_protocol.Popup_surface in
   let fingerprint = if sidebar then Plugin_surface_view.sidebar_fingerprint
     else Plugin_surface_view.fingerprint_string in
   let dispatch ~slot ~args =
@@ -63,12 +65,17 @@ let surface_panel ?scope ?(fill = false) ?(frameless = false) surface_s =
         (* Action IDs are positive. Zero carries only the host's frame notification. *)
         Some (observe_pane scope leaf (fun args -> dispatch ~slot:0 ~args))
     | _ -> None in
-  column ?on_frame ~key:("plugin-surface-" ^ key) ~corner_radius:(if sidebar then 0 else 6) ~margin_bottom:(if fill then 0 else if sidebar then 12 else 8)
+  (* Popup chrome belongs to the outer popover in [overlay] (or to the plugin
+     tree itself when frameless); avoid painting a second card surface or
+     adding widget stack spacing inside popups. *)
+  column ?on_frame ~key:("plugin-surface-" ^ key)
+    ~corner_radius:(if sidebar || popup then 0 else 6)
+    ~margin_bottom:(if fill || popup then 0 else if sidebar then 12 else 8)
     ?grow:(if fill then Some 1. else None)
     ?min_width:(if fill then Some 0 else None)
     ?min_height:(if fill then Some 0 else None)
-    ~background:(if sidebar then "transparent" else Ui_components.panel_background)
-    ~style_class:(if sidebar then "cp__plugin-surface" else "content color-level cp__plugin-surface")
+    ~background:(if sidebar || popup then "transparent" else Ui_components.panel_background)
+    ~style_class:(if sidebar || popup then "cp__plugin-surface" else "content color-level cp__plugin-surface")
     ~accessibility_identifier:("sbi-plugin-" ^ key)
     ((if frameless then []
      else
@@ -273,7 +280,8 @@ let overlay ctx =
             ~border_width:(if frameless then 0 else 1)
             ~border_color:"var(--ls-border-color, hsl(var(--border)))"
             ~corner_radius:(if frameless then 0 else 8)
-            ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+            ~background:(if frameless then "transparent"
+                         else "var(--ls-primary-background-color, hsl(var(--background)))")
             ~on_dismiss:(fun _ -> Plugin_host.close_popup ())
             [ surface_panel ~fill:sized ~frameless
                 (Logseq_el.own scope_ctx (Signal.map (fun (_, surface) -> surface) entry)) ]
