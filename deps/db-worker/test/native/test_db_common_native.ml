@@ -637,6 +637,14 @@ let test_latest_journals_stays_within_journal_day_index () =
       ()
   in
   let db = db_of conn in
+  let page = Option.get (find_page_by_title db "Alias target") in
+  let without_updates =
+    Datascript.db_with [ RetractAttr (Entity_id page.id, "block/updated-at") ] db in
+  check "recent pages exclude titles without an update time"
+    (List.for_all (fun e -> e.id <> page.id)
+       (Common_initial_data.get_recent_updated_pages without_updates));
+  check "journal view excludes future and non-journal datoms"
+    (List.map snd (Db_view.latest_journal_day_pairs db) = [Int64 20240101L]);
   let future_e =
     Option.get
       (Seq.uncons
