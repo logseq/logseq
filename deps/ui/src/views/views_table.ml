@@ -1102,7 +1102,7 @@ let selected_uuids inst = selected_row_uuids (V.get inst)
 let sortable c =
   not
     (List.mem c.V.c_id
-       [ "select"; "id"; "block/page" ])
+       [ "select"; "id"; "block/page"; "file" ])
 
 let header_select_cell ?rows ?(id = "header-checkbox") inst : t =
   let counts (s : V.vstate) =
@@ -2567,17 +2567,17 @@ let table_header ?(preview = false) ?rows ?group_key inst cols : t =
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
 let add_row_control inst : t =
-  let strip children =
-    Ui_components.with_props
-      [ Ui_components.Prop.padding_bottom 5
-      ; Ui_components.Prop.shadow "inset 0 -1px 0 hsl(var(--border))" ]
-      (row ~gap:4 ~cross:`center ~padding_horizontal:8 ~padding_vertical:4
-         ~foreground:"muted-foreground" ~grow:1.
-         (icon ~name:(Icons.name_ref "plus") ~point_size:14 [] :: children))
-  in
   let trigger add =
-    Ui_parts.pressable ~on_press:(fun _ -> add ())
-      (strip [text ~value:(I.t "view/new") []]) in
+    Ui_components.with_props
+      [ Ui_components.Prop.font_size "0.875rem"
+      ; Ui_components.Prop.line_height "1.25rem" ]
+      (Ui_components.button ~text:"" ~label:(I.t "view/new")
+         ~variant:`ghost ~size:`sm ~main:`start ~gap:4
+         ~height:20 ~padding_horizontal:4 ~padding_vertical:0
+         ~foreground:Ui_theme.Semantic.text_muted
+         ~on_press:(fun _ -> add ())
+         [ icon ~name:(Icons.name_ref "plus") ~point_size:14 []
+         ; text ~value:(I.t "view/new") [] ]) in
   if Platform.desktop || (V.get inst).V.asset_class then
     trigger (fun () -> (V.ops ()).V.o_add_object inst)
   else
@@ -2599,12 +2599,15 @@ let add_row_control inst : t =
           | "Escape" -> set None; true
           | "Enter" -> commit (); true
           | _ -> false);
-      strip [Ui_components.input ~accessibility_identifier:input_id
-        ~label:(I.t "node/new") ~placeholder:(I.t "node/new")
-        ~text:(reactive (fun s -> Option.value s.V.new_row_title ~default:"") (sig_of inst))
-        ~autofocus:true ~grow:1. ~min_width:0 ~height:22
-        ~padding_horizontal:4 ~padding_vertical:0 ~border_width:0
-        ~on_input:(fun title -> set (Some title)) []]) in
+      row ~gap:4 ~cross:`center ~grow:1.
+        [ icon ~name:(Icons.name_ref "plus") ~point_size:14
+            ~foreground:Ui_theme.Semantic.text_muted []
+        ; Ui_components.input ~accessibility_identifier:input_id
+            ~label:(I.t "node/new") ~placeholder:(I.t "node/new")
+            ~text:(reactive (fun s -> Option.value s.V.new_row_title ~default:"") (sig_of inst))
+            ~autofocus:true ~grow:1. ~min_width:0 ~height:22
+            ~padding_horizontal:4 ~padding_vertical:0 ~border_width:0
+            ~on_input:(fun title -> set (Some title)) [] ]) in
     reactive ~equal:(fun a b -> Option.is_some a.V.new_row_title = Option.is_some b.V.new_row_title)
       (fun s -> match s.V.new_row_title with
         | None -> trigger (fun () -> set (Some ""))
@@ -2627,8 +2630,16 @@ let add_row_footer inst : t =
       [ Ui_components.Prop.position `absolute
       ; Ui_components.Prop.inset_left 0.
       ; Ui_components.Prop.inset_right 0.
-      ; Ui_components.Prop.inset_bottom 8. ]
-      (box [add_row_control inst])
+      ; Ui_components.Prop.inset_bottom 8.
+      ; Ui_components.Prop.padding_bottom 5
+      ; Ui_components.Prop.shadow "inset 0 -1px 0 hsl(var(--border))" ]
+      (row ~cross:`center ~padding_horizontal:8 ~padding_vertical:4
+         [ Ui_components.with_props
+             [ Ui_components.Prop.position `sticky
+             ; Ui_components.Prop.inset_left 8.
+             ; Ui_components.Prop.z_index 8
+             ; Ui_components.Prop.background Ui_theme.Semantic.surface_canvas ]
+             (add_row_control inst) ])
   else spacer ~key:"no-footer" []
 
 (* cljs: shui/table > .ls-table-rows.content.overflow-x-auto

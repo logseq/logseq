@@ -340,8 +340,52 @@ let move_sort ~source ~target sorting =
       insert (List.filter (fun so -> so.V.s_id <> source) sorting)
   | _ -> sorting
 
+let sortable_columns (s : V.vstate) =
+  List.filter (fun c -> Views_table.sortable c && String.trim c.V.c_name <> "") s.V.columns
+
+let sorting_popup_width (s : V.vstate) =
+  let name_len (c : V.column) = Ui_unicode.utf16_length c.V.c_name in
+  let sorted_ids = List.map (fun so -> so.V.s_id) s.V.sorting in
+  let sorted_name_lens =
+    List.filter_map
+      (fun id ->
+        match List.find_opt (fun c -> c.V.c_id = id) s.V.columns with
+        | Some c -> Some (name_len c)
+        | None -> None)
+      sorted_ids
+  in
+  let available_name_lens =
+    sortable_columns s
+    |> List.filter (fun c -> not (List.mem c.V.c_id sorted_ids))
+    |> List.map name_len
+  in
+  let max_name_len = List.fold_left max 0 (sorted_name_lens @ available_name_lens) in
+  let width = 220 + (7 * min max_name_len 24) in
+  max 300 (min 420 width)
+
+let lowercase_host_text text =
+  text |> Ui_unicode.of_string_lossy |> Moji.Case.lowercase |> Ui_unicode.to_string
+
+let contains_case_insensitive text needle =
+  let text = lowercase_host_text text in
+  let needle = lowercase_host_text needle in
+  let length = String.length needle in
+  let last = String.length text - length in
+  let rec loop index =
+    index <= last
+    && (String.sub text index length = needle || loop (index + 1))
+  in
+  length = 0 || loop 0
+
+type sort_drag = {
+  source : int;
+  source_id : string;
+  order : string list;
+  origin_y : float;
+  mutable y : float;
+}
+
 let sorting_popup inst anchor =
-  let s = V.get inst in
   let set_asc so asc =
     let current = List.find (fun x -> x.V.s_id = so.V.s_id) (V.get inst).V.sorting in
     if current.V.s_asc <> asc then begin
@@ -375,155 +419,6 @@ let sorting_popup inst anchor =
     List.filter (fun so -> List.exists (fun c -> c.V.c_id = so.V.s_id) s.V.columns)
       s.V.sorting
   in
-  let visible_ids () = List.map (fun so -> so.V.s_id) (visible_sorting (V.get inst)) in
-  let drag_handle active target source = Lui_elements.scoped (fun context ->
-    let request = Ui_effect.request () in
-    let update_drag = ref None in
-    let clear () =
-      update_drag := None;
-      if !active = Some source then active := None;
-      Signal.set target None;
-      ignore (Ui_effect.issue request)
-    in
-    let start (origin : pointer_detail) =
-      if origin.button = 0 then begin
-        clear ();
-        let ids = visible_ids () in
-        if List.length ids > 1 then begin
-          active := Some source;
-          let ticket = Ui_effect.issue request in
-          let reload = Runtime.capture_reload_origin () in
-          let latest = ref None and bounds = ref None in
-          let update () =
-            match !latest, !bounds with
-            | Some (released, (pointer : pointer_detail)), Some rects ->
-                let state = V.get inst in
-                if state.V.view_uuid <> s.V.view_uuid
-                   || not (Option.fold ~none:false ~some:Runtime.reload_origin_current reload)
-                   || visible_ids () <> ids then clear ()
-                else begin
-                  let x = pointer.x and y = pointer.y in
-                  let (_, top, _, _), _ = rects.(0) in
-                  let (_, last_top, _, last_height), _ = rects.(Array.length rects - 1) in
-                  let hit =
-                    if Float.abs (y -. origin.y) < 8. || y < top
-                       || y > last_top +. last_height then None
-                    else
-                      Array.fold_left (fun nearest ((left, top, width, height), id) ->
-                        let distance = Float.abs (y -. top -. height /. 2.) in
-                        if x >= left && x <= left +. width && height > 0.
-                           && Option.fold ~none:true
-                                ~some:(fun (best, _) -> distance < best) nearest
-                        then Some (distance, id) else nearest)
-                        None rects
-                      |> function
-                          | Some (_, id) when id <> source -> Some id
-                          | _ -> None
-                  in
-                  if released then begin
-                    clear ();
-                    Option.iter (fun destination ->
-                      (V.ops ()).V.o_reconfigure inst
-                        (fun s ->
-                          { s with V.sorting = move_sort ~source ~target:destination s.V.sorting })
-                        (fun ~current ~previous:_ next after ->
-                          V.write_sorting ~current next after)) hit
-                  end else Signal.set target hit
-                end
-            | _ -> ()
-          in
-          update_drag := Some (fun released pointer ->
-            match !latest with
-            | Some (true, _) -> ()
-            | _ -> latest := Some (released, pointer); update ());
-          let measurements =
-            Array.of_list (List.map (fun id -> Ui_services.dom_measure_rect (sort_order_id id)) ids)
-          in
-          Ui_effect.task ~scope:context.Lui_ui.ui_scope (Ui_task.all measurements)
-            ~ok:(fun rects -> if Ui_effect.is_current request ticket then begin
-              bounds := Some (Array.map2 (fun rect id -> rect, id) rects (Array.of_list ids));
-              update ()
-            end)
-            ~error:(fun _ -> if Ui_effect.is_current request ticket then clear ())
-        end
-      end
-    in
-    let track released pointer = Option.iter (fun f -> f released pointer) !update_drag in
-    let finish (pointer : pointer_detail) =
-      if pointer.button = 0 then begin
-        if !active = Some source then active := None;
-        track true pointer
-      end
-    in
-    Ui_components.with_props
-      [ Ui_components.Prop.cursor `pointer; Ui_components.Prop.user_select `none ]
-      (row ~main:`center ~cross:`center ~width:22 ~height:28
-        ~style_class:"ls-sort-grip"
-        ~data_attrs:[("aria-label", I.t "view.table/drag-to-reorder"); ("style", "touch-action:none")]
-        ~pointer_capture:true ~on_pointer_down:start
-        ~on_pointer_move:(track false)
-        ~on_pointer_up:finish
-        ~on_pointer_cancel:(fun _ -> clear ())
-        [icon ~name:(Icons.name_ref "grip-vertical") ~point_size:14 []]))
-  in
-  let order_select so_s = Lui_elements.scoped (fun context ->
-    let opened = Signal.state context.Lui_ui.ui_scheduler false in
-    let close () = Runtime.signal_set opened false in
-    let choose value = close (); set_asc (Signal.get so_s) value in
-    (box ~style_class:"ls-select-wrap"
-       [ Ui_components.with_props
-           [Ui_components.Prop.font_size "0.875rem"]
-         (select ~style_class:"ls-sort-order"
-           ~text:(reactive (fun so -> if so.V.s_asc then (I.t "view.table/ascending") else (I.t "view.table/descending")) so_s)
-           ~height:32 ~min_height:32 ~padding_horizontal:8
-           ~width:107
-           ~corner_radius:6 ~background:"transparent"
-           ~border_width:1 ~border_color:"var(--ls-border-color)"
-           ~foreground:"var(--ls-primary-text-color)"
-           ~on_press:(fun _ -> Runtime.signal_set opened (not (Runtime.signal_get opened)))
-           [])
-       ; if_ ~test:(Signal.value opened)
-           (Ui_components.menu_card ~key:"sort-options" ~cls:"ls-sort-options"
-              ~anchor:`below ~anchor_alignment:`start ~on_dismiss:(fun _ -> close ())
-              (List.map (fun (value,label) ->
-                 Ui_components.dropdown_menu_item ~style_class:"ls-sort-option" ~text:label
-                   ~selected:(reactive (fun so -> so.V.s_asc = value) so_s)
-                   ~selection_placement:`leading
-                   ~padding_horizontal:8 ~padding_vertical:6 ~min_height:32
-                   ~on_press:(fun _ -> choose value) [])
-                 [true,(I.t "view.table/ascending"); false,(I.t "view.table/descending")])) ]))
-  in
-  let sort_row active target so_s =
-    let so = Signal.sample so_s in
-    let c = List.find (fun c -> c.V.c_id = so.V.s_id) s.V.columns in
-    row ~style_class:"ls-sort-row" ~cross:`center ~main:`space_between ~gap:8
-      ~padding_horizontal:8 ~accessibility_identifier:(sort_order_id so.V.s_id)
-      ~corner_radius:4
-      ~background:(reactive (fun id ->
-        if id = Some so.V.s_id then "hsl(var(--accent) / 0.12)" else "transparent")
-        (Signal.value target))
-      (* The SDL host tracks hover while capture routes release to the grip. *)
-      ~on_pointer_enter:(fun () ->
-        match !active with
-        | Some source when source <> so.V.s_id -> Signal.set target (Some so.V.s_id)
-        | _ -> ())
-      ~on_pointer_leave:(fun () ->
-        if Runtime.signal_get target = Some so.V.s_id then Signal.set target None)
-      ~data_attrs:[ ("tabindex", "0") ]
-      [ row ~cross:`center ~gap:4
-          [ drag_handle active target so.V.s_id
-          ; text ~value:(c.V.c_name ^ ":") ~white_space:`nowrap
-              ~foreground:"hsl(var(--muted-foreground))" [] ]
-      ; row ~cross:`center ~gap:8
-          [ order_select so_s
-          ; Ui_components.with_props
-              [ Ui_components.Prop.hover_background "hsl(var(--muted))" ]
-              (Ui_components.icon_button ~variant:`ghost ~size:`sm ~height:28
-                 ~padding_horizontal:4 ~corner_radius:4 ~style_class:"ls-sort-x"
-                 ~foreground:"hsl(var(--muted-foreground))"
-                 ~label:(I.t "view.table/delete-sort") ~icon:(Icons.name_ref "x")
-                 ~on_press:(fun _ -> remove_sort (Signal.get so_s)) []) ] ]
-  in
   (* cljs focuses the first sort row itself when the popup opens *)
   (match (V.get inst).V.sorting with
    | first :: _ ->
@@ -537,26 +432,246 @@ let sorting_popup inst anchor =
    | [] -> ());
   P.show_custom ~anchor ~align_end:true ~toggle:true ~cls:"ls-view-order-setting"
     (Lui_elements.scoped (fun context ->
-     let active = ref None in
-     let target = Signal.state context.Lui_ui.ui_scheduler None in
+     let scheduler = context.Lui_ui.ui_scheduler in
+     let adding = Signal.state scheduler false in
+     let query = Signal.state scheduler "" in
+     let preview = Signal.state scheduler None in
+     let pointer = Drag_drop.Pointer.create () in
+     let drag = ref None in
+     let row_height = 36 in
+     let publish value =
+       if Runtime.signal_get preview <> value then Runtime.signal_set preview value
+     in
+     let clear () =
+       drag := None;
+       publish None
+     in
+     let cancel () =
+       Drag_drop.Pointer.cancel pointer;
+       clear ()
+     in
+     Signal.on_dispose context.Lui_ui.ui_scope cancel;
+     Tab_reorder.listen_for_escape ~scope:context.Lui_ui.ui_scope
+       ~active:(fun () -> Option.is_some !drag) ~cancel;
+     let slots count =
+       Array.init count (fun i ->
+         float_of_int (i * row_height), 0., float_of_int row_height, 0.)
+     in
+     let placement (d : sort_drag) =
+       if Drag_drop.Pointer.dragged pointer then
+         Some
+           (Tab_reorder.preview ~gap:0. ~source:d.source
+              ~delta:(d.y -. d.origin_y) (slots (List.length d.order)))
+       else None
+     in
+     let commit_reorder (d : sort_drag) (p : Tab_reorder.preview) =
+       match List.nth_opt d.order p.Tab_reorder.to_index with
+       | Some target when p.from_index <> p.to_index ->
+           (V.ops ()).V.o_reconfigure inst
+             (fun state ->
+               { state with V.sorting = move_sort ~source:d.source_id ~target state.V.sorting })
+             (fun ~current ~previous:_ next after ->
+               V.write_sorting ~current next after)
+       | _ -> ()
+     in
+     let start_drag (d : sort_drag) (origin : pointer_detail) =
+       if origin.button = 0 then begin
+         cancel ();
+         drag := Some d;
+         Drag_drop.Pointer.start pointer ~ghost:false ~distance:4.
+           ~x:origin.x ~y:origin.y ~label:""
+           ~move:(fun ev ->
+             match !drag with
+             | Some active when active == d ->
+                 d.y <- ev.y;
+                 publish (placement d)
+             | _ -> ())
+           ~drop:(fun ev ->
+             match !drag with
+             | Some active when active == d ->
+                 d.y <- ev.y;
+                 let final = placement d in
+                 clear ();
+                 Option.iter (commit_reorder d) final
+             | _ -> ())
+           ~on_cancel:clear
+       end
+     in
+     let drag_handle so =
+       Ui_components.with_props
+         [ Ui_components.Prop.cursor `pointer
+         ; Ui_components.Prop.user_select `none
+         ; Ui_components.Prop.hover_background "var(--lx-item-row-hover)"
+         ; Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_primary ]
+         (row ~main:`center ~cross:`center ~width:16 ~height:20
+           ~style_class:"ls-sort-grip" ~corner_radius:4
+           ~data_attrs:[("aria-label", I.t "view.table/drag-to-reorder"); ("style", "touch-action:none")]
+           ~on_pointer_down:(fun origin ->
+             let rows = visible_sorting (V.get inst) in
+             let order = List.map (fun item -> item.V.s_id) rows in
+             match List.find_index (fun id -> id = so.V.s_id) order with
+             | Some source when List.length order > 1 ->
+                 start_drag
+                   { source; source_id = so.V.s_id; order
+                   ; origin_y = origin.y; y = origin.y }
+                   origin
+             | _ -> ())
+           [icon ~name:(Icons.name_ref "grip-vertical") ~point_size:14 []])
+     in
+     let order_select so_s = Lui_elements.scoped (fun select_context ->
+       let opened = Signal.state select_context.Lui_ui.ui_scheduler false in
+       let close () = Runtime.signal_set opened false in
+       let choose value = close (); set_asc (Signal.get so_s) value in
+       (box ~style_class:"ls-select-wrap" ~shrink:0.
+          [ Ui_components.with_props
+              [ Ui_components.Prop.font_size "0.875rem"
+              ; Ui_components.Prop.cursor `pointer
+              ; Ui_components.Prop.hover_background "var(--lx-item-row-hover)" ]
+            (select ~style_class:"ls-sort-order"
+              ~text:(reactive (fun so -> if so.V.s_asc then (I.t "view.table/ascending") else (I.t "view.table/descending")) so_s)
+              ~height:32 ~min_height:32 ~padding_horizontal:8
+              ~width:118 ~min_width:118
+              ~corner_radius:6 ~background:"transparent"
+              ~border_width:1 ~border_color:Ui_theme.Semantic.border_default
+              ~foreground:Ui_theme.Semantic.text_primary
+              ~on_press:(fun _ -> Runtime.signal_set opened (not (Runtime.signal_get opened)))
+              [])
+          ; if_ ~test:(Signal.value opened)
+              (Ui_components.menu_card ~key:"sort-options" ~cls:"ls-sort-options"
+                 ~anchor:`below ~anchor_alignment:`start ~on_dismiss:(fun _ -> close ())
+                 (List.map (fun (value,label) ->
+                    Ui_components.dropdown_menu_item ~style_class:"ls-sort-option" ~text:label
+                      ~selected:(reactive (fun so -> so.V.s_asc = value) so_s)
+                      ~selection_placement:`leading
+                      ~padding_horizontal:8 ~padding_vertical:6 ~min_height:32
+                      ~on_press:(fun _ -> choose value) [])
+                    [true,(I.t "view.table/ascending"); false,(I.t "view.table/descending")])) ]))
+     in
+     let sort_row entry = Lui_elements.scoped (fun row_context ->
+       let index = Signal.own_signal row_context.Lui_ui.ui_scope (Signal.map fst entry) in
+       let so_s = Signal.own_signal row_context.Lui_ui.ui_scope (Signal.map snd entry) in
+       let so = Signal.get so_s in
+       let c = List.find (fun c -> c.V.c_id = so.V.s_id) (V.get inst).V.columns in
+       let base =
+         row ~style_class:"ls-sort-row" ~cross:`center ~gap:8
+           ~height:row_height ~min_height:row_height ~min_width:0
+           ~padding_horizontal:8 ~accessibility_identifier:(sort_order_id so.V.s_id)
+           ~corner_radius:4
+           ~background:(reactive (fun i p ->
+             match p with
+             | Some (p : Tab_reorder.preview) when p.Tab_reorder.from_index = i ->
+                 "var(--lx-item-row-selected)"
+             | _ -> "transparent") index (Signal.value preview))
+           ~data_attrs:[ ("tabindex", "0") ]
+           [ row ~cross:`center ~gap:8 ~min_width:0 ~grow:1.
+               [ drag_handle so
+               ; text ~value:(c.V.c_name ^ ":") ~min_width:0 ~white_space:`nowrap
+                   ~truncate:true ~text_overflow:`ellipsis
+                   ~foreground:Ui_theme.Semantic.text_muted [] ]
+           ; row ~cross:`center ~gap:4 ~shrink:0.
+               [ order_select so_s
+               ; Ui_components.with_props
+                   [ Ui_components.Prop.hover_background "var(--lx-item-row-hover)"
+                   ; Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_primary ]
+                   (Ui_components.icon_button ~variant:`ghost ~size:`sm ~height:24
+                      ~padding_horizontal:4 ~corner_radius:4 ~style_class:"ls-sort-x"
+                      ~foreground:Ui_theme.Semantic.text_muted
+                      ~label:(I.t "view.table/delete-sort") ~icon:(Icons.name_ref "x")
+                      ~on_press:(fun _ -> remove_sort (Signal.get so_s)) []) ] ]
+       in
+       Ui_components.with_props
+         [ Ui_components.Prop.position `relative
+         ; Ui_components.Prop.hover_background "var(--lx-item-row-hover)"
+         ; Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_primary ]
+         base
+       |> Tab_reorder.motion ~axis:`vertical ~animate_idle_layout:false index (Signal.value preview))
+     in
+     let sorting_entries state =
+       List.mapi (fun index so -> index, so) (visible_sorting state)
+     in
+     let action_button ~icon_name ~label ~selected_signal ~style_class ~on_press =
+       Ui_components.with_props
+         [ Ui_components.Prop.hover_background "var(--lx-item-row-hover)"
+         ; Ui_components.Prop.hover_foreground Ui_theme.Semantic.text_primary ]
+         (Ui_components.button ~variant:`ghost ~size:`sm ~main:`start ~grow:1.
+            ~height:36 ~min_height:36 ~padding_horizontal:8 ~corner_radius:4
+            ~foreground:Ui_theme.Semantic.text_muted
+            ?selected_signal
+            ~icon:(Icons.name_ref icon_name) ~text:label ~style_class ~on_press [])
+     in
+     let picker_results =
+       reactive
+         (fun state search ->
+           let sorted_ids = List.map (fun so -> so.V.s_id) state.V.sorting in
+           let available =
+             sortable_columns state
+             |> List.filter (fun c -> not (List.mem c.V.c_id sorted_ids))
+           in
+           let search = String.trim search in
+           let matches =
+             if search = "" then available
+             else List.filter (fun c -> contains_case_insensitive c.V.c_name search) available
+           in
+           if matches = [] then
+             text ~value:(I.t "search/no-result") ~height:32 ~padding_horizontal:8
+               ~foreground:Ui_theme.Semantic.text_muted []
+           else
+             column ~min_width:0
+               (List.map
+                  (fun c ->
+                    action_button ~icon_name:"columns" ~label:c.V.c_name ~selected_signal:None
+                      ~style_class:"ls-sort-add-option" ~on_press:(fun _ ->
+                        V.update inst (fun current ->
+                          { current with
+                            V.sorting = current.V.sorting @ [ { V.s_id = c.V.c_id; s_asc = true } ] });
+                        V.persist_sorting inst;
+                        refresh inst;
+                        Signal.set adding false;
+                        Signal.set query ""))
+                  matches))
+         (sig_of inst) (Signal.value query)
+     in
+     let picker =
+       if_ ~test:(Signal.value adding)
+         (scroll ~orientation:`vertical ~max_height:288 ~min_width:0
+            [ column ~min_width:0 ~margin_bottom:4
+                [ box ~padding:4
+                    [ Ui_components.with_props
+                        [ Ui_components.Prop.focus_shadow "none"
+                        ; Ui_components.Prop.focus_within_border Ui_theme.Semantic.accent ]
+                        (Ui_components.input ~key:"sort-property-search"
+                           ~accessibility_identifier:"sort-property-search"
+                           ~placeholder:(I.t "view.table/search-property")
+                           ~text:(reactive Fun.id (Signal.value query))
+                           ~autofocus:true ~height:32 ~min_width:0
+                           ~padding_horizontal:8 ~padding_vertical:4
+                           ~background:"transparent" ~border_width:1
+                           ~border_color:Ui_theme.Semantic.border_default ~corner_radius:6
+                           ~foreground:Ui_theme.Semantic.text_primary
+                           ~on_input:(fun value -> Signal.set query value) []) ]
+                ; picker_results ] ])
+     in
+     let width_s = Logseq_el.own context (Signal.map sorting_popup_width (sig_of inst)) in
      Ui_components.with_props [Ui_components.Prop.font_size "0.875rem"]
-       (column ~gap:8 ~padding_vertical:8 ~width:270
+       (column ~gap:0 ~padding_vertical:4 ~padding_horizontal:4
+          ~width_signal:width_s ~min_width_signal:width_s ~max_width_signal:width_s
           [ keyed
-              ~source:(reactive visible_sorting (sig_of inst))
-              ~key:(fun so -> so.V.s_id) ~cmp:String.compare ~mount:(sort_row active target)
-          ; Ui_components.with_props
-              [ Ui_components.Prop.hover_background "hsl(var(--muted))" ]
-              (Ui_components.button ~variant:`ghost ~size:`sm ~main:`start
-                 ~corner_radius:4 ~style_class:"ls-sort-delete"
-                 ~padding_vertical:4 ~padding_horizontal:12
-                 ~foreground:"hsl(var(--muted-foreground))"
-                 ~icon:(Icons.name_ref "trash") ~text:(I.t "view.table/delete-sort")
-                 ~on_press:(fun _ ->
-                   P.close_all ();
-                   V.update inst (fun s -> { s with V.sorting = [] });
-                   V.persist_sorting inst;
-                   refresh inst)
-                 []) ])))
+              ~source:(reactive sorting_entries (sig_of inst))
+              ~key:(fun (_, so) -> so.V.s_id) ~cmp:String.compare ~mount:sort_row
+          ; action_button ~icon_name:"plus" ~label:(I.t "view.table/add-sort")
+              ~style_class:"ls-sort-add" ~selected_signal:(Some (Signal.value adding))
+              ~on_press:(fun _ ->
+                let open_now = not (Runtime.signal_get adding) in
+                Runtime.signal_set adding open_now;
+                if not open_now then Signal.set query "")
+          ; picker
+          ; action_button ~icon_name:"trash" ~label:(I.t "view.table/delete-sort")
+              ~style_class:"ls-sort-delete" ~selected_signal:None
+              ~on_press:(fun _ ->
+                P.close_all ();
+                V.update inst (fun state -> { state with V.sorting = [] });
+                V.persist_sorting inst;
+                refresh inst) ])))
 
 (* ---------- filter popup ---------- *)
 
