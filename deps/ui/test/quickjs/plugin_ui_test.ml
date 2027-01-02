@@ -423,6 +423,10 @@ let () =
   check_one "date-picker unset value" (dp ["onPick", cb 1.]) true;
   check_one "date-picker null value" (dp ["value", Json.Null; "onPick", cb 1.]) true;
   check_one "date-picker valid date" (dp ["value", str "2026-04-15"; "onPick", cb 1.]) true;
+  check_one "date-picker min year boundary 1000-01-01" (dp ["value", str "1000-01-01"; "onPick", cb 1.]) true;
+  check_one "date-picker max year boundary 9999-12-31" (dp ["value", str "9999-12-31"; "onPick", cb 1.]) true;
+  check_one "date-picker year 0999 rejected" (dp ["value", str "0999-12-31"; "onPick", cb 1.]) false;
+  check_one "date-picker year 10000 rejected" (dp ["value", str "10000-01-01"; "onPick", cb 1.]) false;
   check_one "date-picker leap day 2024" (dp ["value", str "2024-02-29"; "onPick", cb 1.]) true;
   check_one "date-picker century leap day 2000" (dp ["value", str "2000-02-29"; "onPick", cb 1.]) true;
   check_one "date-picker non-leap century 1900 rejected" (dp ["value", str "1900-02-29"; "onPick", cb 1.]) false;
@@ -446,6 +450,18 @@ let () =
     (dp ["value", str "2026-04-15T00:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
   check_one "date-picker valid datetime 23:59"
     (dp ["value", str "2026-04-15T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker DST spring-forward wall-clock datetime accepted"
+    (dp ["value", str "2027-03-14T02:30"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker min/max boundary datetimes accepted"
+    (dp ["value", str "1000-01-01T00:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker max boundary datetime accepted"
+    (dp ["value", str "9999-12-31T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) true;
+  check_one "date-picker year 0999 datetime rejected"
+    (dp ["value", str "0999-12-31T23:59"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
+  (match Plugin_ui.parse_date_picker_value ~include_time:true "2027-03-14T02:30" with
+   | Some (2027, 3, 14, 2, 30) ->
+       incr pass_count; Printf.printf "PASS date-picker civil parser retains DST gap fields\n%!"
+   | _ -> failwith "date-picker civil parser failed on 2027-03-14T02:30");
   check_one "date-picker hour 24 rejected"
     (dp ["value", str "2026-04-15T24:00"; "includeTime", Json.Bool true; "onPick", cb 1.]) false;
   check_one "date-picker hour 25 rejected"

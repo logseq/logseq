@@ -584,11 +584,13 @@ when generating a plugin from a short description.
 | Pick a date or date-time | `ui.datePicker({ value, includeTime, onPick, onClear })` | Native localized calendar grid, week-start setting, optional time input and clear action |
 | Read details or grade a card | `ui.actionCard({ title, body, actions })` | Title hierarchy, single action emphasis or a two-column action grid |
 
-Use `ui.datePicker` for native date and date-time selection. Pass `value` as
-`YYYY-MM-DD` (or `YYYY-MM-DDTHH:mm` when `includeTime: true`), `null`, or a
-`StateRef<string | null>`. `onPick` receives `{ date, year, month, day, dayInt }`
-(plus `hour` and `minute` when `includeTime` is `true`), where `dayInt` is the
-Logseq journal day integer (`YYYYMMDD`). Supply `onClear` to show the clear button.
+Use `ui.datePicker` for native date and date-time selection. Values represent
+wall-clock calendar fields (years `1000..9999`) preserved without timezone or
+DST shifting. Pass `value` as `YYYY-MM-DD` (or `YYYY-MM-DDTHH:mm` when
+`includeTime: true`), `null`, or a `StateRef<string | null>`. `onPick` receives
+`{ date, year, month, day, dayInt }` (plus `hour` and `minute` when
+`includeTime` is `true`), where `dayInt` is the Logseq journal day integer
+(`YYYYMMDD`). Supply `onClear` to show the clear button.
 
 Use `ui.column([...])` to combine a list with a detail card. The optional
 `heading` on a list can include a count. In the sidebar, a heading makes

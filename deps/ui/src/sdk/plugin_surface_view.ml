@@ -1202,45 +1202,53 @@ let render_navigation ?(sidebar = false) dispatch nav =
   Ui_navigation.view ~sidebar ~nav ~on_select ?on_close ?on_reorder ~on_action
     ~close_label:(I18n.t "ui/close-tab") ()
 
-let date_picker_pick_payload ~include_time (date : Dates.t) =
-  let fields = Dates.fields date in
-  let day_int = Dates.journal_day_of date in
+let date_picker_pick_payload ~include_time (picked : Ui_components.calendar_value) =
+  let day_int = (picked.year * 10000) + (picked.month * 100) + picked.day in
   let iso =
     if include_time then
       Printf.sprintf "%04d-%02d-%02dT%02d:%02d"
-        fields.year fields.month fields.day fields.hours fields.minutes
+        picked.year picked.month picked.day picked.hours picked.minutes
     else
-      Printf.sprintf "%04d-%02d-%02d" fields.year fields.month fields.day
+      Printf.sprintf "%04d-%02d-%02d" picked.year picked.month picked.day
   in
   let base =
     [ "date", Json.String iso
-    ; "year", Json.Number (float_of_int fields.year)
-    ; "month", Json.Number (float_of_int fields.month)
-    ; "day", Json.Number (float_of_int fields.day)
+    ; "year", Json.Number (float_of_int picked.year)
+    ; "month", Json.Number (float_of_int picked.month)
+    ; "day", Json.Number (float_of_int picked.day)
     ; "dayInt", Json.Number (float_of_int day_int) ]
   in
   let payload =
     if include_time then
       base
-      @ [ "hour", Json.Number (float_of_int fields.hours)
-        ; "minute", Json.Number (float_of_int fields.minutes) ]
+      @ [ "hour", Json.Number (float_of_int picked.hours)
+        ; "minute", Json.Number (float_of_int picked.minutes) ]
     else base
   in
   iso, Json.Object payload
 
 let render_date_picker ~value ~include_time ~on_pick ~on_clear =
-  let initial = Option.bind value Dates.parse_local_datetime in
-  Ui_components.calendar
+  let initial =
+    Option.bind value (fun s ->
+      Option.map
+        (fun (year, month, day, hours, minutes) ->
+          { Ui_components.year; month; day; hours; minutes })
+        (Plugin_ui.parse_date_picker_value ~include_time s))
+  in
+  Ui_components.civil_calendar
     ~week_starts_on:(Sdk_config.calendar_week_starts_on ())
     ~month_label:I18n.calendar_month_label
     ~day_label:I18n.calendar_day_label
     ~translate:I18n.t
     ?initial
     ~datetime:include_time
+    ~min_year:Plugin_ui.min_date_picker_year
+    ~max_year:Plugin_ui.max_date_picker_year
     ?on_clear
-    ~on_pick:(fun date ->
-      let iso, args = date_picker_pick_payload ~include_time date in
-      on_pick iso args)
+    ~on_pick:(fun picked ->
+      let iso, args = date_picker_pick_payload ~include_time picked in
+      if Plugin_ui.valid_date_picker_value ~include_time iso then
+        on_pick iso args)
     ()
 
 let rec render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =

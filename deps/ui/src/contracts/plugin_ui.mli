@@ -161,5 +161,10 @@ type error =
   | Invalid_url
   | Resource_limit
 val error_name : error -> string
+val min_date_picker_year : int
+val max_date_picker_year : int
+val parse_date_picker_value :
+  include_time:bool -> string -> (int * int * int * int * int) option
+val valid_date_picker_value : include_time:bool -> string -> bool
 val decode : Json.t -> (node, error) result
 val callbacks : node -> callback_ref list

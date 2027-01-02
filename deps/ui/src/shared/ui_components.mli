@@ -1176,6 +1176,26 @@ val calendar_nav_button :
   label:string ->
   icon:Lui_elements.icon ->
   autofocus:bool -> on_press:(unit -> unit) -> Lui_elements.t
+type calendar_value = {
+  year : int;
+  month : int;
+  day : int;
+  hours : int;
+  minutes : int;
+}
+val civil_calendar :
+  ?initial:calendar_value ->
+  ?datetime:bool ->
+  ?initial_focus_day:bool ->
+  ?min_year:int ->
+  ?max_year:int ->
+  ?on_clear:(unit -> unit) ->
+  ?register_flush:((unit -> unit) -> unit) ->
+  week_starts_on:int ->
+  month_label:(year:int -> month:int -> string) ->
+  day_label:(today:bool -> year:int -> month:int -> day:int -> string) ->
+  translate:(string -> string) ->
+  on_pick:(calendar_value -> unit) -> unit -> Lui_elements.t
 val calendar :
   ?initial:Dates.t ->
   ?datetime:bool ->

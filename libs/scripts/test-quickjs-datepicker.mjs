@@ -13,6 +13,8 @@ test('ui.datePicker validates dates, datetimes, callbacks, and unknown props', (
     onPick,
   })
   assert.doesNotThrow(() => ui.datePicker({ value: '2026-04-15', onPick }))
+  assert.doesNotThrow(() => ui.datePicker({ value: '1000-01-01', onPick }))
+  assert.doesNotThrow(() => ui.datePicker({ value: '9999-12-31', onPick }))
   assert.doesNotThrow(() => ui.datePicker({ value: '2024-02-29', onPick }))
   assert.doesNotThrow(() => ui.datePicker({ value: '2000-02-29', onPick }))
   assert.doesNotThrow(() =>
@@ -20,6 +22,9 @@ test('ui.datePicker validates dates, datetimes, callbacks, and unknown props', (
   )
   assert.doesNotThrow(() =>
     ui.datePicker({ value: '2026-04-15T00:00', includeTime: true, onPick })
+  )
+  assert.doesNotThrow(() =>
+    ui.datePicker({ value: '2027-03-14T02:30', includeTime: true, onPick })
   )
   assert.doesNotThrow(() =>
     ui.datePicker({ value: '2026-04-15T23:59', includeTime: true, onPick })
@@ -52,6 +57,8 @@ test('ui.datePicker validates dates, datetimes, callbacks, and unknown props', (
     ['day 00', () => ui.datePicker({ onPick, value: '2026-04-00' })],
     ['year 0000', () => ui.datePicker({ onPick, value: '0000-01-01' })],
     ['year 0099', () => ui.datePicker({ onPick, value: '0099-01-01' })],
+    ['year 0999', () => ui.datePicker({ onPick, value: '0999-12-31' })],
+    ['year 10000', () => ui.datePicker({ onPick, value: '10000-01-01' })],
     ['time rejected when includeTime false', () => ui.datePicker({ onPick, value: '2026-04-15T09:30' })],
     ['hour 24', () => ui.datePicker({ onPick, includeTime: true, value: '2026-04-15T24:00' })],
     ['hour 25', () => ui.datePicker({ onPick, includeTime: true, value: '2026-04-15T25:00' })],

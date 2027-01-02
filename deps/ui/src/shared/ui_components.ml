@@ -1413,11 +1413,91 @@ let alert_dialog_footer ~key children =
     children
 
 
+type calendar_value = {
+  year : int;
+  month : int;
+  day : int;
+  hours : int;
+  minutes : int;
+}
+
+let civil_is_leap_year y = (y mod 4 = 0 && y mod 100 <> 0) || y mod 400 = 0
+
+let civil_days_in_month ~y ~m =
+  match m with
+  | 1 | 3 | 5 | 7 | 8 | 10 | 12 -> 31
+  | 4 | 6 | 9 | 11 -> 30
+  | 2 -> if civil_is_leap_year y then 29 else 28
+  | _ -> 0
+
+let calendar_year_in_bounds ?min_year ?max_year y =
+  (match min_year with Some min_y -> y >= min_y | None -> true)
+  && (match max_year with Some max_y -> y <= max_y | None -> true)
+
+let parse_ascii_digits s start count =
+  let len = String.length s in
+  if start < 0 || start + count > len then None
+  else
+    let rec loop index acc =
+      if index = start + count then Some acc
+      else
+        let c = s.[index] in
+        if c >= '0' && c <= '9' then
+          loop (index + 1) ((acc * 10) + (Char.code c - Char.code '0'))
+        else None
+    in
+    loop start 0
+
+(* Parse local ISO date/date-time inputs directly into wall-clock fields so
+   DST spring-forward gaps are never shifted by host timezone normalization.
+   Fall back to Dates.parse for zoned/natural inputs. *)
+let parse_calendar_input raw =
+  let s = String.trim raw in
+  let len = String.length s in
+  let date_shape = len >= 10 && s.[4] = '-' && s.[7] = '-' in
+  let local_time_shape =
+    (len = 16 || len = 19 || len = 23)
+    && (s.[10] = 'T' || s.[10] = ' ')
+    && s.[13] = ':'
+    && (len = 16 || s.[16] = ':')
+    && (len <> 23 || s.[19] = '.')
+  in
+  if date_shape && len = 10 then
+    match parse_ascii_digits s 0 4, parse_ascii_digits s 5 2, parse_ascii_digits s 8 2 with
+    | Some y, Some m, Some d
+      when m >= 1 && m <= 12 && d >= 1 && d <= civil_days_in_month ~y ~m ->
+        Some (`Date (y, m, d))
+    | _ -> None
+  else if date_shape && local_time_shape then
+    let sec = if len < 19 then Some 0 else parse_ascii_digits s 17 2 in
+    let ms = if len = 23 then parse_ascii_digits s 20 3 else Some 0 in
+    match
+      parse_ascii_digits s 0 4, parse_ascii_digits s 5 2, parse_ascii_digits s 8 2,
+      parse_ascii_digits s 11 2, parse_ascii_digits s 14 2, sec, ms
+    with
+    | Some y, Some m, Some d, Some hours, Some minutes, Some seconds, Some _ms
+      when m >= 1 && m <= 12 && d >= 1 && d <= civil_days_in_month ~y ~m
+           && hours >= 0 && hours < 24 && minutes >= 0 && minutes < 60
+           && seconds >= 0 && seconds < 60 ->
+        Some (`Datetime (y, m, d, hours, minutes))
+    | _ -> None
+  else
+    match Dates.parse s with
+    | Some ms ->
+        let f = Dates.fields ms in
+        if String.contains s ':' then
+          Some (`Datetime (f.year, f.month, f.day, f.hours, f.minutes))
+        else
+          Some (`Date (f.year, f.month, f.day))
+    | None -> None
+
 (* One day grid for editor calendars and standalone date selection. *)
-let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab_day ~on_navigate ~on_pick : t =
+let calendar_grid_bounded ?min_year ?max_year ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab_day ~on_navigate ~on_pick () : t =
   let today = Dates.today_journal_day () in
+  let in_bounds y = calendar_year_in_bounds ?min_year ?max_year y in
   let cell ~outside y m d =
-    let focused = (not outside) && day = Some d in
+    let disabled = not (in_bounds y) in
+    let focused = (not outside) && (not disabled) && day = Some d in
     let is_today = (y * 10000) + (m * 100) + d = today in
     let active_bg = "hsl(var(--primary))" in
     let active_fg = "hsl(var(--primary-foreground))" in
@@ -1437,6 +1517,7 @@ let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab
            (Printf.sprintf "calendar-day-%04d-%02d-%02d" y m d)
          ~width:36 ~height:36 ~padding:0 ~corner_radius:6
          ~autofocus:focused
+         ~disabled
          ~background:
            (if focused then active_bg
             else if is_today then "var(--lx-calendar-today-background)"
@@ -1449,22 +1530,22 @@ let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab
          ~text:(string_of_int d)
          ~label:(day_label ~today:is_today ~year:y ~month:m ~day:d)
          ~data_attrs:
-           ([ ("tabindex", if not outside && d=tab_day then "0" else "-1") ]
+           ([ ("tabindex", if (not outside) && (not disabled) && d=tab_day then "0" else "-1") ]
            @ if focused then [ ("data-focused", "true") ] else [])
-         ~on_navigate:(function
+         ?on_navigate:(if disabled then None else Some (function
            | Key {key;shift} ->
-               let y,m,d = Dates.calendar_navigate ~week_starts_on ~year:y ~month:m ~day:d ~key ~shift in
-               on_navigate y m d
-           | _ -> ())
-         ~on_press:(fun _ -> on_pick y m d)
+               let ny,nm,nd = Dates.calendar_navigate ~week_starts_on ~year:y ~month:m ~day:d ~key ~shift in
+               if in_bounds ny then on_navigate ny nm nd
+           | _ -> ()))
+         ~on_press:(fun _ -> if not disabled then on_pick y m d)
          [])
   in
-  let days = Dates.days_in_month ~y:year ~m:month in
+  let days = civil_days_in_month ~y:year ~m:month in
   let lead = Dates.weekday_offset ~week_starts_on
       (Dates.fields (Dates.make ~year ~month ~day:1 ())).wday in
   let py, pm = if month = 1 then (year - 1, 12) else (year, month - 1) in
   let ny, nm = if month = 12 then (year + 1, 1) else (year, month + 1) in
-  let pdays = Dates.days_in_month ~y:py ~m:pm in
+  let pdays = civil_days_in_month ~y:py ~m:pm in
   column ~key:"grid" ~gap:4 ~width:276
     ~data_attrs:["role","grid";"aria-label",month_label ~year ~month;
                  "aria-multiselectable","false"]
@@ -1482,6 +1563,9 @@ let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab
               ~width:36 ~height:36 ~data_attrs:["role","gridcell"]
               [cell ~outside y m d]))))
 
+let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab_day ~on_navigate ~on_pick : t =
+  calendar_grid_bounded ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab_day ~on_navigate ~on_pick ()
+
 let calendar_month_names translate =
   Array.map translate Dates.month_keys
 
@@ -1493,17 +1577,30 @@ let calendar_header ~clear ~previous ~next ~month ~year : t =
       row ~key:"caption" ~width:(if clear=None then 196 else 156) ~height:32 ~cross:`center ~gap:8
         [month;year] ]))
 
-let calendar_nav_button ~id ~label ~icon ~autofocus ~on_press =
+let calendar_nav_button_el ?disabled ?disabled_signal ~id ~label ~icon ~autofocus ~on_press () =
   with_props
     [ Prop.hover_background "var(--lx-gray-03, hsl(var(--muted)))" ]
     (icon_button ~variant:`ghost ~width:36 ~height:32 ~padding:0 ~border_width:1
        ~border_color:"var(--lx-popover-border, hsl(var(--border)))"
-       ~corner_radius:6 ~accessibility_identifier:id ~label ~icon ~autofocus ~on_press [])
+       ~corner_radius:6 ~accessibility_identifier:id ~label ~icon ~autofocus
+       ?disabled ?disabled_signal ~on_press [])
 
-let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
+let calendar_nav_button ~id ~label ~icon ~autofocus ~on_press =
+  calendar_nav_button_el ~id ~label ~icon ~autofocus ~on_press ()
+
+let calendar_core ?initial ?(datetime=false) ?(initial_focus_day=false)
+    ?(preserve_time_on_date_submit=false) ?min_year ?max_year ?on_clear
     ?register_flush ~week_starts_on ~month_label ~day_label ~translate ~on_pick () : t =
  Lui_elements.scoped (fun context ->
-  let initial = Dates.fields (Option.value initial ~default:(Dates.date_now ())) in
+  let in_bounds y = calendar_year_in_bounds ?min_year ?max_year y in
+  let initial =
+    match initial with
+    | Some value -> value
+    | None ->
+        let now = Dates.fields (Dates.date_now ()) in
+        { year = now.year; month = now.month; day = now.day;
+          hours = now.hours; minutes = now.minutes }
+  in
   let date =
     Signal.state context.Lui_ui.ui_scheduler
       (initial.year, initial.month, initial.day)
@@ -1513,19 +1610,34 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
   let initial_time = Printf.sprintf "%02d:%02d" initial.hours initial.minutes in
   let time = Signal.state context.Lui_ui.ui_scheduler initial_time in
   let buffer = Signal.state context.Lui_ui.ui_scheduler "" in
-  let committed = ref None in
+  let committed : calendar_value option ref = ref None in
   let clean_time = ref initial_time in
   let time_dirty = ref false in
   let selected_date = ref (initial.year, initial.month, initial.day) in
   let set_month y m =
-    let _, _, d = Signal.get_state date in
-    Signal.set day_focused false;
-    Signal.set date (y, m, min d (Dates.days_in_month ~y ~m))
+    if in_bounds y && m >= 1 && m <= 12 then begin
+      let _, _, d = Signal.get_state date in
+      Signal.set day_focused false;
+      Signal.set date (y, m, min d (civil_days_in_month ~y ~m))
+    end
+  in
+  let shift_month y m delta =
+    let total = (y * 12) + (m - 1) + delta in
+    let ny =
+      if total >= 0 then total / 12
+      else -(((-total) + 11) / 12)
+    in
+    let nm = total - (ny * 12) + 1 in
+    ny, nm
+  in
+  let can_move delta (y, m, _) =
+    let ny, _ = shift_month y m delta in
+    in_bounds ny
   in
   let move delta =
     let y, m, _ = Signal.get_state date in
-    let f = Dates.fields (Dates.make ~year:y ~month:(m + delta) ~day:1 ()) in
-    set_month f.year f.month
+    let ny, nm = shift_month y m delta in
+    if in_bounds ny then set_month ny nm
   in
   let time_fields () =
     let value = Signal.get_state time in
@@ -1536,23 +1648,30 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
       | _ -> None
     else None
   in
-  let commit ~select_date value =
-    let fields=Dates.fields value in
-    if select_date then begin
-      selected_date := (fields.year, fields.month, fields.day);
-      Signal.set date (fields.year,fields.month,fields.day);
-      Signal.set day_focused true
-    end;
-    if datetime then begin
-      let value_time = Printf.sprintf "%02d:%02d" fields.hours fields.minutes in
-      Signal.set time value_time;
-      clean_time := value_time;
-      time_dirty := false
-    end;
-    if !committed<>Some value then (committed:=Some value;on_pick value)
+  let commit ~select_date (value : calendar_value) =
+    if in_bounds value.year && value.month >= 1 && value.month <= 12
+       && value.day >= 1 && value.day <= civil_days_in_month ~y:value.year ~m:value.month
+       && value.hours >= 0 && value.hours < 24 && value.minutes >= 0 && value.minutes < 60
+    then begin
+      if select_date then begin
+        selected_date := (value.year, value.month, value.day);
+        Signal.set date (value.year, value.month, value.day);
+        Signal.set day_focused true
+      end;
+      if datetime then begin
+        let value_time = Printf.sprintf "%02d:%02d" value.hours value.minutes in
+        Signal.set time value_time;
+        clean_time := value_time;
+        time_dirty := false
+      end;
+      if !committed <> Some value then begin
+        committed := Some value;
+        on_pick value
+      end
+    end
   in
-  let publish ~select_date y m d hours minutes =
-    commit ~select_date (Dates.make ~year:y ~month:m ~day:d ~hours ~minutes ())
+  let publish ~select_date year month day hours minutes =
+    commit ~select_date { year; month; day; hours; minutes }
   in
   let pick ~select_date y m d =
     let selected = if datetime then time_fields () else Some (0,0) in
@@ -1563,30 +1682,26 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
      is admitted. Owners flush the edit immediately before dismissal. *)
   Option.iter (fun register -> register (fun () ->
     if datetime && !time_dirty then commit_time ())) register_flush;
+  let reset_selection () =
+    time_dirty := false;
+    committed := None;
+    Signal.set day_focused false;
+    if datetime then begin
+      Signal.set time "00:00";
+      clean_time := "00:00"
+    end
+  in
   let submit () =
-    let value = String.trim (Signal.get_state buffer) in
-    let parsed =
-      match String.split_on_char '-' value with
-      | [ year; month; day ]
-        when String.length year = 4
-             && String.length month = 2
-             && String.length day = 2 -> (
-          match
-            ( int_of_string_opt year,
-              int_of_string_opt month,
-              int_of_string_opt day )
-          with
-          | Some y, Some m, Some d
-            when m >= 1 && m <= 12 && d >= 1 && d <= Dates.days_in_month ~y ~m
-            ->
-              Some (Dates.make ~year:y ~month:m ~day:d ())
-          | _ -> None)
-      | _ ->
-          Dates.parse value
-    in
-    Option.iter (fun value ->
-      if datetime then commit ~select_date:true value
-      else let f=Dates.fields value in publish ~select_date:true f.year f.month f.day 0 0) parsed
+    match parse_calendar_input (Signal.get_state buffer) with
+    | Some (`Date (y, m, d)) when in_bounds y ->
+        if datetime && preserve_time_on_date_submit then
+          pick ~select_date:true y m d
+        else
+          publish ~select_date:true y m d 0 0
+    | Some (`Datetime (y, m, d, hours, minutes)) when in_bounds y ->
+        if datetime then publish ~select_date:true y m d hours minutes
+        else publish ~select_date:true y m d 0 0
+    | Some _ | None -> ()
   in
   (with_props
      [ Prop.font_size "0.875rem"; Prop.line_height "1.25rem" ]
@@ -1598,14 +1713,16 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
                 ~clear:(Option.map (fun clear -> calendar_nav_button
                     ~id:"calendar-clear" ~autofocus:false ~label:(translate "ui/delete")
                     ~icon:(`app "trash") ~on_press:(fun _ ->
-                      time_dirty := false;
+                      reset_selection ();
                       clear ())) on_clear)
-                ~previous:(calendar_nav_button ~id:"calendar-prev" ~autofocus:(not initial_focus_day)
+                ~previous:(calendar_nav_button_el ~id:"calendar-prev" ~autofocus:(not initial_focus_day)
+                    ~disabled:(reactive (fun d -> not (can_move (-1) d)) (Signal.value date))
                     ~label:(translate "editor.date-picker/previous-month")
-                    ~icon:(`app "chevron-left") ~on_press:(fun _ -> move (-1)))
-                ~next:(calendar_nav_button ~id:"calendar-next" ~autofocus:false
+                    ~icon:(`app "chevron-left") ~on_press:(fun _ -> move (-1)) ())
+                ~next:(calendar_nav_button_el ~id:"calendar-next" ~autofocus:false
+                    ~disabled:(reactive (fun d -> not (can_move 1 d)) (Signal.value date))
                     ~label:(translate "editor.date-picker/next-month")
-                    ~icon:(`app "chevron-right") ~on_press:(fun _ -> move 1))
+                    ~icon:(`app "chevron-right") ~on_press:(fun _ -> move 1) ())
                 ~month:(column ~min_width:0
                     [
                       button ~variant:`ghost
@@ -1645,18 +1762,20 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
                          (Signal.value date))
                     ~on_input:(fun value ->
                           match int_of_string_opt value with
-                          | Some y when y >= 1000 && y <= 9999 ->
+                          | Some y when y >= 1000 && y <= 9999 && in_bounds y ->
                               let _, m, _ = Signal.get_state date in
                               set_month y m
                           | _ -> ())
                     []);
               reactive
                 (fun (year, month, d) focused ->
-                  calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day:(if focused then Some d else None)
+                  calendar_grid_bounded ?min_year ?max_year ~week_starts_on ~month_label ~day_label ~year ~month ~day:(if focused then Some d else None)
                     ~tab_day:d ~on_navigate:(fun y m d ->
-                      Signal.set date (y,m,d);
-                      Signal.set day_focused true)
-                    ~on_pick:(pick ~select_date:true))
+                      if in_bounds y then begin
+                        Signal.set date (y,m,d);
+                        Signal.set day_focused true
+                      end)
+                    ~on_pick:(pick ~select_date:true) ())
                 (Signal.value date) (Signal.value day_focused);
             ];
           column ~padding_horizontal:12 ~gap:20
@@ -1678,7 +1797,6 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
                    ~accessibility_identifier:"calendar-current-time"
                    ~on_press:(fun _ ->
                      let now=Dates.fields (Dates.date_now ()) in
-                     Signal.set time (Printf.sprintf "%02d:%02d" now.hours now.minutes);
                      let y,m,d = !selected_date in
                      publish ~select_date:false y m d now.hours now.minutes) []]] else []) @ [
               input ~accessibility_identifier:"calendar-date-input" ~height:40
@@ -1689,5 +1807,32 @@ let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
                 [];
             ]);
         ])))
+
+let civil_calendar ?initial ?(datetime=false) ?(initial_focus_day=false)
+    ?min_year ?max_year ?on_clear ?register_flush ~week_starts_on ~month_label
+    ~day_label ~translate ~on_pick () : t =
+  calendar_core ?initial ~datetime ~initial_focus_day
+    ~preserve_time_on_date_submit:true ?min_year ?max_year ?on_clear
+    ?register_flush ~week_starts_on ~month_label ~day_label ~translate
+    ~on_pick ()
+
+let calendar ?initial ?(datetime=false) ?(initial_focus_day=false) ?on_clear
+    ?register_flush ~week_starts_on ~month_label ~day_label ~translate ~on_pick () : t =
+  let initial =
+    Option.map
+      (fun ms ->
+        let f = Dates.fields ms in
+        { year = f.year; month = f.month; day = f.day;
+          hours = f.hours; minutes = f.minutes })
+      initial
+  in
+  calendar_core ?initial ~datetime ~initial_focus_day
+    ~preserve_time_on_date_submit:false ?on_clear ?register_flush
+    ~week_starts_on ~month_label ~day_label ~translate
+    ~on_pick:(fun v ->
+      on_pick
+        (Dates.make ~year:v.year ~month:v.month ~day:v.day
+           ~hours:v.hours ~minutes:v.minutes ()))
+    ()
 
 let date_picker ~week_starts_on ~month_label ~day_label ~translate ~on_pick = calendar ~week_starts_on ~month_label ~day_label ~translate ~on_pick ()

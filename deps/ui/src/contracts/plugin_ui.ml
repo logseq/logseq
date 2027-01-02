@@ -339,6 +339,9 @@ let valid_dimension = function
   | Json.Number n when Float.floor n = n && n >= 1. && n <= 4096. -> Some (int_of_float n)
   | _ -> None
 
+let min_date_picker_year = 1000
+let max_date_picker_year = 9999
+
 let is_leap_year year =
   (year mod 4 = 0 && year mod 100 <> 0) || year mod 400 = 0
 
@@ -362,26 +365,31 @@ let parse_digits s start len =
     in
     loop start 0
 
-let valid_date_picker_value ~include_time s =
+let parse_date_picker_value ~include_time s =
   let len = String.length s in
-  let valid_date () =
-    len >= 10 && s.[4] = '-' && s.[7] = '-'
-    &&
-    match parse_digits s 0 4, parse_digits s 5 2, parse_digits s 8 2 with
-    | Some year, Some month, Some day ->
-        year >= 1000 && year <= 9999
-        && month >= 1 && month <= 12
-        && day >= 1 && day <= days_in_month ~year ~month
-    | _ -> false
+  let parse_date () =
+    if len >= 10 && s.[4] = '-' && s.[7] = '-' then
+      match parse_digits s 0 4, parse_digits s 5 2, parse_digits s 8 2 with
+      | Some year, Some month, Some day
+        when year >= min_date_picker_year && year <= max_date_picker_year
+             && month >= 1 && month <= 12
+             && day >= 1 && day <= days_in_month ~year ~month ->
+          Some (year, month, day)
+      | _ -> None
+    else None
   in
-  if len = 10 then valid_date ()
+  if len = 10 then
+    Option.map (fun (year, month, day) -> (year, month, day, 0, 0)) (parse_date ())
   else if include_time && len = 16 && s.[10] = 'T' && s.[13] = ':' then
-    valid_date ()
-    &&
-    match parse_digits s 11 2, parse_digits s 14 2 with
-    | Some hour, Some minute -> hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
-    | _ -> false
-  else false
+    match parse_date (), parse_digits s 11 2, parse_digits s 14 2 with
+    | Some (year, month, day), Some hour, Some minute
+      when hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 ->
+        Some (year, month, day, hour, minute)
+    | _ -> None
+  else None
+
+let valid_date_picker_value ~include_time s =
+  Option.is_some (parse_date_picker_value ~include_time s)
 
 let overlay_alignment_of_string = function
   | "top-leading" -> Some Top_leading

@@ -525,7 +525,7 @@ export type TabListProps = ShortcutDockProps & {
 }
 
 export interface DatePickerValue {
-  /** Canonical ISO date (`YYYY-MM-DD`) or local date-time (`YYYY-MM-DDTHH:mm` when `includeTime` is true). */
+  /** Wall-clock calendar ISO date (`YYYY-MM-DD`) or date-time (`YYYY-MM-DDTHH:mm` when `includeTime` is true), preserved without timezone/DST shifting. */
   readonly date: string
   readonly year: number
   readonly month: number
@@ -537,7 +537,7 @@ export interface DatePickerValue {
 }
 
 export interface DatePickerProps {
-  /** Initial/selected calendar date (`YYYY-MM-DD`, or `YYYY-MM-DDTHH:mm` when `includeTime` is true), or `null` when unset. */
+  /** Initial/selected wall-clock calendar date (`YYYY-MM-DD`, or `YYYY-MM-DDTHH:mm` when `includeTime` is true, years `1000..9999`), or `null` when unset. */
   value?: string | null | StateRef<string> | StateRef<string | null>
   /** Include hour/minute controls alongside the calendar grid. Defaults to `false`. */
   includeTime?: ReactiveValue<boolean>
