@@ -99,7 +99,7 @@ let capability_of_string = function
   | "db-query" -> Some Plugin_protocol.Db_query
   | "graph-write" -> Some Plugin_protocol.Graph_write
   | "assets" -> Some Plugin_protocol.Assets
-  | "local-services" -> Some (Plugin_protocol.Local_services { commands = []; sockets = []; source_hash = None })
+  | "local-services" -> Some (Plugin_protocol.Local_services { commands = []; sockets = []; imports = []; source_hash = None })
   | "network" -> Some (Plugin_protocol.Network { Plugin_protocol.network_domains = []; network_private = false })
   | _ -> None
 
@@ -322,7 +322,7 @@ let validate json =
               match requested, kind, Json.get "localServices" json with
               | false, _, None -> Ok capabilities
               | true, Headless, Some (Json.Object fields)
-                when List.for_all (fun (key, _) -> key = "commands" || key = "sockets") fields ->
+                when List.for_all (fun (key, _) -> key = "commands" || key = "sockets" || key = "imports") fields ->
                   let items key valid =
                     match List.assoc_opt key fields with
                     | None -> Ok []
@@ -333,10 +333,11 @@ let validate json =
                   in
                   let* commands = items "commands" Plugin_protocol.valid_command in
                   let* sockets = items "sockets" Plugin_protocol.valid_socket_url in
-                  if commands = [] && sockets = [] then invalid
+                  let* imports = items "imports" Plugin_protocol.valid_service_method in
+                  if commands = [] && sockets = [] && imports = [] then invalid
                   else Ok (List.map (function
                     | Plugin_protocol.Local_services _ ->
-                        Plugin_protocol.Local_services { commands; sockets; source_hash = None }
+                        Plugin_protocol.Local_services { commands; sockets; imports; source_hash = None }
                     | other -> other) capabilities)
               | _ -> invalid
             in

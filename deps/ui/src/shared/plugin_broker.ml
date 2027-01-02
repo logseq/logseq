@@ -54,6 +54,8 @@ type ui_action_services = {
 type channel_services = {
   channel_open : string -> Plugin_protocol.local_services -> Plugin_protocol.channel_target ->
     (int * (unit -> unit), Plugin_protocol.error) result;
+  service_call : string -> Plugin_protocol.local_services -> string -> Json.t ->
+    (Json.t, Plugin_protocol.error) result Ui_task.t;
   channel_exec : string -> Plugin_protocol.local_services -> string -> string list ->
     (Json.t, Plugin_protocol.error) result Ui_task.t;
   channel_write : string -> int -> binary:bool -> string -> (unit, Plugin_protocol.error) result;
@@ -354,8 +356,8 @@ let required_capabilities = function
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Workspace_request _ | Subscribe_event (Event_workspace_changed, _)
   | Register_editor_command _ | Register_chrome _ | Register_workspace _ -> [Editor_command]
-  | Subscribe_event (Event_channel, _) | Channel_open _ | Channel_exec _ | Channel_write _ | Channel_close _ ->
-      [Local_services { commands = []; sockets = []; source_hash = None }]
+  | Subscribe_event (Event_channel, _) | Channel_open _ | Service_call _ | Channel_exec _ | Channel_write _ | Channel_close _ ->
+      [Local_services { commands = []; sockets = []; imports = []; source_hash = None }]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event (Event_db_changed, _) -> [Graph_read; Db_query]
@@ -1372,7 +1374,7 @@ let service t invocation request =
       match !asset_services_hook () with
       | None -> Ui_task.resolve (Error Unsupported)
       | Some store -> map (store.asset_delete path) (fun () -> Asset_deleted))
-  | (Channel_open _ | Channel_exec _ | Channel_write _ | Channel_close _) as operation ->
+  | (Channel_open _ | Service_call _ | Channel_exec _ | Channel_write _ | Channel_close _) as operation ->
       let owner = plugin_id_value invocation.session.plugin in
       let grant = List.find_map (function Local_services g -> Some g | _ -> None) invocation.session.capabilities in
       (match !channel_services_hook, grant with
@@ -1389,6 +1391,9 @@ let service t invocation request =
                  invocation.cancel_hooks <- start :: invocation.cancel_hooks;
                  Query_result (Json.Object ["channelId", Json.Number (float_of_int id)]))
                  (service.channel_open owner grant target))
+           | Service_call (name, input) ->
+               if not (List.mem name grant.imports) then Ui_task.resolve (Error Permission_denied)
+               else map (service.service_call owner grant name input) (fun value -> Query_result value)
            | Channel_exec (name, args) ->
                map (service.channel_exec owner grant name args) (fun value -> Query_result value)
            | Channel_write (id, binary, data) ->
@@ -1479,7 +1484,7 @@ let service t invocation request =
           | Navigate _ | Navigate_backward | Navigate_forward
           | Workspace_request _ | Get_host_info | Register_chrome _ | Register_workspace _
           | Write_asset _ | Read_asset _ | List_assets _ | Delete_asset _
-          | Channel_open _ | Channel_exec _ | Channel_write _ | Channel_close _
+          | Channel_open _ | Service_call _ | Channel_exec _ | Channel_write _ | Channel_close _
           | Network_fetch _ | Network_fetch_stream _ | Network_cancel_stream _
           | Write_clipboard_text _ | Show_toast _
            | Subscribe_event _ | Set_surface_visible _ | Set_surface_anchor _ | Export_surface_png _ | Export_surface_svg _ | Set_bullet_threading _ -> assert false

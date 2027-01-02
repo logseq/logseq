@@ -136,6 +136,24 @@ let cancel_plugin owner =
   |> List.iter (fun request -> if request.owner = owner then request.cancel ());
   Plugin_channel.cancel_plugin owner
 
+let services = Hashtbl.create 4
+
+let register_service name handler =
+  if not (valid_service_method name) || Hashtbl.mem services name then invalid_arg name;
+  Hashtbl.add services name handler;
+  fun () ->
+    if Option.exists ((==) handler) (Hashtbl.find_opt services name) then
+      Hashtbl.remove services name
+
+let service_call owner grant name input =
+  let imports = Option.bind (approved_policy owner grant) (Json.get "imports") in
+  match Option.bind imports Json.as_array with
+  | Some allowed when Array.mem (Json.String name) allowed ->
+      (match Hashtbl.find_opt services name with
+       | Some handler -> handler input
+       | None -> Ui_task.resolve (Error Unsupported))
+  | _ -> Ui_task.resolve (Error Permission_denied)
+
 let install ~emit =
   Plugin_channel.emit_event := (fun owner payload consumed ->
     match Json.get "channelId" payload with
@@ -151,6 +169,7 @@ let install ~emit =
           if Option.is_some (approved_policy owner grant) then interval emit owner ms
           else Error Permission_denied
       | target -> open_channel owner grant target);
+    service_call;
     channel_exec = exec;
     channel_write = write;
     channel_close = close;

@@ -321,6 +321,7 @@ export interface QuickjsHost {
   ): Promise<void>
   registerChrome(descriptor: Data, fn: unknown): Promise<void>
   subscribeEvent(name: string, fn: unknown): Promise<void>
+  serviceCall(name: string, input: Data): Promise<Data>
   processExec(command: string, args: string[]): Promise<Data>
   processSpawn(command: string, args: string[]): Promise<Data>
   socketConnect(url: string): Promise<Data>
@@ -2448,6 +2449,20 @@ export const logseq = surface({
     if (!info) failure('Invalid_request')
     return info
   },
+  services: surface({
+    async resolve(provider: string, service: string, major: number) {
+      const valid = (name: string) => typeof name === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(name)
+      if (!valid(provider) || !valid(service) || !Number.isInteger(major) || major < 1 || major > 65535)
+        failure('Invalid_request')
+      return Object.freeze({
+        async call(method: string, input: Record<string, Data>) {
+          if (!valid(method)) failure('Invalid_request')
+          const key = [provider, service, major, method].join('/')
+          return data(await call(host => host.serviceCall(key, input)))
+        },
+      })
+    },
+  }),
   Workspace: surface({
     snapshot: workspaceSnapshot,
     /** Delivers an initial snapshot. Dispose when the owning view closes. */
