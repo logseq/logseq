@@ -627,8 +627,6 @@ let get_page_route_info args =
                         Ds_wire.transit_of_value
                           (Option.value (Option.bind parent (fun p -> Ldb.value p "block/uuid"))
                              ~default:Nil) )
-                    ; ( Wire.keyword "route/has-asset?",
-                        Wire.Bool (Option.is_some (Ldb.value page "logseq.property/asset")) )
                     ; ( Wire.keyword "route/eligible-for-recent?",
                         Wire.Bool
                           (Ldb.is_page page && not (Ldb.hidden page) && not blank_title) )
@@ -667,6 +665,21 @@ let get_page_route_info args =
                     ; ( Wire.keyword "can-restore?",
                         Wire.Bool (Outliner_recycle.can_restore_page page) )
                     ]
+                  in
+                  let base =
+                    match Ldb.value page "logseq.property.pdf/hl-value" with
+                    | None -> base
+                    | Some _ ->
+                        let selector =
+                          "[:block/uuid :db/id :logseq.property/ls-type \
+                           :logseq.property.pdf/hl-value {:logseq.property/asset [:db/id]} \
+                           {:block/tags [:db/ident]}]"
+                        in
+                        let annotation =
+                          Ds_timed.pull_string ~caller:__FUNCTION__ db selector (Entity_id page.id)
+                          |> Option.get |> Ds_wire.transit_of_pulled
+                        in
+                        (Wire.keyword "route/pdf-annotation", annotation) :: base
                   in
                   let base =
                     if Option.is_some (Ldb.value page "logseq.property/heading")

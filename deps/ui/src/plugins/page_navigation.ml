@@ -27,12 +27,11 @@ let navigate_to_page ?open_known target =
     ignore
       (let* info = lookup in
        (* A failed lookup cannot rule out an annotation. *)
-       let needs_pdf_check = match info with
-         | None -> true
-         | Some route -> Wire.get route "route/has-asset?" = Some (Wire.Bool true) in
+       let annotation = Option.bind info (fun route -> Wire.get route "route/pdf-annotation") in
        let* opened =
-         if current () && Option.is_none open_known && needs_pdf_check then
-           Page_ops.try_open_pdf_annotation target ~open_pdf:(fun block ->
+         if current () && Option.is_none open_known
+            && (Option.is_none info || Option.is_some annotation) then
+           Page_ops.try_open_pdf_annotation ?annotation target ~open_pdf:(fun block ->
              if current () then Pdf_assets.open_block_ref block)
            |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
          else Js.Promise.resolve false in

@@ -4261,28 +4261,44 @@ let test_page_ref_races (h : host) =
   check "A stale lookup cannot replace the newer destination or its route info"
     (!opened = [second, Some info]);
   let hash = Ui_services.nav_hash () in
-  let asset_reads = ref 0 and fail_route = ref false in
+  let pulls = ref 0 and fail_route = ref false in
+  let annotation = Edn.parse
+    {|{:logseq.property/ls-type :annotation :logseq.property/asset {:db/id 42}
+       :logseq.property.pdf/hl-value {:page 7 :position
+         {:bounding {:x1 1 :y1 2 :x2 3 :y2 4 :width 100 :height 200}}}}|} in
+  let asset = "00000000-0000-4000-8000-000000000103" in
+  let url = "https://example.com/" ^ asset ^ ".pdf" in
+  let previous = !Pdf_state.current and highlight = !Pdf_state.ref_hl
+  and notify = !Pdf_state.open_request in
+  Pdf_state.open_request := ignore;
+  Pdf_state.set_current None;
+  let opened_highlight () =
+    Option.bind !Pdf_state.current (fun pdf -> pdf.Model.pdf_block_uuid) = Some asset
+    && Option.map (fun hl -> hl.Model.hl_page) !Pdf_state.ref_hl = Some 7
+    && Ui_services.nav_hash () = hash in
   Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
     match name, args with
     | "thread-api/get-page-route-info", _ ->
         if !fail_route then h.reject_promise "route unavailable"
-        else Js.Promise.resolve (W.Map [W.kw "route/has-asset?", W.Bool true])
-    | "thread-api/pull", _ ->
-        Js.Promise.resolve (Edn.parse
-          {|{:logseq.property/ls-type "annotation" :logseq.property/asset {:db/id 42}
-             :logseq.property.pdf/hl-value {:page 1 :position
-               {:bounding {:x1 1 :y1 2 :x2 3 :y2 4 :width 100 :height 200}}}}|})
-    | "thread-api/entity", [_; W.Int 42] -> incr asset_reads; Js.Promise.resolve W.Nil
+        else Js.Promise.resolve (W.Map [W.kw "route/pdf-annotation", annotation])
+    | "thread-api/pull", _ -> incr pulls; Js.Promise.resolve annotation
+    | "thread-api/entity", [_; W.Int 42] ->
+        Js.Promise.resolve (W.Map [W.kw "block/uuid", W.Uuid asset;
+                                   W.kw "logseq.property.asset/external-url", W.String url])
     | _ -> worker.invoke_fn name args)};
   Page_navigation.navigate_to_page first;
   let* () = h.wait_ms 10 in
-  check "A PDF reference resolves its asset without navigating away"
-    (!asset_reads = 1 && Ui_services.nav_hash () = hash);
+  check "A PDF reference opens its highlight without another block lookup"
+    (!pulls = 0 && opened_highlight ());
+  Pdf_state.set_current None;
   fail_route := true;
   Page_navigation.navigate_to_page first;
   let* () = h.wait_ms 10 in
   check "A failed route lookup still opens a PDF annotation"
-    (!asset_reads = 2 && Ui_services.nav_hash () = hash);
+    (!pulls = 1 && opened_highlight ());
+  Pdf_state.current := previous;
+  Pdf_state.ref_hl := highlight;
+  Pdf_state.open_request := notify;
   Runtime.worker := Some worker;
   Js.Promise.resolve ()
 

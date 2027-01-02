@@ -5398,7 +5398,22 @@ let test_get_page_route_info () =
   check "a block route identifies its containing page without a second lookup"
     (Wire.get "block-page-uuid" block = Some (Wire.get_exn "page-uuid" result));
   check "an ordinary page does not need an annotation lookup"
-    (Wire.get "route/has-asset?" result = Some (Wire.Bool false));
+    (Wire.get "route/pdf-annotation" result = None);
+  ignore (Datascript.transact_conn_string conn
+    "[{:db/ident :logseq.property/asset :db/valueType :db.type/ref
+       :db/cardinality :db.cardinality/one}]");
+  let asset = Wire.get_exn "page-id" result |> Wire.as_int |> Option.get in
+  ignore (Datascript.transact_conn_string conn
+    (Printf.sprintf
+       {|[{:db/id [:block/uuid #uuid "%s"] :logseq.property/asset %d
+           :logseq.property/ls-type :annotation :logseq.property.pdf/hl-value {:page 7}}]|}
+       block_uuid asset));
+  let route = api "get-page-route-info" [ Wire.String test_repo; Wire.Uuid block_uuid ] in
+  let annotation = Wire.get_exn "route/pdf-annotation" route in
+  check "the route includes the annotation and its asset in one read"
+    (Wire.get "logseq.property/ls-type" annotation = Some (Wire.Keyword "annotation")
+     && Wire.get "db/id" (Wire.get_exn "logseq.property/asset" annotation) = Some (Wire.Int asset)
+     && Wire.get "page" (Wire.get_exn "logseq.property.pdf/hl-value" annotation) = Some (Wire.Int 7));
   let tags = Wire.as_seq (Wire.get_exn "tags" result) in
   check "route info includes tag identity, visibility and icon for the first frame"
     (List.exists (fun tag ->
