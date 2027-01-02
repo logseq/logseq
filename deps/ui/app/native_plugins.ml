@@ -38,21 +38,18 @@ let install registry =
 let observe_completions context ms =
   let module C = Chats_client in
   let open Plugin_protocol in
-  let pending = ref None in
   let complete input =
-    match input, !C.models, !pending with
-    | Json.Object ["prompt", Json.String prompt], _, _
+    match input, !C.models with
+    | Json.Object ["prompt", Json.String prompt], _
       when String.trim prompt = "" || String.length prompt > 8192 ->
         Ui_task.resolve (Error Invalid_request)
-    | Json.Object ["prompt", Json.String _], [], _ -> Ui_task.resolve (Error Unsupported)
-    | Json.Object ["prompt", Json.String _], _, Some _ -> Ui_task.resolve (Error Resource_limit)
-    | Json.Object ["prompt", Json.String prompt], model :: _, None ->
+    | Json.Object ["prompt", Json.String _], [] -> Ui_task.resolve (Error Unsupported)
+    | Json.Object ["prompt", Json.String prompt], model :: _ ->
         let repo = Runtime.repo () in
         let stop = ref ignore and timer = ref None and live = ref true in
         let release () =
           if !live then begin
             live := false;
-            pending := None;
             Option.iter Host.clear_timeout !timer;
             !stop ()
           end in
@@ -62,7 +59,6 @@ let observe_completions context ms =
               release ();
               resolve (if Runtime.repo () = repo then result else Error Cancelled)
             end in
-          pending := Some (fun () -> finish (Error Cancelled));
           timer := Some (Host.set_timeout (fun () -> finish (Error Runtime_failure)) 8000);
           let message = Chats_graph.{role = User; text = prompt} in
           stop := C.ask ~grant:None ~model ~files:[] [message] (function
@@ -75,8 +71,7 @@ let observe_completions context ms =
   let unregister = ref ignore in
   let clear () =
     !unregister ();
-    unregister := ignore;
-    Option.iter (fun cancel -> cancel ()) !pending in
+    unregister := ignore in
   let enabled = Logseq_el.own context (Signal.cutoff ( = )
     (Logseq_el.own context (Signal.map (fun model ->
       Core_plugins.enabled Chats model, Runtime.repo ()) ms))) in

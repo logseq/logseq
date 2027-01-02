@@ -186,7 +186,7 @@ let trace_network_event runner args =
           trace.trace_bytes trace.trace_done trace.trace_error
     | _, _ -> ()
 
-let perform ?event_args runner ~read_only invocation callback =
+let perform ?event_args ?service_result runner ~read_only invocation callback =
   runner.busy <- true;
   let started_at = Unix.gettimeofday () in
   Option.iter (trace_network_event runner) event_args;
@@ -198,7 +198,7 @@ let perform ?event_args runner ~read_only invocation callback =
       (Quickjs_runtime.invoke_read_only runner.runtime invocation callback)
       (fun result -> Ui_task.resolve (Result.bind result (fun () -> program [])))
     else match event_args with
-    | Some args -> Quickjs_runtime.invoke_event runner.runtime invocation callback args
+    | Some args -> Quickjs_runtime.invoke_event ?service_result runner.runtime invocation callback args
     | None -> Quickjs_runtime.invoke_command runner.runtime invocation callback in
   let pending = ref true in
   Ui_task.create ~cancel:(fun () -> close runner)
@@ -250,6 +250,36 @@ let perform ?event_args runner ~read_only invocation callback =
         end);
       pump ())
 
+let install_services runner id grants =
+  let exports = Quickjs_runtime.service_exports runner.runtime in
+  let grant = List.find_map (function Local_services value -> Some value | _ -> None) grants in
+  let allowed name =
+    String.starts_with ~prefix:(runner.id ^ "/") name &&
+    not (List.mem runner.id ["chats"; "layout"; "sidebar"; "flashcards"; "browser"; "terminal"]) &&
+    Option.exists (fun grant -> Plugin_local.export_allowed runner.id grant name) grant in
+  let handle name callback input =
+    if not (current runner) then Ui_task.resolve (Error Cancelled)
+    else if not (allowed name) then Ui_task.resolve (Error Permission_denied)
+    else if runner.busy || not (Queue.is_empty runner.queued_events) then
+      Ui_task.resolve (Error Resource_limit)
+    else
+      let services, reads, writes = Plugin_read_services.capture_editor ~id in
+      let invocation = Plugin_broker.begin_invocation ~reads ~writes runner.broker runner.session services in
+      let output = ref None in
+      let task = perform ~event_args:input ~service_result:output runner ~read_only:false invocation callback in
+      Ui_task.create ~cancel:(fun () -> Ui_task.cancel task) (fun ~resolve ~reject:_ ->
+        ignore (Ui_task.bind task (fun result ->
+          resolve (Result.bind result (fun _ ->
+            if not (current runner) then Error Cancelled
+            else if not (allowed name) then Error Permission_denied
+            else Option.to_result ~none:Runtime_failure !output));
+          Ui_task.resolve ()))) in
+  if not (List.for_all (fun (name, _) -> allowed name) exports) then Error Permission_denied
+  else if not (List.for_all (fun (name, _) -> Plugin_local.service_available name) exports) then
+    Error Invalid_request
+  else Ok (List.map (fun (name, callback) ->
+    Plugin_local.register_service name (handle name callback)) exports)
+
 let start ~commands ~renderers ~id ~grants ~source =
   (Ui_services.get ()).assert_owner ();
   let broker = Plugin_broker.create () in
@@ -274,9 +304,10 @@ let start ~commands ~renderers ~id ~grants ~source =
           owned runner (Ui_task.bind (perform runner ~read_only:true invocation callback) (fun result ->
             let result = Result.bind result (fun _ ->
               if commands then Plugin_broker.activate_commands broker session else Ok ()) in
+            let result = Result.bind result (fun () -> install_services runner id grants) in
             (match result with
              | Error error -> crash runner error; discard runner
-             | Ok () ->
+             | Ok services ->
                  let providers = Plugin_broker.providers broker session
                    |> List.map (fun (kind, (key, callback)) ->
                      match kind with
@@ -290,8 +321,8 @@ let start ~commands ~renderers ~id ~grants ~source =
                    else
                      let key = id_string ^ "/" ^ surface_key descriptor in
                      Workspace_providers.Sidebar.install key `Surface :: removers)
-                   providers (surfaces runner));
-            Ui_task.resolve (Result.map (fun () -> runner) result)))
+                   (services @ providers) (surfaces runner));
+            Ui_task.resolve (Result.map (fun _ -> runner) result)))
 
 let start_read ~id ~grants ~source =
   if List.mem Editor_command grants || List.mem Graph_write grants then Ui_task.resolve (Error Permission_denied)

@@ -359,7 +359,7 @@ let required_capabilities = function
   | Workspace_request _ | Subscribe_event (Event_workspace_changed, _)
   | Register_editor_command _ | Register_chrome _ | Register_workspace _ -> [Editor_command]
   | Subscribe_event (Event_channel, _) | Channel_open _ | Terminal_open _ | Service_call _ | Channel_exec _ | Channel_write _ | Channel_close _ ->
-      [Local_services { commands = []; sockets = []; imports = []; source_hash = None }]
+      [Local_services { commands = []; sockets = []; imports = []; exports = []; source_hash = None }]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
   | Subscribe_event (Event_db_changed, _) -> [Graph_read; Db_query]

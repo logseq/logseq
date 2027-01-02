@@ -70,7 +70,7 @@ type network_capability =
   { network_domains : string list
   ; network_private : bool
   }
-type local_services = { commands : string list; sockets : string list; imports : string list; source_hash : string option }
+type local_services = { commands : string list; sockets : string list; imports : string list; exports : string list; source_hash : string option }
 type channel_target = Command of string * string list | Socket of string | Interval of int
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64

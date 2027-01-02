@@ -104,7 +104,7 @@ type network_capability = {
   network_domains : string list;
   network_private : bool;
 }
-type local_services = { commands : string list; sockets : string list; imports : string list; source_hash : string option }
+type local_services = { commands : string list; sockets : string list; imports : string list; exports : string list; source_hash : string option }
 type channel_target = Command of string * string list | Socket of string | Interval of int
 type capability = Editor_read | Editor_command | Graph_read | Db_query | Graph_write | Assets | Network of network_capability | Local_services of local_services
 type asset_encoding = Asset_utf8 | Asset_base64
@@ -350,6 +350,8 @@ let host_methods = [
   host_method "terminalOpen" 74 2;
   host_method "channelTimer" 73 1;
   host_method "serviceCall" 75 2;
+  host_method ~callback_argument:1 ~entry_only:true "provideService" 76 2;
+  host_method ~callback_argument:0 ~entry_only:true "onDispose" 77 1;
   host_method "networkFetch" 56 1;
   host_method "networkFetchStream" 57 1;
   host_method "setSurfaceAnchor" 58 2;
@@ -1580,7 +1582,7 @@ let valid_command name =
 let valid_service_method name =
   match String.split_on_char '/' name with
   | [provider; service; major; method_name] ->
-      List.for_all valid_command [provider; service; method_name] &&
+      Result.is_ok (plugin_id provider) && List.for_all valid_command [service; method_name] &&
       (match int_of_string_opt major with
        | Some n -> n > 0 && n <= 65535 && string_of_int n = major
        | None -> false)

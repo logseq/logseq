@@ -2,6 +2,7 @@ type package
 type scan_error = { scan_dir : string; scan_error : string; }
 val theme_changed : (unit -> unit) ref
 val refresh_active_theme : unit -> unit
+val release_graph : unit -> unit
 val autoload : unit -> (string * string) list Ui_task.t
 val check_reload : unit -> (string * string) list Ui_task.t
 val install_from_url : string -> (string, string) result Ui_task.t

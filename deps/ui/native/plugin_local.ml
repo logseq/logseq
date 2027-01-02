@@ -153,21 +153,58 @@ let terminal_open owner grant name args =
 
 let services = Hashtbl.create 4
 
+let service_available name = not (Hashtbl.mem services name)
+
+let export_allowed owner grant name =
+  List.mem name grant.exports &&
+  match Option.bind (approved_policy owner grant) (Json.get "exports") with
+  | Some (Json.Array allowed) -> Array.mem (Json.String name) allowed
+  | _ -> false
+
 let register_service name handler =
   if not (valid_service_method name) || Hashtbl.mem services name then invalid_arg name;
-  Hashtbl.add services name handler;
+  let pending = ref None in
+  let dispatch authorized input =
+    match !pending with
+    | Some _ -> Ui_task.resolve (Error Resource_limit)
+    | None ->
+        let task = handler input in
+        let live = ref true in
+        let release () =
+          if !live then begin
+            live := false;
+            pending := None;
+            Ui_task.cancel task
+          end in
+        Ui_task.create ~cancel:release (fun ~resolve ~reject:_ ->
+          let finish result =
+            if !live then begin
+              release ();
+              resolve (if authorized () then result else Error Permission_denied)
+            end in
+          pending := Some (fun () -> finish (Error Cancelled));
+          let observer = Ui_task.bind task (fun result ->
+            finish result;
+            Ui_task.resolve ()) in
+          ignore (Ui_task.catch observer (fun _ ->
+            finish (Error Runtime_failure);
+            Ui_task.resolve ()))) in
+  Hashtbl.add services name dispatch;
   fun () ->
-    if Option.exists ((==) handler) (Hashtbl.find_opt services name) then
-      Hashtbl.remove services name
+    if Option.exists ((==) dispatch) (Hashtbl.find_opt services name) then begin
+      Hashtbl.remove services name;
+      Option.iter (fun cancel -> cancel ()) !pending
+    end
 
 let service_call owner grant name input =
-  let imports = Option.bind (approved_policy owner grant) (Json.get "imports") in
-  match Option.bind imports Json.as_array with
-  | Some allowed when Array.mem (Json.String name) allowed ->
-      (match Hashtbl.find_opt services name with
-       | Some handler -> handler input
-       | None -> Ui_task.resolve (Error Unsupported))
-  | _ -> Ui_task.resolve (Error Permission_denied)
+  let authorized () =
+    match Option.bind (approved_policy owner grant) (Json.get "imports") with
+    | Some (Json.Array allowed) -> Array.mem (Json.String name) allowed
+    | _ -> false in
+  if not (authorized ()) then Ui_task.resolve (Error Permission_denied)
+  else match Hashtbl.find_opt services name with
+    | Some dispatch -> dispatch authorized input
+    | None -> Ui_task.resolve (Error Unsupported)
 
 let install ~emit =
   Plugin_channel.emit_event := (fun owner payload consumed ->
