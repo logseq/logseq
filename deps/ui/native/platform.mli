@@ -97,6 +97,12 @@ val install_ui_services :
   timers:Ui_services.timers -> files:Ui_services.files -> unit
 exception Keychain_access_required
 exception Keychain_access_cancelled
+type credential_storage_tier =
+  | Os_encrypted
+  | Basic_text
+  | Unsupported
+val credential_storage_tier_to_string : credential_storage_tier -> string
+val credential_storage_tier_of_string : string -> credential_storage_tier
 val note_keychain_result :
   [> `Assoc of (string * [> `String of string ]) list ] -> unit
 val cancel_keychain_requests : unit -> unit
@@ -181,8 +187,28 @@ val dispatch : string -> Js.Json.t -> unit
 val get_attribute : Js.Json.t -> string -> string option
 val text_width_hook : (font_family:string -> font_size:string -> string list -> float option) ref
 val dom_handlers : (int, dom_handler list) Hashtbl.t
-val keychain_pending : (string, string * (string option -> unit) * (exn -> unit) * bool) Hashtbl.t
-val secret_operation : operation:string -> service:string -> account:string -> ?interactive:bool -> ?value:string -> ?unsupported_as_none:bool -> unit -> string option Js.Promise.t
+val keychain_pending :
+  (string, string * (string option * credential_storage_tier -> unit) * (exn -> unit) * bool) Hashtbl.t
+val secret_operation_with_tier :
+  operation:string ->
+  service:string ->
+  account:string ->
+  ?interactive:bool ->
+  ?value:string ->
+  ?unsupported_as_none:bool ->
+  ?allow_basic_fallback:bool ->
+  unit ->
+  (string option * credential_storage_tier) Js.Promise.t
+val secret_operation :
+  operation:string ->
+  service:string ->
+  account:string ->
+  ?interactive:bool ->
+  ?value:string ->
+  ?unsupported_as_none:bool ->
+  ?allow_basic_fallback:bool ->
+  unit ->
+  string option Js.Promise.t
 val saved_auth_recovery : saved_auth_recovery option ref
 val native_performance_listeners : (int, Ui_services.native_performance_sample -> unit) Hashtbl.t
 val event_listed : string -> string -> bool

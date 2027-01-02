@@ -400,9 +400,12 @@ let legacy_auth_test_phase phase =
         | _ -> failwith "Expected a Keychain request" in
       let member key = Yojson.Safe.Util.member key fields in
       check "Legacy recovery must read silently at boot and only create at Login"
-        (member "operation" = `String operation && member "interactive" = `Bool false);
+        (member "operation" = `String operation && member "interactive" = `Bool false
+         && member "allow-basic-fallback" = `Bool true);
       Platform.note_keychain_result (`Assoc
-        ["request-id", member "request-id"; "status", `String status]);
+        [ "request-id", member "request-id"
+        ; "status", `String status
+        ; "storage-tier", `String "os-encrypted" ]);
       Host.drain () in
     let credential_items = if Sys.win32 then 3 else 1 in
     let replies operation status =
@@ -452,8 +455,163 @@ let legacy_auth_test_phase phase =
           (Platform.local_storage_get "theme" = Some "dark")
     | _ -> invalid_arg "Unknown legacy auth test phase")
 
+let linux_credential_tier_test () =
+  Native_embed.with_entry_lock (fun () ->
+    check "Linux credential tier subprocess must run on Linux without a session bus"
+      (Platform_native.native_system = "Linux"
+       && Sys.getenv_opt "DBUS_SESSION_BUS_ADDRESS" = None);
+    let basic_file =
+      Filename.concat (Platform_native.app_support_dir ()) "credentials-basic-text.json" in
+    let lock_file = basic_file ^ ".lock" in
+    let no_basic_files () =
+      not (Sys.file_exists basic_file) && not (Sys.file_exists lock_file) in
+    check "Isolated state directory must start without basic credential files"
+      (no_basic_files ());
+    let previous = !Platform.host_request and requests = ref [] in
+    Fun.protect ~finally:(fun () -> Platform.host_request := previous) (fun () ->
+      Platform.host_request := (fun request -> requests := request :: !requests);
+      let run_promise ?(transform = Fun.id) promise =
+        let result = ref None in
+        ignore
+          (Js.Promise.catch
+             (fun error -> result := Some (Error error); Js.Promise.resolve ())
+             (Js.Promise.then_
+                (fun value -> result := Some (Ok value); Js.Promise.resolve ())
+                promise));
+        check "Credential operation must emit one host request" (List.length !requests = 1);
+        let raw_request = List.hd !requests in
+        requests := [];
+        let req_json = match String.split_on_char '\n' raw_request with
+          | ["keychain"; payload] -> Yojson.Safe.from_string payload
+          | _ -> failwith "Expected a keychain host request" in
+        Host_requests.handle (transform raw_request);
+        Host.drain ();
+        check "Credential replies must release pending requests"
+          (Hashtbl.length Platform.keychain_pending = 0);
+        req_json, Option.get !result
+      in
+      let service = "Logseq Linux Credential Tier Test" and account = "plugin-secret-1" in
+      let req, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"set" ~service ~account
+             ~interactive:false ~value:"secret-alpha" ()) in
+      check "Default secret_operation_with_tier must send allow-basic-fallback=false and reject set without touching disk"
+        (Yojson.Safe.Util.member "allow-basic-fallback" req = `Bool false
+         && res = Error Platform.Credential_storage_unsupported
+         && no_basic_files ());
+      let req, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"set" ~service ~account
+             ~interactive:false ~value:"secret-alpha" ~allow_basic_fallback:false ()) in
+      check "Disabled fallback must send allow-basic-fallback=false and reject set without touching disk"
+        (Yojson.Safe.Util.member "allow-basic-fallback" req = `Bool false
+         && res = Error Platform.Credential_storage_unsupported
+         && no_basic_files ());
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"add" ~service ~account
+             ~interactive:false ~value:"secret-alpha" ~allow_basic_fallback:false ()) in
+      check "Disabled fallback must reject add without touching disk"
+        (res = Error Platform.Credential_storage_unsupported && no_basic_files ());
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ~allow_basic_fallback:false ()) in
+      check "Disabled fallback must reject get without touching disk"
+        (res = Error Platform.Credential_storage_unsupported && no_basic_files ());
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ~unsupported_as_none:true ~allow_basic_fallback:false ()) in
+      check "Disabled fallback with unsupported_as_none must resolve (None, Unsupported) without touching disk"
+        (res = Ok (None, Platform.Unsupported) && no_basic_files ());
+      let _, res =
+        run_promise
+          (Platform.secret_operation ~operation:"get" ~service ~account
+             ~interactive:false ~unsupported_as_none:true ~allow_basic_fallback:false ()) in
+      check "secret_operation with disabled fallback and unsupported_as_none must resolve None"
+        (res = Ok None && no_basic_files ());
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"delete" ~service ~account
+             ~interactive:false ~allow_basic_fallback:false ()) in
+      check "Disabled fallback must reject delete without touching disk"
+        (res = Error Platform.Credential_storage_unsupported && no_basic_files ());
+      let req, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"set" ~service ~account
+             ~interactive:false ~value:"secret-alpha" ~allow_basic_fallback:true ()) in
+      check "Enabled fallback must store credentials in credentials-basic-text.json and report Basic_text"
+        (Yojson.Safe.Util.member "allow-basic-fallback" req = `Bool true
+         && res = Ok (None, Platform.Basic_text)
+         && Sys.file_exists basic_file);
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ~allow_basic_fallback:true ()) in
+      check "Enabled fallback must read stored credentials and report Basic_text"
+        (res = Ok (Some "secret-alpha", Platform.Basic_text));
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ~allow_basic_fallback:false ()) in
+      check "Disabled fallback must not read existing credentials-basic-text.json entries"
+        (res = Error Platform.Credential_storage_unsupported);
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ~unsupported_as_none:true ~allow_basic_fallback:false ()) in
+      check "Disabled fallback with unsupported_as_none must not leak existing basic-text entries"
+        (res = Ok (None, Platform.Unsupported));
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"delete" ~service ~account
+             ~interactive:false ~allow_basic_fallback:false ()) in
+      check "Disabled fallback delete must reject and leave existing basic-text entries intact"
+        (res = Error Platform.Credential_storage_unsupported);
+      let strip_allow_fallback raw =
+        match String.split_on_char '\n' raw with
+        | ["keychain"; payload] -> (
+            match Yojson.Safe.from_string payload with
+            | `Assoc fields ->
+                let stripped = List.filter (fun (k, _) -> k <> "allow-basic-fallback") fields in
+                "keychain\n" ^ Yojson.Safe.to_string (`Assoc stripped)
+            | _ -> failwith "Expected keychain object payload")
+        | _ -> failwith "Expected keychain request" in
+      let _, res =
+        run_promise ~transform:strip_allow_fallback
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ()) in
+      check "Omitting allow-basic-fallback defaults to false and must not read basic-text entries"
+        (res = Error Platform.Credential_storage_unsupported);
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ~allow_basic_fallback:true ()) in
+      check "Existing basic-text entry must still be intact after disabled-fallback delete"
+        (res = Ok (Some "secret-alpha", Platform.Basic_text));
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"delete" ~service ~account
+             ~interactive:false ~allow_basic_fallback:true ()) in
+      check "Enabled fallback delete must remove the basic-text entry and report Basic_text"
+        (res = Ok (None, Platform.Basic_text));
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"get" ~service ~account
+             ~interactive:false ~allow_basic_fallback:true ()) in
+      check "Deleted basic-text entry must read back as None with Basic_text tier"
+        (res = Ok (None, Platform.Basic_text));
+      let _, res =
+        run_promise
+          (Platform.secret_operation_with_tier ~operation:"delete" ~service ~account
+             ~interactive:false ~allow_basic_fallback:true ()) in
+      check "Deleting an absent basic-text entry on unsupported Linux reports Basic_text"
+        (res = Ok (None, Platform.Basic_text))))
+
 let () = match Array.to_list Sys.argv with
   | [_; "--legacy-auth-test"; phase] -> legacy_auth_test_phase phase; exit 0
+  | [_; "--linux-credential-tier-test"] -> linux_credential_tier_test (); exit 0
   | _ -> ()
 
 let () =
@@ -4285,7 +4443,7 @@ let () = with_test_entry (fun () ->
     ignore (Js.Promise.catch (fun error -> result := Some (Error error); Js.Promise.resolve ())
       (Js.Promise.then_ (fun value -> result := Some (Ok value); Js.Promise.resolve ())
         (Platform.secret_operation ~operation:"get" ~service:"Logseq Native Regression"
-          ~account:(account ^ "-中文") ~interactive:false ())));
+          ~account:(account ^ "-中文") ~interactive:false ~allow_basic_fallback:true ())));
     check "Credential lookup must issue exactly one host request" (List.length !requests = 1);
     Host_requests.handle (List.hd !requests);
     Host.drain ();
@@ -4320,10 +4478,13 @@ let () = with_test_entry (fun () ->
       check "Saved sign-in recovery reads the expected credential item"
         (member "operation" = `String "get"
          && member "interactive" = `Bool interactive
+         && member "allow-basic-fallback" = `Bool true
          && member "service" = `String "Logseq"
          && member "account" = `String account);
       Platform.note_keychain_result (`Assoc
-        (["request-id", member "request-id"; "status", `String status]
+        ([ "request-id", member "request-id"
+         ; "status", `String status
+         ; "storage-tier", `String "os-encrypted" ]
          @ Option.to_list (Option.map (fun value -> "value", `String value) value)));
       Host.drain () in
     let reply_record ~interactive record =
@@ -4359,6 +4520,261 @@ let () = with_test_entry (fun () ->
          && !Platform.auth_tokens = (if allowed then Platform.parse_auth_record record else [])))
       ["access-cancelled", None, false; "ok", Some record, true]);
   print_endline "native keychain saved sign-in recovery: OK")
+
+let () = with_test_entry (fun () ->
+  check "Storage tier strings round-trip"
+    (List.for_all (fun (tier, wire) ->
+       Platform.credential_storage_tier_to_string tier = wire
+       && Platform.credential_storage_tier_of_string wire = tier)
+       [ Platform.Os_encrypted, "os-encrypted"
+       ; Platform.Basic_text, "basic-text"
+       ; Platform.Unsupported, "unsupported" ]);
+  check "Unknown storage tier string fails fast"
+    (match Platform.credential_storage_tier_of_string "plaintext" with
+     | exception Invalid_argument _ -> true
+     | _ -> false);
+  let call_with ~system ~allow_basic_fallback ~native_result ~fallback_result code =
+    let basic_called = ref 0 in
+    let native_call _ _ _ _ _ = native_result in
+    let basic_call _ _ _ _ = incr basic_called; fallback_result in
+    let result =
+      Host_requests.credential_call_with_basic_fallback
+        ~system ~native_call ~basic_call ~allow_basic_fallback
+        code "svc" "acct" "val" false in
+    result, !basic_called
+  in
+  (* Linux native OS keychain success / non-unsupported status *)
+  List.iter (fun (code, native_result) ->
+    List.iter (fun allow_basic_fallback ->
+      let res, basic_called =
+        call_with ~system:"Linux" ~allow_basic_fallback ~native_result
+          ~fallback_result:(0, Some "wrong") code in
+      let expected_status, expected_value = native_result in
+      check "Linux native Secret Service responses must report Os_encrypted without invoking fallback"
+        (res = (expected_status, expected_value, Platform.Os_encrypted)
+         && basic_called = 0))
+      [true; false])
+    [ 0, (0, Some "os-secret")
+    ; 0, (1, None)
+    ; 0, (2, None)
+    ; 0, (3, None)
+    ; 0, (5, None)
+    ; 0, (6, None)
+    ; 1, (0, None)
+    ; 3, (0, None) ];
+  (* Linux native unsupported + allow_basic_fallback = false *)
+  List.iter (fun code ->
+    let res, basic_called =
+      call_with ~system:"Linux" ~allow_basic_fallback:false
+        ~native_result:(4, None) ~fallback_result:(0, Some "leaked") code in
+    check "Linux unsupported with allow_basic_fallback=false must report Unsupported and skip fallback"
+      (res = (4, None, Platform.Unsupported) && basic_called = 0))
+    [0; 1; 2; 3];
+  (* Linux native unsupported + allow_basic_fallback = true (non-Delete) *)
+  List.iter (fun (code, fallback_result, expected_tier) ->
+    let res, basic_called =
+      call_with ~system:"Linux" ~allow_basic_fallback:true
+        ~native_result:(4, None) ~fallback_result code in
+    let expected_status, expected_value = fallback_result in
+    check "Linux unsupported with allow_basic_fallback=true must report fallback tier"
+      (res = (expected_status, expected_value, expected_tier) && basic_called = 1))
+    [ 0, (0, Some "fallback-secret"), Platform.Basic_text
+    ; 0, (1, None), Platform.Basic_text
+    ; 0, (3, None), Platform.Basic_text
+    ; 0, (4, None), Platform.Unsupported
+    ; 1, (0, None), Platform.Basic_text
+    ; 3, (0, None), Platform.Basic_text ];
+  (* Linux Delete with allow_basic_fallback = false *)
+  List.iter (fun (native_status, expected_tier) ->
+    let res, basic_called =
+      call_with ~system:"Linux" ~allow_basic_fallback:false
+        ~native_result:(native_status, None) ~fallback_result:(0, None) 2 in
+    check "Linux delete with allow_basic_fallback=false must return native status without fallback"
+      (res = (native_status, None, expected_tier) && basic_called = 0))
+    [ 0, Platform.Os_encrypted
+    ; 1, Platform.Os_encrypted
+    ; 3, Platform.Os_encrypted
+    ; 4, Platform.Unsupported ];
+  (* Linux Delete with allow_basic_fallback = true *)
+  List.iter (fun (native_status, fallback_status, expected_status, expected_tier) ->
+    let res, basic_called =
+      call_with ~system:"Linux" ~allow_basic_fallback:true
+        ~native_result:(native_status, None) ~fallback_result:(fallback_status, None) 2 in
+    check "Linux delete with allow_basic_fallback=true must clean both stores and classify tier"
+      (res = (expected_status, None, expected_tier) && basic_called = 1))
+    [ 0, 0, 0, Platform.Os_encrypted
+    ; 0, 1, 0, Platform.Os_encrypted
+    ; 0, 4, 0, Platform.Os_encrypted
+    ; 1, 0, 0, Platform.Basic_text
+    ; 4, 0, 0, Platform.Basic_text
+    ; 4, 1, 1, Platform.Basic_text
+    ; 4, 4, 4, Platform.Unsupported
+    ; 1, 1, 1, Platform.Os_encrypted
+    ; 1, 4, 1, Platform.Os_encrypted
+    ; 3, 0, 3, Platform.Os_encrypted
+    ; 0, 3, 3, Platform.Basic_text
+    ; 1, 3, 3, Platform.Basic_text
+    ; 4, 3, 3, Platform.Basic_text
+    ; 3, 3, 3, Platform.Os_encrypted ];
+  (* Non-Linux platforms *)
+  List.iter (fun system ->
+    List.iter (fun code ->
+      List.iter (fun (native_result, expected_tier) ->
+        let res, basic_called =
+          call_with ~system ~allow_basic_fallback:true
+            ~native_result ~fallback_result:(0, Some "wrong") code in
+        let expected_status, expected_value = native_result in
+        check "Non-Linux platforms must never use basic-text fallback"
+          (res = (expected_status, expected_value, expected_tier) && basic_called = 0))
+        [ (0, (if code = 0 then Some "os-secret" else None)), Platform.Os_encrypted
+        ; (1, None), Platform.Os_encrypted
+        ; (4, None), Platform.Unsupported ])
+      [0; 1; 2; 3])
+    ["Darwin"; "Win32"];
+  (* Fail-fast on non-boolean allow-basic-fallback in Host_requests.handle *)
+  List.iter (fun bad_value ->
+    let payload = Yojson.Safe.to_string (`Assoc
+      [ "request-id", `String "bad-fallback-type"
+      ; "operation", `String "get"
+      ; "service", `String "Logseq"
+      ; "account", `String "acct"
+      ; "interactive", `Bool false
+      ; "allow-basic-fallback", bad_value ]) in
+    check "Non-boolean allow-basic-fallback must fail fast"
+      (match Host_requests.handle ("keychain\n" ^ payload) with
+       | exception Invalid_argument _ -> true
+       | _ -> false))
+    [ `String "false"; `String "true"; `Null; `Int 0; `Int 1; `List []; `Assoc [] ];
+  (* Platform.secret_operation_with_tier and note_keychain_result tier validation *)
+  let previous = !Platform.host_request and requests = ref [] in
+  Fun.protect ~finally:(fun () -> Platform.host_request := previous) (fun () ->
+    Platform.host_request := (fun request -> requests := request :: !requests);
+    let run_mock ?(operation = "get") ?value ?(unsupported_as_none = false)
+        ?allow_basic_fallback reply_fields =
+      let result = ref None in
+      let promise =
+        Platform.secret_operation_with_tier ~operation ~service:"Logseq Test"
+          ~account:"tier-acct" ~interactive:false ?value ~unsupported_as_none
+          ?allow_basic_fallback () in
+      ignore
+        (Js.Promise.catch
+           (fun error -> result := Some (Error error); Js.Promise.resolve ())
+           (Js.Promise.then_
+              (fun v -> result := Some (Ok v); Js.Promise.resolve ())
+              promise));
+      let req_json = match !requests with
+        | [raw] -> (
+            requests := [];
+            match String.split_on_char '\n' raw with
+            | ["keychain"; payload] -> Yojson.Safe.from_string payload
+            | _ -> failwith "Expected keychain request")
+        | _ -> failwith "Expected exactly one keychain request" in
+      let req_id = Yojson.Safe.Util.member "request-id" req_json in
+      Platform.note_keychain_result (`Assoc (("request-id", req_id) :: reply_fields));
+      Host.drain ();
+      check "Mock keychain reply must clear pending request"
+        (Hashtbl.length Platform.keychain_pending = 0);
+      req_json, Option.get !result
+    in
+    let req, res =
+      run_mock
+        [ "status", `String "ok"
+        ; "storage-tier", `String "os-encrypted"
+        ; "value", `String "os-val" ] in
+    check "Native OS keychain success reports Os_encrypted and defaults allow-basic-fallback=false"
+      (Yojson.Safe.Util.member "allow-basic-fallback" req = `Bool false
+       && res = Ok (Some "os-val", Platform.Os_encrypted));
+    let req, res =
+      run_mock ~allow_basic_fallback:true
+        [ "status", `String "ok"
+        ; "storage-tier", `String "basic-text"
+        ; "value", `String "basic-val" ] in
+    check "Basic-text reply reports Basic_text"
+      (Yojson.Safe.Util.member "allow-basic-fallback" req = `Bool true
+       && res = Ok (Some "basic-val", Platform.Basic_text));
+    let req, res =
+      run_mock ~allow_basic_fallback:false
+        [ "status", `String "unsupported"
+        ; "storage-tier", `String "unsupported" ] in
+    check "Unsupported reply rejects Credential_storage_unsupported when unsupported_as_none=false"
+      (Yojson.Safe.Util.member "allow-basic-fallback" req = `Bool false
+       && res = Error Platform.Credential_storage_unsupported);
+    let _, res =
+      run_mock ~unsupported_as_none:true ~allow_basic_fallback:false
+        [ "status", `String "unsupported"
+        ; "storage-tier", `String "unsupported" ] in
+    check "Unsupported get resolves (None, Unsupported) when unsupported_as_none=true"
+      (res = Ok (None, Platform.Unsupported));
+    List.iter (fun (operation, value) ->
+      let _, res =
+        run_mock ~operation ?value ~unsupported_as_none:true ~allow_basic_fallback:false
+          [ "status", `String "unsupported"
+          ; "storage-tier", `String "unsupported" ] in
+      check "Unsupported non-get operations still reject even with unsupported_as_none=true"
+        (res = Error Platform.Credential_storage_unsupported))
+      [ "set", Some "v"; "add", Some "v"; "delete", None ];
+    List.iter (fun bad_fields ->
+      let _, res = run_mock bad_fields in
+      check "Unknown, missing, or inconsistent storage-tier must fail fast"
+        (match res with Error (Invalid_argument _) -> true | _ -> false))
+      [ [ "status", `String "ok"; "value", `String "v"; "storage-tier", `String "plaintext" ]
+      ; [ "status", `String "ok"; "value", `String "v"; "storage-tier", `String "" ]
+      ; [ "status", `String "ok"; "value", `String "v" ]
+      ; [ "status", `String "ok"; "value", `String "v"; "storage-tier", `Null ]
+      ; [ "status", `String "ok"; "value", `String "v"; "storage-tier", `Int 1 ]
+      ; [ "status", `String "ok"; "value", `String "v"; "storage-tier", `String "unsupported" ]
+      ; [ "status", `String "not-found"; "storage-tier", `String "unsupported" ]
+      ; [ "status", `String "error"; "storage-tier", `String "unsupported" ]
+      ; [ "status", `String "unsupported"; "storage-tier", `String "os-encrypted" ]
+      ; [ "status", `String "unsupported"; "storage-tier", `String "basic-text" ] ];
+    let e2ee_result = ref None in
+    ignore
+      (Js.Promise.then_
+         (fun value -> e2ee_result := Some value; Js.Promise.resolve ())
+         (Platform.keychain_request "native-get-e2ee-password"
+            (Wire.Map [ Wire.kw "key", Wire.String "logseq-encrypted-password" ])));
+    let e2ee_req = match !requests with
+      | [raw] -> (
+          requests := [];
+          match String.split_on_char '\n' raw with
+          | ["keychain"; payload] -> Yojson.Safe.from_string payload
+          | _ -> failwith "Expected E2EE keychain request")
+      | _ -> failwith "Expected one E2EE keychain request" in
+    check "E2EE keychain_request explicitly opts into basic fallback for compatibility"
+      (Yojson.Safe.Util.member "operation" e2ee_req = `String "get"
+       && Yojson.Safe.Util.member "service" e2ee_req = `String "Logseq E2EE"
+       && Yojson.Safe.Util.member "account" e2ee_req = `String "logseq-encrypted-password"
+       && Yojson.Safe.Util.member "allow-basic-fallback" e2ee_req = `Bool true);
+    Platform.note_keychain_result (`Assoc
+      [ "request-id", Yojson.Safe.Util.member "request-id" e2ee_req
+      ; "status", `String "ok"
+      ; "storage-tier", `String "basic-text"
+      ; "value", `String "encrypted-e2ee-blob" ]);
+    Host.drain ();
+    check "E2EE keychain_request resolves encrypted-text across storage tiers"
+      (Option.bind !e2ee_result (fun w -> Wire.map_get_string w "encrypted-text")
+       = Some "encrypted-e2ee-blob"));
+  (* End-to-end Linux subprocess test with isolated state dir and no D-Bus session bus *)
+  if Platform_native.native_system = "Linux" then begin
+    let directory = Filename.temp_dir "logseq-linux-cred-tier-" "" in
+    let rec remove_tree path =
+      if Sys.is_directory path then begin
+        Array.iter (fun name -> remove_tree (Filename.concat path name)) (Sys.readdir path);
+        Unix.rmdir path
+      end else Sys.remove path in
+    Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
+      let env = Unix.environment () |> Array.to_list
+        |> List.filter (fun entry ->
+            not (String.starts_with ~prefix:"LOGSEQ_UI_STATE_DIR=" entry
+                 || String.starts_with ~prefix:"DBUS_SESSION_BUS_ADDRESS=" entry)) in
+      let env = Array.of_list (("LOGSEQ_UI_STATE_DIR=" ^ directory) :: env) in
+      let exe = Sys.executable_name in
+      let pid = Unix.create_process_env exe [|exe; "--linux-credential-tier-test"|] env
+          Unix.stdin Unix.stdout Unix.stderr in
+      check "Linux credential storage tier subprocess test failed"
+        (snd (Unix.waitpid [] pid) = Unix.WEXITED 0))
+  end;
+  print_endline "native keychain storage tier and allow-basic-fallback: OK")
 
 let () =
   List.iter (fun source ->

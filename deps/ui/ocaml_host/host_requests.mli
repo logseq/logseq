@@ -78,6 +78,13 @@ val prepare_confirmed_clipboard_file :
   repo:string -> string -> Asset_dom.prepared_asset option Js.Promise.t
 val open_linux_picked_file : string -> Unix.file_descr option
 type credential_operation = Get | Set of string | Delete | Add of string
+val credential_call_with_basic_fallback :
+  ?system:string ->
+  ?native_call:(int -> string -> string -> string -> bool -> int * string option) ->
+  ?basic_call:(int -> string -> string -> string -> int * string option) ->
+  allow_basic_fallback:bool ->
+  int -> string -> string -> string -> bool ->
+  int * string option * Platform.credential_storage_tier
 val start_accessory :
   (unit -> Lui_protocol.patch_batch list) ->
   unit -> Lui_protocol.patch_batch list
