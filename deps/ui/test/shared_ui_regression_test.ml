@@ -2835,6 +2835,24 @@ let run_views ~registry ~profile ~finish =
     (List.exists (fun node -> M.string_prop node "text"=Some "after-image-fixture")
       (nodes inline_image));
   ignore (Lui_app.dispose inline_image.S.app);
+  let bare_url = mount (fun _ -> Lui_elements.column
+    (Render_inline.parse "https://example.org/a_(b)")) in
+  check "A bare URL keeps balanced parentheses"
+    (List.exists (fun node ->
+       node.M.kind = "link"
+       && M.string_prop node "url" = Some "https://example.org/a_(b)")
+      (nodes bare_url));
+  ignore (Lui_app.dispose bare_url.S.app);
+  let footnote_after_url = mount (fun _ -> Lui_elements.column
+    (Render_inline.parse "https://example.org/a_(b)[^1]")) in
+  check "A footnote after a bare URL stays clickable"
+    (List.exists (fun node ->
+       node.M.kind = "link"
+       && (match M.string_prop node "data-attrs" with
+           | Some attrs -> List.assoc_opt "data-footnote-ref" (P.data_attrs_decode attrs) = Some "1"
+           | None -> false))
+      (nodes footnote_after_url));
+  ignore (Lui_app.dispose footnote_after_url.S.app);
   let native_inline_image =
     S.mount ~registry
       ~profile:(Lui_protocol.profile Lui_protocol.LinuxOS Lui_protocol.GenericHost)
