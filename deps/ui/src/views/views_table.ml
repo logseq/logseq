@@ -1331,12 +1331,21 @@ let fitted_label ~asset_class inline c row_uuid blk =
     if Asset_dom.is_image ext then "" else file_label ~row_uuid ~ext blk
   else
     let cell = cell_value blk c in
-    let value = fmt_cell_value c cell in
-    match c.c_id, c.c_type with
-    | "block/title", _ when code_title blk -> code_caption value
-    | "block/title", _ when not asset_class -> inline (Some row_uuid) value
-    | _, ("default" | "url") when Option.is_some c.c_prop -> inline (Wr.ref_uuid cell) value
-    | _ -> value
+    match c.c_id, c.c_type, c.c_prop with
+    | "block/title", _, _ when code_title blk -> code_caption (fmt_cell_value c cell)
+    | "block/title", _, _ when not asset_class -> inline (Some row_uuid) (fmt_cell_value c cell)
+    | _, ("default" | "url"), Some prop
+      when not (Properties_value.read_only_in_table prop)
+           && Option.fold ~none:true ~some:(fun values -> W.elems values = [])
+                (W.get prop "property/closed-values") ->
+        if not c.c_many then inline (Wr.ref_uuid cell) (fmt_cell_value c cell)
+        else
+          (match Properties_data.text_value_blocks cell with
+           | [] -> ""
+           | (uuid, first) :: rest ->
+               let count = if rest = [] then "" else " +" ^ string_of_int (List.length rest) in
+               inline (Some uuid) (Properties_data.ref_title first) ^ count)
+    | _ -> fmt_cell_value c cell
 
 let fitted_labels (s : V.vstate) c ~current fit =
   let repo = Runtime.repo () in
@@ -1361,7 +1370,7 @@ let fitted_labels (s : V.vstate) c ~current fit =
                  decr remaining;
                  match Hashtbl.find_opt cache uuid with
                  | None ->
-                     if not (Hashtbl.mem requested uuid) then miss uuid run.text;
+                     if not (Hashtbl.mem requested uuid) then miss uuid;
                      run.text
                  | Some meta when Edit_model.is_uuid_tag run.cls -> "#" ^ meta.title
                  | Some meta when meta.is_page || meta.is_math -> bracket meta.title
@@ -1369,6 +1378,8 @@ let fitted_labels (s : V.vstate) c ~current fit =
                      let title = if full then meta.title else Render_inline.first_line meta.title in
                      bracket (display (uuid :: refs) title)
                end
+           | Atomic when List.mem "ed-page-ref" (String.split_on_char ' ' run.cls) ->
+               bracket run.display
            | Atomic -> run.display)
       |> String.concat "" in
     display (Option.to_list self) value in
@@ -1381,16 +1392,16 @@ let fitted_labels (s : V.vstate) c ~current fit =
       | None -> ready
       | Some block ->
           let pending = ref false in
-          let miss id text = pending := true; Hashtbl.replace missing id text in
+          let miss id = pending := true; Hashtbl.replace missing id () in
           let label = fitted_label ~asset_class:s.asset_class (inline miss) c uuid block in
           if !pending then (retry := uuid :: !retry; ready) else label :: ready) ready rows in
     match !retry with
     | [] -> fit ready
     | rows ->
-        let titles = Hashtbl.fold (fun id text acc ->
-          Hashtbl.add requested id (); text :: acc) missing [] in
+        let ids = Hashtbl.fold (fun id () acc ->
+          Hashtbl.add requested id (); id :: acc) missing [] in
         let open Promise_ext in
-        ignore ((let* () = Outliner_ops.prefetch_title_refs ~current repo titles in
+        ignore ((let* () = Outliner_ops.prefetch_ref_tokens ~current repo ids in
                  if current () then collect ready rows;
                  Js.Promise.resolve ())
                 |> Views_db.catch_quiet)

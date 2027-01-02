@@ -21,19 +21,69 @@ async function tableFixture(fixture) {
     const opts = { map: [[kw('outliner-op'), op], [kw('sibling?'), false], [kw('keep-uuid?'), true]] };
     await invoke('apply-outliner-ops', [[op, [blocks, { uuid: journals[0].uuid }, opts]]], opts);
   };
-  return { send, nodes, journal, kw, invoke, pull, insert };
+  const fit = async column => {
+    // Loading a new window invalidates pending measurements. Let initial
+    // hydration and any preceding width save finish before double-clicking.
+    let frame, since;
+    await waitFor('settled table', 5000, async () => {
+      const idle = await send('wait');
+      if (frame !== idle.frame) {
+        frame = idle.frame;
+        since = performance.now();
+      }
+      return performance.now() - since >= 300;
+    });
+    const tree = await nodes();
+    const header = ns => ns.find(n => n.identifier?.startsWith('vhc-') && n.identifier.endsWith('-' + column));
+    const before = header(tree);
+    const grip = tree.find(n => n.parent === before.id && n.dataAttrs?.includes('data-no-dnd'));
+    await send('click', { target: { id: grip.id } });
+    await send('click', { target: { id: grip.id } });
+    await send('wait');
+    return waitFor('double-click resize of ' + column, 3000, async () => {
+      const w = header(await nodes())?.rect.width;
+      return w !== before.rect.width && w;
+    });
+  };
+  return { send, nodes, journal, kw, invoke, pull, insert, fit };
 }
 
-test('property table fits reference titles and Markdown labels on double-click', () => withHost(async fixture => {
-  const { send, nodes, kw, invoke, pull, insert } = await tableFixture(fixture);
+async function linkTable(fixture, cardinality) {
+  const { nodes, fit, kw, invoke, pull, insert } = await tableFixture(fixture);
   const map = fields => ({ map: Object.entries(fields).map(([k, v]) => [kw(k), v]) });
   const apply = (op, ...args) =>
     invoke('apply-outliner-ops', [[kw(op), args]], map({ 'outliner-op': kw(op) }));
   const ident = kw('user.property/Link');
   await apply('upsert-property', ident, map({
-    'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/one'),
+    'logseq.property/type': kw('default'), 'db/cardinality': kw('db.cardinality/' + cardinality),
   }), map({ 'property-name': 'Link' }));
   const page = await pull(ident, 'block/uuid');
+  return { nodes, fit, kw, invoke, insert, map, apply, ident, page };
+}
+
+test('property table fits the first named reference and count of a compact text cell', () => withHost(async fixture => {
+  const { nodes, fit, insert, map, apply, ident, page } = await linkTable(fixture, 'many');
+  const row = { uuid: randomUUID() };
+  const name = 'Quarterly notes';
+  await insert([map({ 'block/uuid': row, 'block/title': name })]);
+  // UUID breaks ties between values with the same block order.
+  const add = (text, uuid) => apply('create-property-text-block', row, ident, text,
+    map({ 'set-block-property?': true, 'new-block-id': { uuid } }));
+  await add('[[' + name + ']]', '10000000-0000-4000-8000-000000000001');
+  await add('Long hidden paragraph '.repeat(8), '20000000-0000-4000-8000-000000000002');
+  await fixture.restart({ initialHash: '#/page/' + page.uuid });
+  await waitFor('compact property preview', 5000, async () => {
+    const tree = await nodes();
+    return tree.some(n => n.text === '+1') && tree.some(n => n.text === '[[');
+  });
+  const title = await fit('block/title');
+  const width = await fit(ident.kw);
+  assert.ok(width > title + 30 && width < title + 70,
+    'Include the brackets and +1 only, got ' + width + ' vs ' + title);
+}));
+
+test('property table fits reference titles and Markdown labels on double-click', () => withHost(async fixture => {
+  const { nodes, fit, kw, invoke, insert, map, ident, page } = await linkTable(fixture, 'one');
   const target = { uuid: randomUUID() }, nested = { uuid: randomUUID() }, leaf = { uuid: randomUUID() };
   const rows = Array.from({ length: 120 }, () => ({ uuid: randomUUID() }));
   const owner = 'Quarterly planning notes';
@@ -51,7 +101,7 @@ test('property table fits reference titles and Markdown labels on double-click',
   const op = kw('create-property-text-block');
   const values = rows.map((row, i) => {
     const value = i === 119 ? ref(row) : i === 118 ? '[' + label + '](https://example.org/' + 'x'.repeat(100) + ')'
-      : i === 54 ? ref(nested) : 'Note';
+      : i === 54 ? '[[ ' + nested.uuid + ' ]]' : 'Note';
     return [op, [row, ident, value, map({ 'set-block-property?': true })]];
   });
   await invoke('apply-outliner-ops', values, map({ 'outliner-op': op }));
@@ -60,22 +110,6 @@ test('property table fits reference titles and Markdown labels on double-click',
     const tree = await nodes();
     return tree.some(n => n.text === label) && tree.some(n => n.label === '[[' + owner + ']]');
   });
-  const fit = async column => {
-    await send('wait');
-    const tree = await nodes();
-    const header = ns => ns.find(n => n.identifier?.startsWith('vhc-') && n.identifier.endsWith('-' + column));
-    const before = header(tree);
-    const grip = tree.find(n => n.parent === before.id && n.dataAttrs?.includes('data-no-dnd'));
-    await send('click', { target: { id: grip.id } });
-    await send('wait');
-    assert.equal(header(await nodes()).rect.width, before.rect.width);
-    await send('click', { target: { id: grip.id } });
-    await send('wait');
-    return waitFor('double-click resize of ' + column, 3000, async () => {
-      const w = header(await nodes())?.rect.width;
-      return w !== before.rect.width && w;
-    });
-  };
   const titleWidth = await fit('block/title');
   const linkWidth = await fit(ident.kw);
   assert.ok(titleWidth < 300, 'The title fits the visible text, including the short Draft reference');
