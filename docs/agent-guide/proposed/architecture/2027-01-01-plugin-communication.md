@@ -47,40 +47,57 @@ const llm = await logseq.services.resolve('chats', 'llm', 1)
 const reply = await llm.call('complete', { prompt: 'Summarize this paragraph.' })
 ```
 
-Providers declare method schemas and majors in the manifest. Consumers
-declare required or optional imports with allowed methods. The host indexes
-enabled manifests, rejects duplicate registrations and resolves exact majors.
-Activate lazily with a bounded deadline. Disable an optional action if absent.
-Fail a required dependency with an actionable provider and version error.
-Additive optional fields fit the same major.
+### Optional dependencies and ownership
 
-The broker authenticates both ends, validates arguments and queues a fresh
-provider invocation. A correlation ID ties the result to the caller, graph,
-window and both activation generations. Suspend the caller without holding
-the provider queue. Reject cycles and concurrent wait dependencies that would
-deadlock. If the runtime serializes all invocations, deliver completion as
-a later event after the initiating callback returns.
+Follow pi-roam's optional dependency model. An import describes authority to
+call a method. The consumer can start before the provider. Resolution creates
+a local proxy and each explicit call looks up the current provider. Absence
+or a missing major returns Unsupported. Keep local drafts and never replay a
+request on reconnect. [Pi Roam plugins](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/plugins.md)
 
-The first provider is a core Chats adapter registered by the app. Its
-complete method accepts a prompt and returns text. Chats owns the model,
-endpoint and credentials. The caller receives only the result. Approve
-access explicitly because a completion may send user data to an external
-model and incur costs. Providers remain responsible for side effects even
-when the requesting pane closes.
+Use the reversible effects pattern from DSH. A scope owns each successful
+registration and its disposer. Release in reverse order, once, continuing
+after individual failures. A plugin owns its activation scope. Each pane
+opening has a child lifetime. Hiding a pane preserves it, closing one
+releases its effects, and unloading the runtime releases all remaining
+effects. Host-owned resources must also be reclaimed on failed activation
+or a crash, independently of JavaScript cleanup.
+[DSH Cordis primer](https://github.com/deepseek-ai/deepseek-harness/blob/main/docs/cordis-primer.md)
 
-### Authorization and lifecycle
+```ts
+void logseq.ready(async () => {
+  logseq.effect(() => {
+    const cache = new Map()
+    return () => cache.clear()
+  })
+  await logseq.services.provide('text', 1, {
+    echo: async input => ({ text: input.text }),
+  })
+})
+```
 
-- Bind the caller identity in the host. Scope discovery to declared imports.
-  Ask for per-provider, per-method grants. Limit delegated
-  operations by the initiating caller's authority and the provider's grants.
-  Require explicit user approval for privileged effects. Redact error details.
-- Enforce schema and size checks in both directions. Begin with 32 KiB per
-  message, eight outstanding requests per caller and a five-second deadline.
-  These are proposed budgets. Reject overflow with Busy. Send cancellation
-  on timeout and never retry a mutation automatically.
-- Revoke handles on unload, graph switch or permission changes. Cancel pending
-  work, discard late replies. Keep provider IDs
-  stable across platforms and return Unsupported for unavailable capabilities.
+### Registration and call lifecycle
+
+- Use the same desktop registry for core adapters and QuickJS providers.
+  Publish after activation succeeds. Bind the namespace to the loaded plugin
+  ID. Reserve core IDs and reject duplicates. A QuickJS provider declares
+  exact method paths in localServices.exports. Consumers declare imports.
+  Both require local-services approval bound to the installed code digest.
+- Invoke the provider in its own runtime with its own grants. Transfer bounded
+  JSON objects only. Each method validates its own fields. Return typed errors
+  without sharing exceptions, tokens, handles or editor context.
+- Admit one invocation per idle provider. Reject busy providers and cycles
+  immediately with Resource_limit. Complete once within the runtime deadline.
+  On cancellation, retire the caller's wait and discard late results. An
+  operation already accepted by an external system can still take effect.
+- Bind each registration to its activation. Disposal unregisters its methods,
+  cancels outstanding waits and prevents late replies crossing generations
+  or graphs. Run synchronous JS disposers under a bounded shutdown budget.
+  Host cleanup owns timers, channels, service handlers and pending calls.
+- The core Chats adapter retains credentials and model configuration. Its
+  complete method accepts at most 8 KiB of prompt data and returns at most
+  24 KiB of text within eight seconds. Closing the Chats pane preserves the
+  service. Disabling Chats cancels pending work and removes the registration.
 
 ## Alternatives considered
 
@@ -99,10 +116,12 @@ Shared live resources require replay, backpressure and reconnection rules.
 
 - Two independent QuickJS packages can discover an approved API, call it and
   receive a validated response. A core adapter passes the same contract tests.
-- Wrong major, absent provider, malformed payload, forged caller, denied
-  method, dependency cycle and queue exhaustion produce distinct bounded errors.
-- Switching graphs mid-call exposes no previous graph data. Reloading a
-  provider invalidates old handles. A timed-out launch creates at most one PTY.
+- A missing provider leaves the consumer usable. An unapproved method fails
+  before dispatch. Re-enabling a provider permits a new explicit request.
+- A duplicate, busy or recursive call cannot replace the active provider.
+  Unloading a provider or changing graphs cannot deliver a stale result.
+- A pane effect is disposed once at close. Plugin effects survive pane closure
+  and are released at unload, including remaining child effects.
 
 ## Risks
 
