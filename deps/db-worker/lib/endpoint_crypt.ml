@@ -212,12 +212,7 @@ let register_db_sync_prepare_user_rsa_keys () =
           Sync_client.merge_app_state app_state;
           Worker_state.set_db_sync_config (Sync_state.non_auth_db_sync_config config);
           bind (Endpoint_user.ensure_id_and_access_token ()) (fun () ->
-            map (fun pair ->
-              Wire.Bool (List.for_all (fun key ->
-                seq_ (Option.bind (Wire.get key pair) Wire.as_string))
-                ["public-key"; "encrypted-private-key"]))
-              (!ensure_user_rsa_keys_fn
-                 (Wire.kw_map ["ensure-server?", Wire.Bool true]))))
+            map (fun ready -> Wire.Bool ready) (!prepare_user_rsa_keys_fn ())))
     | _ -> invalid_arg "db-sync-prepare-user-rsa-keys: expected app state and config")
 
 let init () =

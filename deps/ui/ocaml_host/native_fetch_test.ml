@@ -358,9 +358,11 @@ let test_encrypted_cloud_creation_waits_for_keys () =
         check "Submit is disabled while encryption keys are pending" (not (enabled ()));
         send (Submit input);
         finish Wire.Nil;
-        check "A missing key result keeps encrypted Submit disabled" (not (enabled ()));
+        check "A missing key result leaves encrypted Submit retryable" (enabled ());
         send (Submit input);
+        check "Submit retries encryption key preparation" (not (Queue.is_empty attempts));
         check "Enter cannot create a graph before its encryption keys are ready" (not !create_requested);
+        finish Wire.Nil;
         let toggle_encryption () = send (Press (find "text" "graph/encrypt-data-label")) in
         toggle_encryption ();
         check "Unencrypted cloud creation is available without encryption keys" (enabled ());
