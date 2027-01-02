@@ -44,7 +44,6 @@ val set_document_title : string -> unit
 val local_storage_get : string -> string option
 val unmigrated_legacy_tokens : unit -> bool
 val preferences_changed : (unit -> unit) ref
-val flush_preferences : unit -> unit
 val local_storage_set : string -> string -> unit
 val local_storage_remove : string -> unit
 val content_zoom : unit -> float

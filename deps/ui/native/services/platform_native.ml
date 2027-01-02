@@ -336,15 +336,10 @@ let set_document_title (title : string) : unit =
   Host.dom_op "set-document-title"
     (Yojson.Safe.to_string (`Assoc [ ("title", `String title) ]))
 
-let pending_preferences = Hashtbl.create 4
-let preference_timer = ref None
-
 let local_storage_get k =
   load_state ();
   if is_auth_token k then List.assoc_opt k !auth_tokens
-  else match Hashtbl.find_opt pending_preferences k with
-    | Some _ as pending -> pending
-    | None -> Hashtbl.find_opt ls k
+  else Hashtbl.find_opt ls k
 
 let unmigrated_legacy_tokens () =
   List.exists (Hashtbl.mem ls) auth_token_keys
@@ -358,7 +353,6 @@ let update_preferences update =
     let previous = Hashtbl.copy ls and loaded = !ls_loaded in
     try
       reload_state_unlocked ();
-      Hashtbl.iter (Hashtbl.replace ls) pending_preferences;
       let result = update () in
       (* Keep embedded legacy credentials untouched. Before credential
          storage is resolved on a fresh profile, creating ui-state.json
@@ -375,26 +369,12 @@ let update_preferences update =
       Hashtbl.iter (Hashtbl.replace ls) previous;
       ls_loaded := loaded;
       raise error) in
-  Hashtbl.clear pending_preferences;
-  Option.iter Host.clear_timeout !preference_timer;
-  preference_timer := None;
   !preferences_changed ();
   result
 
-let flush_preferences () =
-  Option.iter Host.clear_timeout !preference_timer;
-  preference_timer := None;
-  if Hashtbl.length pending_preferences > 0 then update_preferences (fun () -> ())
-
 let local_storage_set k v =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain storage";
-  if v <> "" && (String.starts_with ~prefix:"pdf-last-visit-scale/" k ||
-                 (String.starts_with ~prefix:"comments-" k && String.ends_with ~suffix:"-draft" k))
-  then begin
-    Hashtbl.replace pending_preferences k v;
-    if !preference_timer = None then
-      preference_timer := Some (Host.set_timeout flush_preferences 300)
-  end else update_preferences (fun () -> Hashtbl.replace ls k v)
+  update_preferences (fun () -> Hashtbl.replace ls k v)
 
 let local_storage_remove k =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain removal";

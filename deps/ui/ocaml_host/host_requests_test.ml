@@ -413,28 +413,20 @@ let legacy_auth_test_phase phase =
       (Platform.has_saved_auth_recovery () = (phase <> "migrated")
        && Queue.is_empty requests);
     match phase with
+    | "clear" -> Platform.local_storage_set "comments-fixture-draft" ""
     | "edit" ->
-        let writes = ref 0 in
-        Platform_native.preferences_changed := (fun () -> incr writes);
-        for n = 1 to 20 do
-          Platform.local_storage_set "comments-fixture-draft" (string_of_int n);
-          Platform.local_storage_set "pdf-last-visit-scale/repo/page" (string_of_int n)
-        done;
-        check "Rapid preference edits are visible before the first disk write"
-          (!writes = 0 && Platform.local_storage_get "comments-fixture-draft" = Some "20");
-        Platform_native.flush_preferences ();
-        check "One flush saves the entire burst" (!writes = 1);
         Platform.local_storage_set "comments-fixture-draft" "old";
-        Platform.local_storage_set "comments-fixture-draft" "";
-        Platform_native.flush_preferences ();
-        check "Submission clears a pending draft without a stale write"
-          (!writes = 2 && Platform.local_storage_get "comments-fixture-draft" = Some "");
-        Platform.local_storage_set "theme" "dark"
+        let exe = Sys.executable_name in
+        let child = Unix.create_process exe [|exe; "--legacy-auth-test"; "clear"|]
+            Unix.stdin Unix.stdout Unix.stderr in
+        check "A second window can submit the draft"
+          (snd (Unix.waitpid [] child) = Unix.WEXITED 0);
+        Platform.local_storage_set "theme" "dark";
+        check "Later preference writes must not resurrect a submitted draft"
+          (Platform.local_storage_get "comments-fixture-draft" = Some "")
     | "recover" ->
         check "Preferences must persist before opening Login"
-          (Platform.local_storage_get "theme" = Some "dark"
-           && Platform.local_storage_get "comments-fixture-draft" = Some ""
-           && Platform.local_storage_get "pdf-last-visit-scale/repo/page" = Some "20");
+          (Platform.local_storage_get "theme" = Some "dark");
         ignore (Platform.restore_saved_auth ());
         replies "add" "ok";
         check "Recovery must preserve preferences and install the legacy session"
