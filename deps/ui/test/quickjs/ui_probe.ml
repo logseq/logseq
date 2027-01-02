@@ -683,7 +683,15 @@ let run path =
      can materialize the target page — the broker gates it as a write. *)
   let grants = [Editor_read; Editor_command; Graph_read; Graph_write; Db_query; Plugin_protocol.Network { network_domains = ["*"]; network_private = true }] in
   Plugin_broker.chrome_wired := true;
+  let macro_updates = ref 0 and surface_updates = ref 0 in
+  let macro = !Plugin_broker.macro_change_hook and surface = !Plugin_broker.surface_change_hook in
+  Plugin_broker.macro_change_hook := (fun () -> incr macro_updates; macro ());
+  Plugin_broker.surface_change_hook := (fun () -> incr surface_updates; surface ());
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
+  Plugin_broker.macro_change_hook := macro;
+  Plugin_broker.surface_change_hook := surface;
+  check "A renderer publishes once when the command plugin is installed" (!macro_updates = 1);
+  check "Unpublished surfaces do not refresh the mounted workspace" (!surface_updates = 0);
   check "installed layout overrides the cached canvas and tab geometry"
     (canvas () = `Panes && (tabs ()).first = 3 && (tabs ()).limit = 133 &&
      split () = [0,400; 405,400]);
