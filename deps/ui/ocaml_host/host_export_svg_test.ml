@@ -16,8 +16,13 @@ let contains needle haystack =
   in
   n = 0 || loop 0
 
-let text_style ?(size = 16.) content color =
-  Text { content; style = { size = Some size; weight = Some 300; line_height = Some 20.; color = Some color; mono = false; align = None } }
+let text_style ?(size = 16.) ?(strikethrough = false) content color =
+  Text
+    { content
+    ; style =
+        { size = Some size; weight = Some 300; line_height = Some 20.; color = Some color
+        ; mono = false; align = None; strikethrough; max_lines = None; white_space = None
+        ; ellipsis = false } }
 
 let test_canvas prefix =
   let canvas layout =
@@ -34,11 +39,17 @@ let test_canvas prefix =
                      { label = "node"; on_press = 1; on_navigate = None; navigation_target = false; variant = Ghost; icon = None;
                        children =
                          [| Column
-                              { layout; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = None; background = None;
+                              { layout; gap = 4; padding = 0; padding_horizontal = None; padding_vertical = None; main = None; cross = Some "stretch"; background = Some "#eeeeee";
                                 border_color = None; border_width = 0; corner_radius = 0;
                                 shadow = false;
-                                width = None; max_width = None; height = None; width_viewport = None; height_viewport = None; shrink = None;
-                                children = [| text_style (prefix ^ "A&B<node>") "#112233" |] } |] } }
+                                width = None; min_width = Some 500; max_width = None; height = None; min_height = Some 300; max_height = None;
+                                width_viewport = None; height_viewport = None; grow = None; shrink = None; flex_basis = None;
+                                children =
+                                  [| text_style (prefix ^ "A&B<node>") "#112233"
+                                   ; text_style ~strikethrough:true "struck" "#112233"
+                                   ; Rich_text
+                                       { runs =
+                                           [| Inline_text { text = "done"; bold = false; italic = false; strikethrough = true; background = None } |] } |] } |] } }
            |];
         background = Some "#445566"; offset_x = 10.; offset_y = 20.; scale = 2.;
         pan_enabled = false; zoom_enabled = false; cursor = None; on_pointer = None; on_wheel = None; on_viewport = None; on_measure = None }
@@ -58,6 +69,10 @@ let test_canvas prefix =
       check "scaled stroke" (contains "stroke-width=\"3\"" svg);
       check "scaled text font serialized" (contains "font-size=\"32\"" svg && contains "font-weight=\"300\"" svg);
       check "text escaped" (contains (prefix ^ "A&amp;B&lt;node&gt;") svg);
+      check "text strikethrough serialized" (contains "text-decoration=\"line-through\"" svg);
+      check "rich text strikethrough serialized" (contains "<tspan text-decoration=\"line-through\">done</tspan>" svg);
+      check "column scaled min dimensions reflected in container box"
+        (contains "width=\"1000\" height=\"600\" fill=\"#eeeeee\"" svg);
       check "svg clipped to viewport" (contains "clip-path=\"url(#viewport)\"" svg);
       if !failures <> [] then begin
         prerr_endline svg;

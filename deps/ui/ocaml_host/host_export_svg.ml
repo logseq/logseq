@@ -117,13 +117,29 @@ let dimension explicit min_v max_v fallback =
 
 open Plugin_ui
 
+let default_text_style =
+  { size = None
+  ; weight = None
+  ; line_height = None
+  ; color = None
+  ; mono = false
+  ; align = None
+  ; strikethrough = false
+  ; max_lines = None
+  ; white_space = None
+  ; ellipsis = false }
+
+let constrain_dim ~explicit ~min_v ~max_v natural =
+  let value = match explicit with Some x -> float_of_int x | None -> natural in
+  let value = match max_v with Some maximum -> Float.min value (float_of_int maximum) | None -> value in
+  match min_v with Some minimum -> Float.max value (float_of_int minimum) | None -> value
+
 let navigation_text (nav : Plugin_ui.navigation) =
   let separator = match nav.kind with Shortcut_dock -> "    " | Tab_list -> "\n" in
   let labels = List.map (fun (item : Plugin_ui.navigation_item) -> item.label) nav.items in
   let lines = Option.to_list nav.heading @ (if labels = [] then Option.to_list nav.empty_label else labels) in
   Text {content = String.concat separator lines;
-    style = {size = Some 13.; weight = Some 500; line_height = Some 34.;
-             color = None; mono = false; align = None}}
+    style = {default_text_style with size = Some 13.; weight = Some 500; line_height = Some 34.}}
 
 let rec measure node =
   match node with
@@ -131,7 +147,7 @@ let rec measure node =
   | Text { content; style } -> text_dims content style
   | Button { label; children; _ } ->
       if Array.length children = 0 then
-        let style = { size = Some 14.; weight = Some 500; line_height = Some 20.; color = None; mono = false; align = None } in
+        let style = { default_text_style with size = Some 14.; weight = Some 500; line_height = Some 20. } in
         let text = text_dims label style in
         { w = text.w +. 32.; h = 40. }
       else begin
@@ -140,11 +156,11 @@ let rec measure node =
       end
   | Text_input _ -> { w = 180.; h = 32. }
   | Checkbox { label; _ } ->
-      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
+      let style = { default_text_style with size = Some 14.; line_height = Some 20. } in
       let text = text_dims label style in
       { w = text.w +. 24.; h = 20. }
   | Link { label; _ } ->
-      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = None; mono = false; align = None } in
+      let style = { default_text_style with size = Some 14.; line_height = Some 20. } in
       text_dims label style
   | Image image ->
       let width = dimension image.width image.min_width image.max_width 100. in
@@ -169,8 +185,14 @@ let rec measure node =
         (fun acc child -> { w = Float.max acc.w (measure child).w; h = Float.max acc.h (measure child).h })
         { w = 0.; h = 0. } children
   | Aligned { child; _ } | Hoverable { child; _ } | Scroll { child } -> measure child
-  | Column column -> measure_column_children column.gap column.padding (Array.to_list column.children)
-  | Row row -> measure_row_in row.gap row.padding (Array.to_list row.children)
+  | Column column ->
+      let d = measure_column_children column.gap column.padding (Array.to_list column.children) in
+      { w = constrain_dim ~explicit:column.width ~min_v:column.min_width ~max_v:column.max_width d.w
+      ; h = constrain_dim ~explicit:column.height ~min_v:column.min_height ~max_v:column.max_height d.h }
+  | Row row ->
+      let d = measure_row_in row.gap row.padding (Array.to_list row.children) in
+      { w = constrain_dim ~explicit:row.width ~min_v:row.min_width ~max_v:row.max_width d.w
+      ; h = constrain_dim ~explicit:row.height ~min_v:row.min_height ~max_v:row.max_height d.h }
   | Grid grid ->
       let columns = max 1 grid.columns in
       let items = Array.to_list grid.children in
@@ -196,8 +218,8 @@ let rec measure node =
         if items = [] then 0.
         else float_of_int row_count *. 24. +. float_of_int ((row_count - 1) * grid.gap)
       in
-      { w = content_w +. (2. *. float_of_int grid.padding);
-        h = content_h +. (2. *. float_of_int grid.padding) }
+      { w = constrain_dim ~explicit:None ~min_v:grid.min_width ~max_v:None (content_w +. (2. *. float_of_int grid.padding))
+      ; h = constrain_dim ~explicit:None ~min_v:grid.min_height ~max_v:None (content_h +. (2. *. float_of_int grid.padding)) }
   | Divider -> { w = 1.; h = 1. }
   | Spacer { size = Px n } -> { w = float_of_int n; h = float_of_int n }
   | Spacer _ -> { w = 0.; h = 0. }
@@ -267,6 +289,7 @@ let render_text b x y ?(weight = 400) content (style : Plugin_ui.text_style) =
   (match style.color with
    | Some color -> Buffer.add_string b (fill_attrs color)
    | None -> Buffer.add_string b (fill_attrs "foreground"));
+  if style.strikethrough then Buffer.add_string b (attr "text-decoration" "line-through");
   Buffer.add_string b (attr "xml:space" "preserve");
   Buffer.add_string b ">";
   Buffer.add_string b (escape content);
@@ -332,7 +355,7 @@ let rec render_node b x y node =
        | Destructive ->
            rect_element x y d ~rx:6. (Some "destructive") None 0. 1. b);
       if Array.length children = 0 then begin
-        let style = { size = Some 14.; weight = Some 500; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
+        let style = { default_text_style with size = Some 14.; weight = Some 500; line_height = Some 20.; color = Some "foreground" } in
         let td = text_dims label style in
         render_text b (x +. ((d.w -. td.w) /. 2.)) (y +. ((d.h -. td.h) /. 2.)) label style
       end else begin
@@ -344,17 +367,17 @@ let rec render_node b x y node =
       let d = measure node in
       rect_element x y d ~rx:6. (Some "background") (Some "border") 1. 1. b;
       let content = if value <> "" then value else placeholder in
-      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
+      let style = { default_text_style with size = Some 14.; line_height = Some 20.; color = Some "foreground" } in
       render_text b (x +. 10.) (y +. 6.) content style
   | Checkbox { checked; label; _ } ->
       rect_element x y { w = 16.; h = 16. } ~rx:3. (Some "background") (Some "border") 1. 1. b;
       if checked then begin
         Buffer.add_string b "<path d=\"M4 8 L7 11 L12 4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
       end;
-      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "foreground"; mono = false; align = None } in
+      let style = { default_text_style with size = Some 14.; line_height = Some 20.; color = Some "foreground" } in
       render_text b (x +. 22.) (y -. 1.) label style
   | Link { label; _ } ->
-      let style = { size = Some 14.; weight = None; line_height = Some 20.; color = Some "primary"; mono = false; align = None } in
+      let style = { default_text_style with size = Some 14.; line_height = Some 20.; color = Some "primary" } in
       render_text b x y label style;
       let d = measure node in
       rect_element x (y +. d.h -. 1.) { w = d.w; h = 1. } (Some "primary") None 0. 1. b
@@ -373,10 +396,10 @@ let rec render_node b x y node =
       let d = measure node in
       rect_element x y d ~rx:4. (Some "muted") (Some "border") 1. 1. b;
       let label = (match media.media_kind with Audio_media -> "audio" | Video_media -> "video") ^ " playback" in
-      let style = { size = Some 12.; weight = Some 500; line_height = Some 16.; color = Some "foreground"; mono = false; align = None } in
+      let style = { default_text_style with size = Some 12.; weight = Some 500; line_height = Some 16.; color = Some "foreground" } in
       render_text b (x +. 10.) (y +. ((d.h -. 16.) /. 2.)) label style
   | Math { tex; color; font_size; _ } ->
-      let style = { size = font_size; weight = None; line_height = Option.map (fun s -> s *. 1.4) font_size; color; mono = false; align = None } in
+      let style = { default_text_style with size = font_size; line_height = Option.map (fun s -> s *. 1.4) font_size; color } in
       render_text b x y tex style
   | Circle { diameter; fill; stroke; stroke_width } ->
       let radius = float_of_int diameter /. 2. in
@@ -412,12 +435,12 @@ let rec render_node b x y node =
       Buffer.add_string b "</g>"
   | Column { layout = Some _; _ } -> raise Missing_layout_frames
   | Column column ->
-      render_column b x y ~gap:column.gap ~padding:column.padding ~cross:column.cross
+      render_column b x y ~dims:(measure node) ~gap:column.gap ~padding:column.padding ~cross:column.cross
         ~background:column.background ~border_color:column.border_color
         ~border_width:column.border_width ~corner_radius:column.corner_radius
         (Array.to_list column.children)
   | Row row ->
-      render_row b x y ~gap:row.gap ~padding:row.padding ~cross:row.cross
+      render_row b x y ~dims:(measure node) ~gap:row.gap ~padding:row.padding ~cross:row.cross
         ~background:row.background ~border_color:row.border_color
         ~border_width:row.border_width ~corner_radius:row.corner_radius
         (Array.to_list row.children)
@@ -431,12 +454,40 @@ let rec render_node b x y node =
   | Block { uuid; _ } ->
       let d = measure node in
       rect_element x y d ~rx:4. (Some "background") (Some "border") 1. 1. b;
-      let style = { size = Some 12.; weight = None; line_height = Some 16.; color = Some "foreground"; mono = true; align = None } in
+      let style = { default_text_style with size = Some 12.; line_height = Some 16.; color = Some "foreground"; mono = true } in
       render_text b (x +. 8.) (y +. 8.) ("block " ^ uuid) style
   | Canvas _ -> ()
   | Rich_text { runs } ->
-      let plain = Array.fold_left (fun acc -> function Plugin_ui.Inline_text r -> acc ^ r.text | Plugin_ui.Inline_link r -> acc ^ r.text | Plugin_ui.Inline_image r -> acc ^ r.alt) "" runs in
-      render_text b x y plain { size = Some 13.; weight = None; line_height = Some 18.; color = Some "foreground"; mono = false; align = None }
+      let style = { default_text_style with size = Some 13.; line_height = Some 18.; color = Some "foreground" } in
+      let size = text_size style in
+      let line_height = text_line_height style in
+      let baseline = y +. ((line_height -. size) /. 2.) +. (0.8 *. size) in
+      Buffer.add_string b "<text";
+      Buffer.add_string b (attr "x" (num x));
+      Buffer.add_string b (attr "y" (num baseline));
+      Buffer.add_string b (attr "font-family" (font_family false));
+      Buffer.add_string b (attr "font-size" (num size));
+      Buffer.add_string b (attr "font-weight" "400");
+      Buffer.add_string b (fill_attrs "foreground");
+      Buffer.add_string b (attr "xml:space" "preserve");
+      Buffer.add_string b ">";
+      Array.iter
+        (function
+          | Plugin_ui.Inline_text { text; bold; italic; strikethrough; _ } ->
+              if bold || italic || strikethrough then begin
+                Buffer.add_string b "<tspan";
+                if bold then Buffer.add_string b (attr "font-weight" "700");
+                if italic then Buffer.add_string b (attr "font-style" "italic");
+                if strikethrough then Buffer.add_string b (attr "text-decoration" "line-through");
+                Buffer.add_string b ">";
+                Buffer.add_string b (escape text);
+                Buffer.add_string b "</tspan>"
+              end else
+                Buffer.add_string b (escape text)
+          | Plugin_ui.Inline_link { text; _ } -> Buffer.add_string b (escape text)
+          | Plugin_ui.Inline_image { alt; _ } -> Buffer.add_string b (escape alt))
+        runs;
+      Buffer.add_string b "</text>"
   | Drop_target target -> render_node b x y target.target_child
   | Drag_source source -> render_node b x y source.source_child
 
@@ -469,18 +520,16 @@ and container_box b x y d ?(rx = 0.) background border_color border_width =
   if background <> None || (border_width > 0 && border_color <> None) then
     rect_element x y d ~rx background border_color (float_of_int border_width) 1. b
 
-and render_column b x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
-  let d = measure_column_children gap padding children in
-  container_box b x y d ~rx:(float_of_int corner_radius) background border_color border_width;
+and render_column b x y ~dims ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
+  container_box b x y dims ~rx:(float_of_int corner_radius) background border_color border_width;
   let padding_f = float_of_int padding in
-  let content_width = d.w -. (2. *. padding_f) in
+  let content_width = Float.max 0. (dims.w -. (2. *. padding_f)) in
   render_column_items b (x +. padding_f) (y +. padding_f) content_width gap cross children
 
-and render_row b x y ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
-  let d = measure_row_in gap padding children in
-  container_box b x y d ~rx:(float_of_int corner_radius) background border_color border_width;
+and render_row b x y ~dims ~gap ~padding ~cross ~background ~border_color ~border_width ~corner_radius children =
+  container_box b x y dims ~rx:(float_of_int corner_radius) background border_color border_width;
   let padding_f = float_of_int padding in
-  let content_height = d.h -. (2. *. padding_f) in
+  let content_height = Float.max 0. (dims.h -. (2. *. padding_f)) in
   let cursor = ref (x +. padding_f) in
   List.iter
     (fun child ->
@@ -488,7 +537,7 @@ and render_row b x y ~gap ~padding ~cross ~background ~border_color ~border_widt
       let child_y =
         match cross with
         | Some "center" -> y +. padding_f +. ((content_height -. cd.h) /. 2.)
-        | Some "end" -> y +. d.h -. padding_f -. cd.h
+        | Some "end" -> y +. dims.h -. padding_f -. cd.h
         | _ -> y +. padding_f
       in
       render_node b !cursor child_y child;

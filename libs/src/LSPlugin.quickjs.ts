@@ -434,10 +434,36 @@ export interface UiMeasureEvent {
   readonly measurements: Readonly<Record<string, UiMeasuredNode>>
 }
 export type UiMeasureHandler = (event: UiMeasureEvent) => unknown
-export interface UiInlineRun {
-  readonly kind: 'text' | 'link' | 'image'
-  readonly [key: string]: unknown
+export type UiInlineLinkTarget =
+  | { readonly kind: 'external'; readonly url: string }
+  | { readonly kind: 'page'; readonly name: string }
+  | { readonly kind: 'block'; readonly uuid: string }
+
+export interface UiInlineTextRun {
+  readonly kind: 'text'
+  readonly text: string
+  readonly bold?: boolean
+  readonly italic?: boolean
+  readonly strikethrough?: boolean
+  readonly background?: string
 }
+
+export interface UiInlineLinkRun {
+  readonly kind: 'link'
+  readonly text: string
+  readonly badge?: boolean
+  readonly target: UiInlineLinkTarget
+}
+
+export interface UiInlineImageRun {
+  readonly kind: 'image'
+  readonly url: string
+  readonly alt?: string
+  readonly width?: number
+  readonly height?: number
+}
+
+export type UiInlineRun = UiInlineTextRun | UiInlineLinkRun | UiInlineImageRun
 export interface UiDragEvent {
   /* element identity supplied by the plugin, plus pointer coordinates in
      host logical pixels. target* describe the innermost drop target under
@@ -460,13 +486,16 @@ export type ButtonVariant = typeof buttonVariants[number]
 
 type ReactiveValue<T> = T | StateRef<T>
 
+export type CrossAlignment = 'start' | 'center' | 'end' | 'stretch'
+export type TextWhiteSpace = 'normal' | 'nowrap' | 'pre-wrap'
+
 export type StackProps = {
   gap?: ReactiveValue<number>
   padding?: ReactiveValue<number>
   paddingHorizontal?: ReactiveValue<number>
   paddingVertical?: ReactiveValue<number>
   main?: ReactiveValue<'start' | 'center' | 'end' | 'space-between'>
-  cross?: ReactiveValue<'start' | 'center' | 'end'>
+  cross?: ReactiveValue<CrossAlignment>
   background?: ReactiveValue<string>
   borderColor?: ReactiveValue<string>
   borderWidth?: ReactiveValue<number>
@@ -474,14 +503,30 @@ export type StackProps = {
   shadow?: ReactiveValue<boolean>
   /** Omit dimensions to fit the parent. Explicit sizes are integer pixels. */
   width?: ReactiveValue<number>
+  minWidth?: ReactiveValue<number>
   maxWidth?: ReactiveValue<number>
   height?: ReactiveValue<number>
+  minHeight?: ReactiveValue<number>
+  maxHeight?: ReactiveValue<number>
   widthViewport?: ReactiveValue<number>
   heightViewport?: ReactiveValue<number>
+  grow?: ReactiveValue<number>
   shrink?: ReactiveValue<number>
+  flexBasis?: ReactiveValue<number>
   children?: UiTree[]
 }
+export type ColumnProps = StackProps & { layout?: string }
 export type RowProps = StackProps & { flexWrap?: ReactiveValue<boolean> }
+export type GridProps = {
+  columns: ReactiveValue<number>
+  gap?: ReactiveValue<number>
+  padding?: ReactiveValue<number>
+  cross?: ReactiveValue<CrossAlignment>
+  minWidth?: ReactiveValue<number>
+  minHeight?: ReactiveValue<number>
+  grow?: ReactiveValue<number>
+  children?: UiTree[]
+}
 
 export type TextProps = {
   content: ReactiveValue<string>
@@ -492,6 +537,10 @@ export type TextProps = {
   color?: ReactiveValue<string>
   mono?: ReactiveValue<boolean>
   align?: ReactiveValue<'start' | 'center' | 'end'>
+  strikethrough?: ReactiveValue<boolean>
+  maxLines?: ReactiveValue<number>
+  whiteSpace?: ReactiveValue<TextWhiteSpace>
+  ellipsis?: ReactiveValue<boolean>
 }
 
 export type ActionCardProps = {
@@ -1401,24 +1450,56 @@ function frozenNode(kind: string, props: UiProps): UiTree {
   return Object.freeze({ type: kind, ...props }) as UiTree
 }
 
+function isStateRef(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && stateRefs.has(value)
+}
+
+const crossAlignments = ['start', 'center', 'end', 'stretch'] as const
+const textWhiteSpaces = ['normal', 'nowrap', 'pre-wrap'] as const
+
+function validateOptionalInt(kind: string, key: string, value: unknown, min: number, max: number): void {
+  if (value === undefined || isStateRef(value)) return
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max)
+    throw new TypeError(`${kind}.${key} must be an integer from ${min} to ${max}`)
+}
+
+function validateOptionalFloat(kind: string, key: string, value: unknown, min: number, max: number): void {
+  if (value === undefined || isStateRef(value)) return
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)
+    throw new TypeError(`${kind}.${key} must be a finite number from ${min} to ${max}`)
+}
+
+function validateOptionalCross(kind: string, value: unknown): void {
+  if (value === undefined || isStateRef(value)) return
+  if (typeof value !== 'string' || !crossAlignments.includes(value as CrossAlignment))
+    throw new TypeError(`${kind}.cross must be one of ${crossAlignments.join(', ')}`)
+}
+
 const stackKeys = ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross',
-  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth',
-  'height', 'widthViewport', 'heightViewport', 'shrink', 'children']
+  'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'minWidth', 'maxWidth',
+  'height', 'minHeight', 'maxHeight', 'widthViewport', 'heightViewport', 'grow', 'shrink', 'flexBasis', 'children']
 const rowKeys = [...stackKeys, 'flexWrap']
 const columnKeys = [...stackKeys, 'layout']
 
-function stack(kind: 'row' | 'column', props: RowProps | UiTree[], children?: UiTree[]): UiTree {
+function stack(kind: 'row' | 'column', props: ColumnProps | RowProps | UiTree[], children?: UiTree[]): UiTree {
   if (Array.isArray(props)) return frozenNode(kind, { children: props })
   checkedKeys(props, kind === 'row' ? rowKeys : columnKeys)
-  if (props.flexWrap !== undefined && typeof props.flexWrap !== 'boolean' && !stateRefs.has(props.flexWrap))
+  const record = props as UiProps
+  if (record.flexWrap !== undefined && typeof record.flexWrap !== 'boolean' && !isStateRef(record.flexWrap))
     throw new TypeError('row.flexWrap must be a boolean')
   for (const key of ['width', 'maxWidth', 'height'] as const) {
-    const value = props[key]
-    if (value === undefined || (typeof value === 'object' && stateRefs.has(value))) continue
+    const value = record[key]
+    if (value === undefined || isStateRef(value)) continue
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 4096)
       throw new TypeError(kind + '.' + key + ' must be an integer from 1 to 4096. Omit it to fit the parent.')
   }
-  return frozenNode(kind, { ...props, children: children ?? props.children })
+  for (const key of ['minWidth', 'minHeight', 'maxHeight', 'flexBasis'] as const) {
+    validateOptionalInt(kind, key, record[key], 0, 4096)
+  }
+  validateOptionalFloat(kind, 'grow', record.grow, 0, 16)
+  validateOptionalFloat(kind, 'shrink', record.shrink, 0, 16)
+  validateOptionalCross(kind, record.cross)
+  return frozenNode(kind, { ...record, children: children ?? record.children })
 }
 
 function navigation(kind: 'tab-list' | 'shortcut-dock', props: TabListProps): UiTree {
@@ -1506,8 +1587,18 @@ export const ui = surface({
   },
   text(props: string | TextProps): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
-    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'])
-    return frozenNode('text', props as UiProps)
+    const record = props as UiProps
+    checkedKeys(record, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align',
+      'strikethrough', 'maxLines', 'whiteSpace', 'ellipsis'])
+    if (record.strikethrough !== undefined && typeof record.strikethrough !== 'boolean' && !isStateRef(record.strikethrough))
+      throw new TypeError('text.strikethrough must be a boolean')
+    if (record.ellipsis !== undefined && typeof record.ellipsis !== 'boolean' && !isStateRef(record.ellipsis))
+      throw new TypeError('text.ellipsis must be a boolean')
+    validateOptionalInt('text', 'maxLines', record.maxLines, 1, 64)
+    if (record.whiteSpace !== undefined && !isStateRef(record.whiteSpace) &&
+        (typeof record.whiteSpace !== 'string' || !textWhiteSpaces.includes(record.whiteSpace as TextWhiteSpace)))
+      throw new TypeError('text.whiteSpace must be one of ' + textWhiteSpaces.join(', '))
+    return frozenNode('text', record)
   },
   button(props: {
     label: unknown
@@ -1575,22 +1666,25 @@ export const ui = surface({
     checkedKeys(props as UiProps, ['label', 'url'])
     return frozenNode('link', props as UiProps)
   },
-  column(props: (StackProps & { layout?: string }) | UiTree[], children?: UiTree[]): UiTree {
+  column(props: ColumnProps | UiTree[], children?: UiTree[]): UiTree {
     return stack('column', props, children)
   },
   row(props: RowProps | UiTree[], children?: UiTree[]): UiTree {
     return stack('row', props, children)
   },
-  grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
+  grid(props: GridProps | UiTree[], children?: UiTree[]): UiTree {
     if (Array.isArray(props)) return frozenNode('grid', { columns: 1, children: props })
-    checkedKeys(props as UiProps, ['columns', 'gap', 'padding', 'children'])
-    const columns = (props as UiProps).columns
-    if (
-      typeof columns !== 'number' &&
-      !(columns !== null && typeof columns === 'object' && stateRefs.has(columns as object))
-    )
+    const record = props as UiProps
+    checkedKeys(record, ['columns', 'gap', 'padding', 'cross', 'minWidth', 'minHeight', 'grow', 'children'])
+    const columns = record.columns
+    if (typeof columns !== 'number' && !isStateRef(columns))
       failure('Invalid_request')
-    return frozenNode('grid', { ...(props as UiProps), children: children ?? (props as UiProps).children })
+    validateOptionalInt('grid', 'columns', columns, 1, 24)
+    validateOptionalCross('grid', record.cross)
+    validateOptionalInt('grid', 'minWidth', record.minWidth, 0, 4096)
+    validateOptionalInt('grid', 'minHeight', record.minHeight, 0, 4096)
+    validateOptionalFloat('grid', 'grow', record.grow, 0, 16)
+    return frozenNode('grid', { ...record, children: children ?? record.children })
   },
   /* host-painted vector circle primitive for compact swatches and
      affordances. Geometry is logical pixels before canvas scaling. */
@@ -1768,8 +1862,19 @@ export const ui = surface({
      inline images wrap as one paragraph-like flow. This is generic content
      vocabulary, unlike adjacent text/link nodes which are discrete blocks. */
   richText(props: { runs: readonly UiInlineRun[] } | readonly UiInlineRun[]): UiTree {
+    const runs = Array.isArray(props)
+      ? props
+      : (checkedKeys(props as UiProps, ['runs']), (props as { runs: readonly UiInlineRun[] }).runs)
+    if (Array.isArray(runs)) {
+      for (const run of runs) {
+        if (run && typeof run === 'object' && (run as UiProps).kind === 'text') {
+          const strike = (run as UiProps).strikethrough
+          if (strike !== undefined && typeof strike !== 'boolean' && !isStateRef(strike))
+            throw new TypeError('richText text run strikethrough must be a boolean')
+        }
+      }
+    }
     if (Array.isArray(props)) return frozenNode('rich-text', { runs: props })
-    checkedKeys(props as UiProps, ['runs'])
     return frozenNode('rich-text', props as UiProps)
   },
   /* Generic drag vocabulary. dropTarget only registers geometry/identity;
