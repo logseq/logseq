@@ -465,6 +465,16 @@ Set `multiline: true` on `ui.input` for a growing text area. With an
 `onSubmit` handler, Enter submits and Shift+Enter adds a line. Moving
 focus to another control does not submit.
 
+### Declarative hover and pressed styling
+
+`ui.column` and `ui.row` accept optional host-managed interaction-state props:
+`hoverBackground`, `hoverBorderColor`, `hoverOpacity`, `pressedBackground`,
+`pressedOpacity`, and `cursor` (`'default' | 'pointer' | 'text'`). Colors accept
+semantic tokens or `#rrggbb`/`#rrggbbaa` literals, and opacities lie in `[0, 1]`.
+The host applies these states locally on both native and web without any QuickJS
+round-trip or tree re-render. Reserve `ui.hoverable` for cases that genuinely
+need plugin-side state changes on pointer enter/leave.
+
 ### Render a custom sidebar
 
 Pass a view function instead of the section list to replace the entire sidebar

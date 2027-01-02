@@ -49,6 +49,7 @@ type media_kind = Audio_media | Video_media
    the drawing cursor used by pen surfaces; the host owns its concrete
    platform image and hotspot. *)
 type canvas_cursor = Pencil_cursor
+type container_cursor = [ `default | `pointer | `text ]
 
 (* Path geometry is typed data. Plugins never supply SVG path strings:
    the host owns both the coordinate semantics and the concrete paint
@@ -165,6 +166,12 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      hover_background : color option;
+      hover_border_color : color option;
+      hover_opacity : float option;
+      pressed_background : color option;
+      pressed_opacity : float option;
+      cursor : container_cursor option;
       width : int option;
       max_width : int option;
       height : int option;
@@ -185,6 +192,12 @@ type node =
       border_width : int;
       corner_radius : int;
       shadow : bool;
+      hover_background : color option;
+      hover_border_color : color option;
+      hover_opacity : float option;
+      pressed_background : color option;
+      pressed_opacity : float option;
+      cursor : container_cursor option;
       width : int option;
       max_width : int option;
       height : int option;
@@ -918,11 +931,14 @@ and decode_kind budget depth kind obj =
       let allowed =
         [ "gap"; "padding"; "paddingHorizontal"; "paddingVertical"; "main"; "cross";
           "background"; "borderColor"; "borderWidth"; "cornerRadius"; "shadow";
+          "hoverBackground"; "hoverBorderColor"; "hoverOpacity";
+          "pressedBackground"; "pressedOpacity"; "cursor";
           "width"; "maxWidth"; "height"; "widthViewport"; "heightViewport"; "shrink"; "children" ]
         @ if kind = "row" then [ "flexWrap" ] else [ "layout" ]
       in
       finish allowed
-        (let optional_bounded_int key maximum =
+        (let ( let* ) = Result.bind in
+         let optional_bounded_int key maximum =
            match List.assoc_opt key obj with
            | None -> Ok None
            | Some (Json.Number value)
@@ -936,6 +952,36 @@ and decode_kind budget depth kind obj =
            | Some (Json.Number value) when Float.is_finite value && value > 0. && value <= 1. ->
                Ok (Some value)
            | Some _ -> Error (Invalid_field key)
+         in
+         let optional_color key =
+           match List.assoc_opt key obj with
+           | None -> Ok None
+           | Some (Json.String color) when valid_color color -> Ok (Some color)
+           | Some (Json.String color) -> Error (Invalid_color color)
+           | Some _ -> Error (Invalid_field key)
+         in
+         let optional_opacity key =
+           match List.assoc_opt key obj with
+           | None -> Ok None
+           | Some (Json.Number value) when Float.is_finite value && value >= 0. && value <= 1. ->
+               Ok (Some value)
+           | Some _ -> Error (Invalid_field key)
+         in
+         let optional_cursor () =
+           match List.assoc_opt "cursor" obj with
+           | None -> Ok None
+           | Some (Json.String "default") -> Ok (Some `default)
+           | Some (Json.String "pointer") -> Ok (Some `pointer)
+           | Some (Json.String "text") -> Ok (Some `text)
+           | Some _ -> Error (Invalid_field "cursor")
+         in
+         let dimension key =
+           match List.assoc_opt key obj with
+           | None -> Ok None
+           | Some value -> (
+               match valid_dimension value with
+               | Some value -> Ok (Some value)
+               | None -> Error (Invalid_field key))
          in
          let shrink_result =
            match List.assoc_opt "shrink" obj with
@@ -952,57 +998,49 @@ and decode_kind budget depth kind obj =
          let flex_wrap_result =
            if kind = "row" then get_bool "flexWrap" false obj else Ok false
          in
-         match decode_children budget depth obj, background_of (), bounded_int "borderWidth" 64 0,
-               bounded_int "cornerRadius" 128 0, get_bool "shadow" false obj, shrink_result,
-               optional_bounded_int "paddingHorizontal" 512, optional_bounded_int "paddingVertical" 512,
-               main_result, optional_viewport "widthViewport", optional_viewport "heightViewport",
-               flex_wrap_result with
-         | Error error, _, _, _, _, _, _, _, _, _, _, _ | _, Error error, _, _, _, _, _, _, _, _, _, _
-         | _, _, Error error, _, _, _, _, _, _, _, _, _ | _, _, _, Error error, _, _, _, _, _, _, _, _
-         | _, _, _, _, Error error, _, _, _, _, _, _, _ | _, _, _, _, _, Error error, _, _, _, _, _, _
-         | _, _, _, _, _, _, Error error, _, _, _, _, _ | _, _, _, _, _, _, _, Error error, _, _, _, _
-         | _, _, _, _, _, _, _, _, Error error, _, _, _ | _, _, _, _, _, _, _, _, _, Error error, _, _
-         | _, _, _, _, _, _, _, _, _, _, Error error, _ | _, _, _, _, _, _, _, _, _, _, _, Error error -> Error error
-         | Ok children, Ok background, Ok border_width, Ok corner_radius, Ok shadow, Ok shrink,
-           Ok padding_horizontal, Ok padding_vertical, Ok main, Ok width_viewport, Ok height_viewport,
-           Ok flex_wrap ->
-             let dimension key =
-               match List.assoc_opt key obj with
-               | None -> Ok None
-               | Some value -> (
-                   match valid_dimension value with
-                   | Some value -> Ok (Some value)
-                   | None -> Error (Invalid_field key))
-             in
-             (match dimension "width", dimension "maxWidth", dimension "height" with
-              | Error error, _, _ | _, Error error, _ | _, _, Error error -> Error error
-              | Ok width, Ok max_width, Ok height ->
-                  let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-                  let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
-                  let cross = (match List.assoc_opt "cross" obj with
-                    | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
-                    | _ -> None) in
-                  let border_color =
-                    match List.assoc_opt "borderColor" obj with
-                    | None -> None
-                    | Some (Json.String color) when valid_color color -> Some color
-                    | _ -> None in
-                  (match List.assoc_opt "borderColor" obj with
-                   | Some (Json.String color) when not (valid_color color) -> Error (Invalid_color color)
-                   | Some _ when border_color = None -> Error (Invalid_field "borderColor")
-                   | _ ->
-                       if kind = "column" then
-                         let layout = match List.assoc_opt "layout" obj with
-                           | None -> Ok None
-                           | Some (Json.String key) when Plugin_protocol.valid_surface_key key -> Ok (Some key)
-                           | _ -> Error (Invalid_field "layout") in
-                         Result.map (fun layout -> Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background;
-                                      border_color; border_width; corner_radius; shadow; width; max_width; height;
-                                      width_viewport; height_viewport; shrink; children }) layout
-                       else
-                         Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
-                                   border_color; border_width; corner_radius; shadow; width; max_width; height;
-                                   width_viewport; height_viewport; shrink; flex_wrap; children }))))
+         let* children = decode_children budget depth obj in
+         let* background = background_of () in
+         let* border_color = optional_color "borderColor" in
+         let* border_width = bounded_int "borderWidth" 64 0 in
+         let* corner_radius = bounded_int "cornerRadius" 128 0 in
+         let* shadow = get_bool "shadow" false obj in
+         let* hover_background = optional_color "hoverBackground" in
+         let* hover_border_color = optional_color "hoverBorderColor" in
+         let* hover_opacity = optional_opacity "hoverOpacity" in
+         let* pressed_background = optional_color "pressedBackground" in
+         let* pressed_opacity = optional_opacity "pressedOpacity" in
+         let* cursor = optional_cursor () in
+         let* shrink = shrink_result in
+         let* padding_horizontal = optional_bounded_int "paddingHorizontal" 512 in
+         let* padding_vertical = optional_bounded_int "paddingVertical" 512 in
+         let* main = main_result in
+         let* width_viewport = optional_viewport "widthViewport" in
+         let* height_viewport = optional_viewport "heightViewport" in
+         let* flex_wrap = flex_wrap_result in
+         let* width = dimension "width" in
+         let* max_width = dimension "maxWidth" in
+         let* height = dimension "height" in
+         let gap = (match List.assoc_opt "gap" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+         let padding = (match List.assoc_opt "padding" obj with Some (Json.Number n) -> int_of_float n | _ -> 0) in
+         let cross = (match List.assoc_opt "cross" obj with
+           | Some (Json.String ("start" | "center" | "end" as c)) -> Some c
+           | _ -> None) in
+         if kind = "column" then
+           let* layout = match List.assoc_opt "layout" obj with
+             | None -> Ok None
+             | Some (Json.String key) when Plugin_protocol.valid_surface_key key -> Ok (Some key)
+             | _ -> Error (Invalid_field "layout") in
+           Ok (Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background;
+                        border_color; border_width; corner_radius; shadow;
+                        hover_background; hover_border_color; hover_opacity;
+                        pressed_background; pressed_opacity; cursor;
+                        width; max_width; height; width_viewport; height_viewport; shrink; children })
+         else
+           Ok (Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background;
+                     border_color; border_width; corner_radius; shadow;
+                     hover_background; hover_border_color; hover_opacity;
+                     pressed_background; pressed_opacity; cursor;
+                     width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children }))
   | "divider" -> finish [] (Ok Divider)
   | "spacer" ->
       finish [ "size" ]

@@ -335,6 +335,12 @@ let math_render_probe application scheduler =
                          ; border_width = 0
                          ; corner_radius = 0
                          ; shadow = false
+                         ; hover_background = None
+                         ; hover_border_color = None
+                         ; hover_opacity = None
+                         ; pressed_background = None
+                         ; pressed_opacity = None
+                         ; cursor = None
                          ; width = None
                          ; max_width = None
                          ; height = None
@@ -362,6 +368,234 @@ let math_render_probe application scheduler =
   Lui_runtime.drop_subtree application root;
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
+
+let hover_styles_probe application scheduler =
+  let base_column ?hover_background ?hover_border_color ?hover_opacity
+      ?pressed_background ?pressed_opacity ?cursor children =
+    Plugin_ui.Column
+      { layout = None
+      ; gap = 4
+      ; padding = 8
+      ; padding_horizontal = None
+      ; padding_vertical = None
+      ; main = None
+      ; cross = None
+      ; background = Some "#101010"
+      ; border_color = Some "#202020"
+      ; border_width = 1
+      ; corner_radius = 6
+      ; shadow = false
+      ; hover_background
+      ; hover_border_color
+      ; hover_opacity
+      ; pressed_background
+      ; pressed_opacity
+      ; cursor
+      ; width = None
+      ; max_width = None
+      ; height = None
+      ; width_viewport = None
+      ; height_viewport = None
+      ; shrink = None
+      ; children }
+  in
+  let base_row ?hover_background ?hover_border_color ?hover_opacity
+      ?pressed_background ?pressed_opacity ?cursor children =
+    Plugin_ui.Row
+      { gap = 4
+      ; padding = 8
+      ; padding_horizontal = None
+      ; padding_vertical = None
+      ; main = None
+      ; cross = None
+      ; background = Some "#101010"
+      ; border_color = Some "#202020"
+      ; border_width = 1
+      ; corner_radius = 6
+      ; shadow = false
+      ; hover_background
+      ; hover_border_color
+      ; hover_opacity
+      ; pressed_background
+      ; pressed_opacity
+      ; cursor
+      ; width = None
+      ; max_width = None
+      ; height = None
+      ; width_viewport = None
+      ; height_viewport = None
+      ; shrink = None
+      ; flex_wrap = false
+      ; children }
+  in
+  let styled_row =
+    base_row
+      ~hover_background:"#223344"
+      ~hover_border_color:"accent-11"
+      ~hover_opacity:0.9
+      ~pressed_background:"surface-pressed"
+      ~pressed_opacity:0.7
+      ~cursor:`text
+      [| probe_text "row" |]
+  in
+  let styled_column =
+    base_column
+      ~hover_background:"surface-hover"
+      ~hover_border_color:"#334455"
+      ~hover_opacity:0.85
+      ~pressed_background:"#112233"
+      ~pressed_opacity:0.65
+      ~cursor:`pointer
+      [| styled_row |]
+  in
+  let plain_tree = base_column [| base_row [| probe_text "plain" |] |] in
+  let prop_of node prop =
+    match Hashtbl.find_opt application.Lui_runtime.runtime_properties node with
+    | Some properties -> Lui_protocol.Property_map.find_opt prop properties
+    | None -> None
+  in
+  let check_styled_nodes label col_node =
+    let row_node =
+      match Lui_runtime.children application col_node with
+      | row :: _ -> row
+      | [] -> failwith (label ^ ": missing child row node")
+    in
+    check (label ^ " column emits HoverBackground")
+      (prop_of col_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "surface-hover"));
+    check (label ^ " column emits HoverBorder")
+      (prop_of col_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "#334455"));
+    check (label ^ " column emits HoverOpacity")
+      (prop_of col_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.85));
+    check (label ^ " column emits PressedBackground")
+      (prop_of col_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "#112233"));
+    check (label ^ " column emits PressedOpacity")
+      (prop_of col_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.65));
+    check (label ^ " column emits Cursor")
+      (prop_of col_node Lui_protocol.Cursor = Some (Lui_protocol.StringValue "pointer"));
+    check (label ^ " row emits HoverBackground")
+      (prop_of row_node Lui_protocol.HoverBackground = Some (Lui_protocol.StringValue "#223344"));
+    check (label ^ " row emits HoverBorder")
+      (prop_of row_node Lui_protocol.HoverBorder = Some (Lui_protocol.StringValue "accent-11"));
+    check (label ^ " row emits HoverOpacity")
+      (prop_of row_node Lui_protocol.HoverOpacity = Some (Lui_protocol.FloatValue 0.9));
+    check (label ^ " row emits PressedBackground")
+      (prop_of row_node Lui_protocol.PressedBackground = Some (Lui_protocol.StringValue "surface-pressed"));
+    check (label ^ " row emits PressedOpacity")
+      (prop_of row_node Lui_protocol.PressedOpacity = Some (Lui_protocol.FloatValue 0.7));
+    check (label ^ " row emits Cursor")
+      (prop_of row_node Lui_protocol.Cursor = Some (Lui_protocol.StringValue "text"))
+  in
+  let interaction_props =
+    [ Lui_protocol.HoverBackground
+    ; Lui_protocol.HoverBorder
+    ; Lui_protocol.HoverOpacity
+    ; Lui_protocol.PressedBackground
+    ; Lui_protocol.PressedOpacity
+    ; Lui_protocol.Cursor ]
+  in
+  let check_plain_nodes label col_node =
+    let row_node =
+      match Lui_runtime.children application col_node with
+      | row :: _ -> row
+      | [] -> failwith (label ^ ": missing plain child row node")
+    in
+    List.iter (fun prop ->
+      check (label ^ " plain column omits interaction prop") (prop_of col_node prop = None);
+      check (label ^ " plain row omits interaction prop") (prop_of row_node prop = None))
+      interaction_props
+  in
+  let dispatch ~slot:_ ~args:_ = () in
+  (* Signaled renderer *)
+  (let scope = Signal.scope "hover-styles-signaled-probe" in
+   let context = Lui_ui.context application scope in
+   let tree_state = Signal.state scheduler styled_column in
+   let root =
+     Lui_elements.mount context
+       (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] styled_column)
+   in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_styled_nodes "signaled" root;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root;
+   ignore (Lui_runtime.flush application);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* Static renderer (wired through Plugin_renderer_hooks.render_tree_hook) *)
+  (let scope = Signal.scope "hover-styles-static-probe" in
+   let context = Lui_ui.context application scope in
+   let root = Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch styled_column) in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_styled_nodes "static" root;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root;
+   ignore (Lui_runtime.flush application));
+  (* Plain containers emit none of the interaction props *)
+  (let scope = Signal.scope "hover-styles-plain-probe" in
+   let context = Lui_ui.context application scope in
+   let tree_state = Signal.state scheduler plain_tree in
+   let root_sig =
+     Lui_elements.mount context
+       (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] plain_tree)
+   in
+   let root_static = Lui_elements.mount context (!Plugin_renderer_hooks.render_tree_hook dispatch plain_tree) in
+   Signal.mount scope;
+   ignore (Lui_runtime.flush application);
+   check_plain_nodes "signaled" root_sig;
+   check_plain_nodes "static" root_static;
+   Signal.dispose_scope scope;
+   Lui_runtime.drop_subtree application root_sig;
+   Lui_runtime.drop_subtree application root_static;
+   ignore (Lui_runtime.flush application);
+   Signal.dispose_signal (Signal.value tree_state));
+  (* Fingerprint tracks every hover/pressed/cursor field on Column and Row *)
+  let fp = Plugin_surface_view.fingerprint_string in
+  let col_base = base_column [||] in
+  List.iter (fun (name, variant) ->
+    check ("column fingerprint changes on " ^ name) (fp col_base <> fp variant))
+    [ "hover_background", base_column ~hover_background:"surface-hover" [||]
+    ; "hover_border_color", base_column ~hover_border_color:"#334455" [||]
+    ; "hover_opacity", base_column ~hover_opacity:0.8 [||]
+    ; "pressed_background", base_column ~pressed_background:"#112233" [||]
+    ; "pressed_opacity", base_column ~pressed_opacity:0.5 [||]
+    ; "cursor pointer", base_column ~cursor:`pointer [||]
+    ; "cursor default", base_column ~cursor:`default [||]
+    ; "cursor text", base_column ~cursor:`text [||] ];
+  check "column cursor variants have distinct fingerprints"
+    (fp (base_column ~cursor:`default [||]) <> fp (base_column ~cursor:`pointer [||])
+     && fp (base_column ~cursor:`pointer [||]) <> fp (base_column ~cursor:`text [||]));
+  let row_base = base_row [||] in
+  List.iter (fun (name, variant) ->
+    check ("row fingerprint changes on " ^ name) (fp row_base <> fp variant))
+    [ "hover_background", base_row ~hover_background:"surface-hover" [||]
+    ; "hover_border_color", base_row ~hover_border_color:"#334455" [||]
+    ; "hover_opacity", base_row ~hover_opacity:0.8 [||]
+    ; "pressed_background", base_row ~pressed_background:"#112233" [||]
+    ; "pressed_opacity", base_row ~pressed_opacity:0.5 [||]
+    ; "cursor pointer", base_row ~cursor:`pointer [||] ];
+  (* scale_node leaves colors, opacities, and cursor untouched *)
+  (match Plugin_surface_view.scale_node 2. styled_column with
+   | Plugin_ui.Column c ->
+       check "scale_node preserves column hover/pressed/cursor"
+         (c.gap = 8 && c.padding = 16
+          && c.hover_background = Some "surface-hover"
+          && c.hover_border_color = Some "#334455"
+          && c.hover_opacity = Some 0.85
+          && c.pressed_background = Some "#112233"
+          && c.pressed_opacity = Some 0.65
+          && c.cursor = Some `pointer);
+       (match c.children.(0) with
+        | Plugin_ui.Row r ->
+            check "scale_node preserves row hover/pressed/cursor"
+              (r.gap = 8 && r.padding = 16
+               && r.hover_background = Some "#223344"
+               && r.hover_border_color = Some "accent-11"
+               && r.hover_opacity = Some 0.9
+               && r.pressed_background = Some "surface-pressed"
+               && r.pressed_opacity = Some 0.7
+               && r.cursor = Some `text)
+        | _ -> failwith "scaled child is not a Row")
+   | _ -> failwith "scaled root is not a Column")
 
 let canvas_reconcile_probe application scheduler =
   let scope = Signal.scope "canvas-reconcile-probe" in
@@ -659,6 +893,7 @@ let run path =
   wheel_delivery_probe application scheduler;
   wheel_zoom_probe application scheduler;
   math_render_probe application scheduler;
+  hover_styles_probe application scheduler;
   (match Plugin_protocol.surface_descriptor
       (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";
         "kind", Json.String "popup"; "chrome", Json.String "frameless"]) with
