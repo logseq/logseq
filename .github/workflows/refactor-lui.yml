@@ -309,8 +309,9 @@ jobs:
         id: adapter
         shell: bash
         run: |
-          digest=$(git ls-tree HEAD deps/{db-sync,common,db,outliner,graph-parser} resources \
-            package.json pnpm-lock.yaml .github/actions/setup-query-sci | sha256sum | cut -d' ' -f1)
+          digest=$(git ls-files --stage -- deps/{db-sync,common,db,outliner,graph-parser} resources \
+            package.json pnpm-lock.yaml .github/actions/setup-query-sci \
+            ':!deps/db-sync/formal' ':!deps/outliner/formal' | sha256sum | cut -d' ' -f1)
           echo "key=rtc-node-${NODE_VERSION}-$digest" >> "$GITHUB_OUTPUT"
 
       - name: Reuse the RTC adapter across native and browser suites
@@ -333,6 +334,18 @@ jobs:
       - name: Select shared evaluator
         if: steps.sci-cache.outputs.cache-hit == 'true'
         run: echo "LOGSEQ_SHARED_QUERY_SCI=1" >> "$GITHUB_ENV"
+
+      - name: Prepare the RTC adapter alongside the application build
+        if: steps.adapter.outputs.key != ''
+        env:
+          RTC_ADAPTER_CACHED: ${{ steps.adapter-cache.outputs.cache-hit }}
+        run: |
+          mkfifo "$RUNNER_TEMP/rtc-status"
+          (
+            status=0
+            bash .github/scripts/linux-regressions.sh adapter || status=$?
+            echo "$status" > "$RUNNER_TEMP/rtc-status"
+          ) > "$RUNNER_TEMP/rtc-build.log" 2>&1 &
 
       # Dune validates changed inputs on every run. PRs can read the base
       # branch's daily baseline; their own writes stay scoped to the merge ref.
@@ -508,22 +521,8 @@ jobs:
           cat "$RUNNER_TEMP/static-server.log" >&2
           exit 1
 
-      - name: Resolve db-sync dependencies
-        if: steps.adapter.outputs.key != '' && steps.adapter-cache.outputs.cache-hit != 'true'
-        working-directory: deps/db-sync
-        shell: bash
-        run: |
-          log="$RUNNER_TEMP/db-sync-deps.log"
-          if ! clojure -P -M:cljs 2>&1 | tee "$log"; then
-            grep -q 'status code: 429' "$log" || exit 1
-            echo "Maven Central rate limited. Retrying dependency resolution via Google's Central mirror."
-            clojure -Sforce -P -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' -M:cljs
-          fi
-
       - name: Run ${{ matrix.suite }} regressions
         if: matrix.suite == 'web' || matrix.suite == 'native'
-        env:
-          RTC_ADAPTER_CACHED: ${{ steps.adapter-cache.outputs.cache-hit }}
         timeout-minutes: 12
         run: bash .github/scripts/linux-regressions.sh "$SUITE"
 
@@ -635,8 +634,10 @@ jobs:
             ${{ runner.temp }}/references.log
             ${{ runner.temp }}/shared_editor.log
             ${{ runner.temp }}/web_rtc.log
+            ${{ runner.temp }}/rtc-build.log
             ${{ runner.temp }}/native.log
             ${{ runner.temp }}/native_ui.log
+            ${{ runner.temp }}/native_panes.log
             ${{ runner.temp }}/native_rtc.log
             ${{ runner.temp }}/package_*.log
             ${{ runner.temp }}/web-shared-rtc
