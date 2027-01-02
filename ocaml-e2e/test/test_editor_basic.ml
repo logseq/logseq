@@ -106,6 +106,33 @@ let () =
           return panel.left >= menu.right || panel.right <= menu.left;
         }|} in
       Fest.deep_equal beside true Fest.expect;
+      let* () = Pw.click env ".ls-icon-picker button.color-picker" in
+      let* () = Pw.wait_for env ".color-picker-presets" in
+      let palette_surface =
+        Playwright.locator_first
+          (Pw.q env ".lui-popover:has(.color-picker-presets)")
+      in
+      let* px, py = Pw.bounding_xy_l palette_surface in
+      let mouse = Playwright.page_mouse (Pw.page env) in
+      let* () = Playwright.mouse_move mouse (px +. 4.) (py +. 4.) in
+      let* () = Playwright.mouse_down mouse in
+      let* () = Playwright.mouse_up mouse in
+      let* () = Pw.wait_timeout env 250. in
+      let* picker_visible = Pw.visible env ".ls-icon-picker" in
+      let* palette_visible = Pw.visible env ".color-picker-presets" in
+      let* menu_visible = Pw.visible env ".ls-context-menu-content" in
+      Fest.deep_equal (picker_visible, palette_visible, menu_visible)
+        (true, true, true) Fest.expect;
+      let* () = Pw.click env ".color-picker-presets button:first-child" in
+      let* () = Pw.wait_for_hidden env ".color-picker-presets" in
+      let* () = Pw.wait_for env ".ls-icon-picker" in
+      let* () = Pw.wait_for env ".ls-context-menu-content" in
+      let* () = Pw.click env ".ls-icon-picker button.color-picker" in
+      let* () = Pw.wait_for env ".color-picker-presets" in
+      let* () = K.esc env in
+      let* () = Pw.wait_for_hidden env ".color-picker-presets" in
+      let* () = Pw.wait_for env ".ls-icon-picker" in
+      let* () = Pw.wait_for env ".ls-context-menu-content" in
       let* () = K.esc env in
       let* () = Pw.wait_for_hidden env ".ls-icon-picker" in
       let* () = K.esc env in
@@ -1186,6 +1213,19 @@ let () =
         let* () = Assert.have_count env ".ls-block .ls-icon-todo" 2 in
         Assert.have_count env
           ".ls-block[data-block-title='outside']:is(.is-order-list, :has([data-heading], .ls-icon-todo, [style*='highlight-color-yellow']))" 0);
+
+    t "selection-menu-escape-preserves-multi-selection" (fun env ->
+        let* () = B.new_blocks env [ "first"; "second" ] in
+        let* () = Util.exit_edit env in
+        let* () = Pw.click env ".block-title-wrap:text-is('first')" in
+        let* () = K.esc env in
+        let* () = K.shift_arrow_down env in
+        let* () = Assert.have_count env ".ls-block.selected" 2 in
+        let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+        let* () = Pw.wait_for env ".ls-context-menu-content" in
+        let* () = K.esc env in
+        let* () = Pw.wait_for_hidden env ".ls-context-menu-content" in
+        Assert.have_count env ".ls-block.selected" 2);
 
     t "block-context-menu-remove-icon" (fun env ->
         let* () = open_block_context_menu env in

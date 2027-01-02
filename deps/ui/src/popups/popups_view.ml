@@ -1574,6 +1574,28 @@ let menu_key (st : S.t) ~down (ev : Ui_services.ev) =
 
 let menu_keydown st ev = menu_key st ~down:true ev
 
+(* Web popup surfaces own Escape through their layer registration only
+   while the portaled color palette is open: the palette is a topmost
+   layer the app state cannot see, so the document listener must let
+   the registered layer unwind it first. Everywhere else the document
+   listener handles Escape itself, so the root menu reaches dismiss_cm
+   — restoring focus and preserving a multi-block selection — instead
+   of the layer's plain close. The document listener runs in the
+   capture phase, so it must not close an ancestor before the topmost
+   layer receives the key. *)
+let escape_in_web_layer (st : S.t) (ev : Ui_services.ev) =
+  ev.Ui_services.key = Some "Escape"
+  && (match ev.Ui_services.target with
+      | Some el -> el.Ui_services.closest "[data-lui-layer-order]" <> None
+      | None -> false)
+  && (match (S.get st).S.cm with
+      | Some cm when cm.S.sub_open >= 0 -> (
+          match S.cm_sub_at st cm.S.sub_open with
+          | Some (S.Sub_picker _) ->
+              Ui_services.dom_query ".color-picker-presets" <> None
+          | _ -> false)
+      | _ -> false)
+
 let handle_keydown (st : S.t) (ev : Ui_services.ev) =
   if ev.Ui_services.key <> Some " " || not ev.Ui_services.repeat then
     st.S.cm_space_epoch := None;
@@ -1591,6 +1613,7 @@ let handle_keydown (st : S.t) (ev : Ui_services.ev) =
   else if menu_keydown st ev then (
     ev.Ui_services.prevent_default ();
     ev.Ui_services.stop_immediate ())
+  else if escape_in_web_layer st ev then ()
   else
     match ev.Ui_services.key, (S.get st).S.cm with
     | Some "Escape", Some cm ->
@@ -2053,6 +2076,28 @@ let cm_hover_schedule st hover next =
            | None -> ())
          120)
 
+let cm_point_in_el (x, y) (el : Ui_services.el) =
+  let ex, ey, width, height = el.Ui_services.rect () in
+  width > 0. && height > 0. && x >= ex && x <= ex +. width && y >= ey
+  && y <= ey +. height
+
+(* Web popup surfaces are portaled, so DOM ancestry does not represent
+   layer ownership. Hover hit-testing is geometric; include the open
+   palette rect before scheduling removal of its parent picker. *)
+let cm_hovered_owned_surface st cm child_surface point =
+  if child_surface <> None then true
+  else if cm.S.sub_open < 0 then false
+  else
+    match S.cm_sub_at st cm.S.sub_open with
+    | Some (S.Sub_picker _) -> (
+        match Ui_services.dom_query ".color-picker-presets" with
+        | Some presets -> (
+            match presets.Ui_services.closest ".lui-popover" with
+            | Some palette -> cm_point_in_el point palette
+            | None -> false)
+        | None -> false)
+    | _ -> false
+
 let cm_hover st hover (el : Ui_services.el) point =
   let child_surface =
     el.Ui_services.closest "#block-context-submenu, [data-popup-owner='block-context-menu']"
@@ -2064,7 +2109,7 @@ let cm_hover st hover (el : Ui_services.el) point =
   in
   match (S.get st).S.cm with
   | None -> cm_hover_cancel hover
-  | Some _cm when child_surface <> None ->
+  | Some cm when cm_hovered_owned_surface st cm child_surface point ->
       cm_hover_cancel_timer hover;
       hover.leave_point := None
   | Some cm when cm.S.sub_open < 0 ->
