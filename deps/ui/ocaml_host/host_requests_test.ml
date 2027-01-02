@@ -413,20 +413,35 @@ let legacy_auth_test_phase phase =
       (Platform.has_saved_auth_recovery () = (phase <> "migrated")
        && Queue.is_empty requests);
     match phase with
-    | "clear" -> Platform.local_storage_set "comments-fixture-draft" ""
+    | "clear" ->
+        Platform.local_storage_set "comments-fixture-draft" "";
+        Platform.local_storage_set "pdf-last-visit-scale/repo/doc" "2"
     | "edit" ->
+        let scale_key = "pdf-last-visit-scale/repo/doc" in
         Platform.local_storage_set "comments-fixture-draft" "old";
+        Platform.local_storage_set scale_key "1.25";
+        let path = Filename.concat (Platform.app_support_dir ()) "ui-preferences.json" in
+        Unix.utimes path 1000000000. 1000000000.;
+        Platform.local_storage_set scale_key "1.25";
+        Platform.local_storage_set "comments-fixture-draft" "old";
+        Platform.local_storage_remove "missing";
+        check "Repeated draft and scale saves leave the snapshot untouched"
+          ((Unix.stat path).st_mtime = 1000000000.);
         let exe = Sys.executable_name in
         let child = Unix.create_process exe [|exe; "--legacy-auth-test"; "clear"|]
             Unix.stdin Unix.stdout Unix.stderr in
         check "A second window can submit the draft"
           (snd (Unix.waitpid [] child) = Unix.WEXITED 0);
+        Platform.local_storage_set scale_key "1.25";
+        check "A stale window can explicitly restore the previous scale"
+          (Platform.local_storage_get scale_key = Some "1.25");
         Platform.local_storage_set "theme" "dark";
         check "Later preference writes must not resurrect a submitted draft"
           (Platform.local_storage_get "comments-fixture-draft" = Some "")
     | "recover" ->
         check "Preferences must persist before opening Login"
-          (Platform.local_storage_get "theme" = Some "dark");
+          (Platform.local_storage_get "theme" = Some "dark"
+           && Platform.local_storage_get "pdf-last-visit-scale/repo/doc" = Some "1.25");
         ignore (Platform.restore_saved_auth ());
         replies "add" "ok";
         check "Recovery must preserve preferences and install the legacy session"
