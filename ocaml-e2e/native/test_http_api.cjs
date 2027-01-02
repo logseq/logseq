@@ -1232,3 +1232,19 @@ test('history back from a zoomed block selects the folded ancestor of a hidden e
     assert.ok(!(await state()).editing);
     assert.equal(await childVisible(), 0);
   }));
+
+test('a zoomed block keeps unlinked mentions when its references open', () =>
+  withApi(async ({ fixture, api, state }) => {
+    const page = await api('Editor.createPage', 'Projects', {}, { redirect: false });
+    const block = await api('Editor.appendBlockInPage', page.uuid, 'Project Atlas');
+    const journal = await api('Editor.getTodayPage');
+    await api('Editor.appendBlockInPage', journal.uuid, 'See [[' + block.uuid + ']]');
+    await api('Editor.appendBlockInPage', journal.uuid, 'Discuss Project Atlas tomorrow');
+    const visible = async target => (await request(fixture, 'tree', { visible: true, target })).nodes[0];
+    await request(fixture, 'navigate', { path: '#/page/' + block.uuid });
+    const button = await waitFor('zoomed reference count', 5000, async () =>
+      (await state()).page?.uuid === block.uuid && visible({ label: 'Open block references' }));
+    await request(fixture, 'click', { target: { id: button.id } });
+    await waitFor('unlinked mentions on the zoomed block', 5000, () =>
+      visible({ identifier: 'view-tab-urefs' }));
+  }));
