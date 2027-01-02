@@ -3357,7 +3357,37 @@ let test_class_view_updated_at_scope () =
   tx conn (Printf.sprintf
     "[{:db/id -1 :block/uuid %s :block/title \"Child\" :block/tags :logseq.class/Tag :logseq.property.class/extends %d}
       [:db/add %d :block/tags -1]]" (quid (next_uuid ())) owner page);
-  check "a subclass member timestamp changes the sort" (hit (watch ()) "page" 30)
+  check "a subclass member timestamp changes the sort" (hit (watch ()) "page" 30);
+  let property_id = entity_id (db_of conn) (u "property-page") in
+  tx conn (Printf.sprintf "[[:db/add %d :logseq.property.class/properties %d]]" owner property_id);
+  let scope feature view =
+    let key = wkey [ kw "view-data"; wu view; Wire.Map [kw "feature-type", kw feature] ] in
+    (call_resource (db_of conn) key).watch_keys in
+  let properties = scope "property-objects" (add_view ~owner:(u "property-page") conn "property-objects") in
+  check "an unrelated timestamp leaves the property view alone" (not (hit properties "property-visible-child" 40));
+  check "a direct property value changes the timestamp sort" (hit properties "property-filtered-child" 50);
+  check "the declaring class changes the property sort" (hit properties "view-row" 60);
+  check "an inherited property changes the sort" (hit properties "page" 70);
+  let pages = scope "all-pages" (add_view conn "all-pages") in
+  check "a block timestamp leaves the page view alone" (not (hit pages "property-visible-child" 80));
+  check "a page timestamp changes the page sort" (hit pages "page" 90);
+  let refs = scope "linked-references" (add_view ~owner:(u "page") conn "linked-references") in
+  check "a non-reference timestamp leaves linked references alone" (not (hit refs "property-visible-child" 100));
+  let reference = entity_id (db_of conn) (u "reference-block") in
+  tx conn (Printf.sprintf "[[:db/add %d :block/refs %d]]" reference page);
+  check "a referring row timestamp changes the sort" (hit refs "reference-block" 110);
+  let alias = entity_id (db_of conn) (u "class-page") in
+  tx conn (Printf.sprintf
+    "[[:db/add %d :block/alias %d] [:db/retract %d :block/refs %d] [:db/add %d :block/refs %d]]"
+    page alias reference page reference alias);
+  let aliases = scope "linked-references" (add_view ~owner:(u "page") conn "linked-references") in
+  check "a row referencing an alias changes the sort" (hit aliases "reference-block" 120);
+  let view = entity_id (db_of conn) (u "view-a") in
+  tx conn (Printf.sprintf
+    "[[:db/add %d :logseq.property.view/group-by-property :block/tags]
+      [:db/add %d :logseq.property.view/sort-groups-by-property :block/updated-at]]" view view);
+  check "timestamp-sorted group labels keep the global watch"
+    (hit (watch ()) "property-visible-child" 130)
 
 (* class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
 let test_class_objects_view_data_returns_first_window_ids () =
@@ -3869,6 +3899,32 @@ let test_blank_dsl_query_resource_renders_empty_result () =
   in
   assert_resource_envelope db resource_key
     [ wkey [ kw "graph" ] ] expected (call_resource db resource_key)
+
+let test_query_resource_input_attribute () =
+  let conn, u = render_resource_fixture () in
+  let key = wire_of_edn
+    {|[:query {:kind :datalog :query [:find (pull ?b [:block/uuid])
+        :in $ ?a :where [?b :block/uuid ?u] [?b ?a "First child"]] :inputs [:block/title]}]|} in
+  let r = call_resource (db_of conn) key in
+  check "title input matches the selected child"
+    (get_in r.value [kw "rows"] = Some (Wire.Array [wu (u "journal-child-a")]));
+  check "a title edit invalidates the query"
+    (r.watch_all || wkey_has r.watch_keys (wkey [kw "attr"; kw "block/title"]));
+  let dynamic = wire_of_edn
+    {|[:query {:kind :datalog :query [:find (pull ?b [:block/uuid])
+        :where [?p :db/ident ?a] [?b ?a "right"]]}]|} in
+  let dynamic_result = call_resource (db_of conn) dynamic in
+  check "attribute resolved from another clause returns the matching block"
+    (get_in dynamic_result.value [kw "rows"] = Some (Wire.Array [wu (u "resource-block")]));
+  check "a property edit invalidates the dynamic query"
+    (dynamic_result.watch_all || wkey_has dynamic_result.watch_keys
+       (wkey [kw "attr"; kw "user.property/positioned"]));
+  let fixed = wire_of_edn
+    {|[:query {:kind :datalog :query [:find ?b :where [?b :block/title "First child"]]}]|} in
+  let fixed_result = call_resource (db_of conn) fixed in
+  check "a scalar projection keeps its fixed attribute watch"
+    (not fixed_result.watch_all &&
+     wkey_has fixed_result.watch_keys (wkey [kw "attr"; kw "block/title"]))
 
 (* query-resource-resolves-advanced-page-block-and-today-inputs-test *)
 let test_query_resource_resolves_advanced_inputs () =
@@ -5235,6 +5291,7 @@ let cases : unit Alcotest.test_case list =
       test_query_resource_executes_dsl_with_only_serialized_context
   ; Alcotest.test_case "blank-dsl-query-resource-renders-an-empty-result-test" `Quick
       test_blank_dsl_query_resource_renders_empty_result
+  ; Alcotest.test_case "query-resource-attribute-input" `Quick test_query_resource_input_attribute
   ; Alcotest.test_case "query-resource-resolves-advanced-page-block-and-today-inputs-test" `Quick
       test_query_resource_resolves_advanced_inputs
   ; Alcotest.test_case "query-resource-keeps-escaped-paren-regex-inputs-test" `Quick

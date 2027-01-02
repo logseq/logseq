@@ -2239,6 +2239,30 @@ let test_missing_and_placeholder_sort_values_stay_last () =
     str_list_eq' "cleared and missing remain last" (result_titles db result)
       ((if asc then ["Early"; "Late"] else ["Late"; "Early"]) @ ["Cleared"; "Missing"])) [true; false]
 
+let test_unlinked_mentions_keep_order_and_follow_snapshot () =
+  let conn = create_conn () in
+  ignore (Datascript.transact_conn_string conn
+    "[{:db/id -1 :block/title \"Needle\" :block/name \"needle\" :block/alias -2}
+      {:db/id -2 :block/title \"Λόγος\" :block/name \"λόγος\"}
+      {:block/title \"Z [needle] discussion\"}
+      {:block/title \"A NEEDLE\"}
+      {:block/title \"B ΛΌΓΟΣ\"}
+      {:block/title \"C needle\" :block/refs -1}
+      {:block/title \"D needle\" :block/page -2}]");
+  let before = db_of conn in
+  let page = Option.get (Ldb.get_page before (String "needle")) in
+  let titles db =
+    Db_view.get_unlinked_references db page.id
+    |> List.filter_map (fun e -> Ldb.string_value e "block/title")
+  in
+  let expected = ["A NEEDLE"; "B ΛΌΓΟΣ"; "Z [needle] discussion"] in
+  str_list_eq' "ordered aliases and excluded links" (titles before) expected;
+  str_list_eq' "repeat expansion" (titles before) expected;
+  ignore (Datascript.transact_conn_string conn "[{:block/title \"F needle\"}]");
+  str_list_eq' "new snapshot includes the edit" (titles (db_of conn))
+    ["A NEEDLE"; "B ΛΌΓΟΣ"; "F needle"; "Z [needle] discussion"];
+  str_list_eq' "prior snapshot unchanged" (titles before) expected
+
 let test_unlinked_references_ignore_node_ids_and_match_aliases () =
   let conn = create_conn () in
   ignore (Datascript.transact_conn_string conn
@@ -2660,6 +2684,8 @@ let () =
         ; Alcotest.test_case "code-language-case" `Quick test_code_language_case
         ; Alcotest.test_case "boolean-filters-preserve-clojure-truthiness" `Quick test_boolean_filters_preserve_clojure_truthiness
         ; Alcotest.test_case "missing-and-placeholder-sort-values-stay-last" `Quick test_missing_and_placeholder_sort_values_stay_last
+        ; Alcotest.test_case "unlinked references keep order and follow edits" `Quick
+            test_unlinked_mentions_keep_order_and_follow_snapshot
         ; Alcotest.test_case "unlinked-references-ignore-node-ids-and-match-aliases" `Quick test_unlinked_references_ignore_node_ids_and_match_aliases
         ; Alcotest.test_case
             "get-view-data-journals-returns-ordered-compact-index-test" `Quick

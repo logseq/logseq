@@ -87,7 +87,14 @@ let text_align_of = function
   | Some "end" -> Some `end_
   | _ -> None
 
+let white_space_of = function
+  | Some "normal" -> Some `normal
+  | Some "nowrap" -> Some `nowrap
+  | Some "pre-wrap" -> Some `pre_wrap
+  | _ -> None
+
 let cross_align_of = function
+  | Some "stretch" -> Some `stretch
   | Some "center" -> Some `center
   | Some "end" -> Some `end_
   | Some "start" -> Some `start
@@ -135,10 +142,10 @@ let overlay_alignment_name (alignment : Plugin_ui.overlay_alignment) =
 
 (* Canvas surfaces are viewport content, not inline content: every
    container on the ancestor chain must participate in flexible layout or
-   the canvas' own [grow]/100% frame has no definite space to fill. The
-   closed plugin vocabulary has no grow property, so the host infers the
-   propagation structurally — containers whose subtree carries a canvas
-   grow, while sibling chrome keeps its intrinsic size. *)
+   the canvas' own [grow]/100% frame has no definite space to fill. When
+   a container does not author explicit [grow]/[minWidth]/[minHeight],
+   the host infers the fill fallback structurally for canvas ancestors
+   while letting explicit container props take precedence. *)
 let rec subtree_has_canvas node =
   let open Plugin_ui in
   let children nodes = Array.exists subtree_has_canvas nodes in
@@ -180,9 +187,10 @@ let rec fingerprint node buffer =
   in
   let inline_fp run =
     match run with
-    | Inline_text { text; bold; italic; background } ->
+    | Inline_text { text; bold; italic; strikethrough; background } ->
         chr 't'; num (String.length text); chr ':'; str text;
         str (if bold then "b" else "-"); str (if italic then "i" else "-");
+        str (if strikethrough then "s" else "-");
         opt color background
     | Inline_link { text; badge; target } ->
         chr 'l'; num (String.length text); chr ':'; str text; str (if badge then "b" else "-");
@@ -215,7 +223,11 @@ let rec fingerprint node buffer =
       opt flt style.line_height; chr ',';
       opt color style.color; chr ',';
       str (if style.mono then "1" else "0"); chr ',';
-      opt str style.align
+      opt str style.align; chr ',';
+      str (if style.strikethrough then "1" else "0"); chr ',';
+      opt num style.max_lines; chr ',';
+      opt str style.white_space; chr ',';
+      str (if style.ellipsis then "1" else "0")
   | Button { variant; icon; children; on_navigate; navigation_target; _ } ->
       if navigation_target then chr 'F';
       if Option.is_some on_navigate then chr 'N';
@@ -263,25 +275,31 @@ let rec fingerprint node buffer =
       chr 'A'; str (overlay_alignment_name alignment); chr ','; fingerprint child buffer
   | Hoverable { child; _ } ->
       chr 'H'; fingerprint child buffer
-  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
       chr 'M'; opt str layout; chr ','; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
-      opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
+      opt num width; chr ','; opt num min_width; chr ','; opt num max_width; chr ',';
+      opt num height; chr ','; opt num min_height; chr ','; opt num max_height; chr ',';
+      opt flt width_viewport; chr ','; opt flt height_viewport; chr ',';
+      opt flt grow; chr ','; opt flt shrink; chr ','; opt num flex_basis; chr ',';
       fingerprint_children children
-  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
       chr 'R'; num gap; chr ','; num padding; chr ',';
       opt num padding_horizontal; chr ','; opt num padding_vertical; chr ',';
       opt str main; chr ','; opt str cross; chr ','; opt color background; chr ','; opt color border_color; chr ',';
       num border_width; chr ','; num corner_radius; chr ','; str (if shadow then "1" else "0"); chr ',';
-      opt num width; chr ','; opt num max_width; chr ','; opt num height; chr ',';
-      opt flt width_viewport; chr ','; opt flt height_viewport; chr ','; opt flt shrink; chr ',';
+      opt num width; chr ','; opt num min_width; chr ','; opt num max_width; chr ',';
+      opt num height; chr ','; opt num min_height; chr ','; opt num max_height; chr ',';
+      opt flt width_viewport; chr ','; opt flt height_viewport; chr ',';
+      opt flt grow; chr ','; opt flt shrink; chr ','; opt num flex_basis; chr ',';
       str (if flex_wrap then "1" else "0"); chr ',';
       fingerprint_children children
-  | Grid { columns; gap; padding; children } ->
+  | Grid { columns; gap; padding; cross; min_width; min_height; grow; children } ->
       chr 'G'; num columns; chr ','; num gap; chr ','; num padding; chr ',';
+      opt str cross; chr ','; opt num min_width; chr ','; opt num min_height; chr ',';
+      opt flt grow; chr ',';
       fingerprint_children children
   | Scroll { viewport = Some (anchor, _); _ } -> str (if anchor = `End then "Se" else "Ss")
   | Scroll { child; orientation; viewport = None } -> chr 'S'; chr (match orientation with Plugin_ui.Scroll_vertical -> 'v' | Plugin_ui.Scroll_horizontal -> 'h'); fingerprint child buffer
@@ -868,30 +886,49 @@ let rec scale_node zoom node =
         let scaled = Option.map (scaled_px zoom) in
         Media { media with width = scaled media.width; height = scaled media.height }
     | Column column ->
+        let scaled = Option.map (scaled_px zoom) in
         Column
           { column with
             gap = scaled_px zoom column.gap
           ; padding = scaled_px zoom column.padding
-          ; padding_horizontal = Option.map (scaled_px zoom) column.padding_horizontal
-          ; padding_vertical = Option.map (scaled_px zoom) column.padding_vertical
+          ; padding_horizontal = scaled column.padding_horizontal
+          ; padding_vertical = scaled column.padding_vertical
           ; border_width = scaled_px zoom column.border_width
           ; corner_radius = scaled_px zoom column.corner_radius
+          ; width = scaled column.width
+          ; min_width = scaled column.min_width
+          ; max_width = scaled column.max_width
+          ; height = scaled column.height
+          ; min_height = scaled column.min_height
+          ; max_height = scaled column.max_height
+          ; flex_basis = scaled column.flex_basis
           ; children = children column.children }
     | Row row ->
+        let scaled = Option.map (scaled_px zoom) in
         Row
           { row with
             gap = scaled_px zoom row.gap
           ; padding = scaled_px zoom row.padding
-          ; padding_horizontal = Option.map (scaled_px zoom) row.padding_horizontal
-          ; padding_vertical = Option.map (scaled_px zoom) row.padding_vertical
+          ; padding_horizontal = scaled row.padding_horizontal
+          ; padding_vertical = scaled row.padding_vertical
           ; border_width = scaled_px zoom row.border_width
           ; corner_radius = scaled_px zoom row.corner_radius
+          ; width = scaled row.width
+          ; min_width = scaled row.min_width
+          ; max_width = scaled row.max_width
+          ; height = scaled row.height
+          ; min_height = scaled row.min_height
+          ; max_height = scaled row.max_height
+          ; flex_basis = scaled row.flex_basis
           ; children = children row.children }
     | Grid grid ->
+        let scaled = Option.map (scaled_px zoom) in
         Grid
           { grid with
             gap = scaled_px zoom grid.gap
           ; padding = scaled_px zoom grid.padding
+          ; min_width = scaled grid.min_width
+          ; min_height = scaled grid.min_height
           ; children = children grid.children }
     | Overlay overlay -> Overlay { overlay with children = children overlay.children }
     | Aligned aligned -> Aligned { aligned with child = scale_node zoom aligned.child }
@@ -903,6 +940,13 @@ let rec scale_node zoom node =
 
 let flex_fill filled =
   if filled then (Some 1., Some 0, Some 0) else (None, None, None)
+
+let resolve_flex_fill ~has_canvas ~grow ~min_width ~min_height =
+  let fallback_grow, fallback_min_width, fallback_min_height = flex_fill has_canvas in
+  let pick explicit fallback = match explicit with Some _ -> explicit | None -> fallback in
+  ( pick grow fallback_grow
+  , pick min_width fallback_min_width
+  , pick min_height fallback_min_height )
 
 let plugin_panel_shadow = "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)"
 
@@ -957,10 +1001,11 @@ let render_inline_runs render_child runs =
   let render_run index run =
     let key = "ir" ^ string_of_int index in
     match run with
-    | Inline_text { text = value; bold; italic; background } ->
+    | Inline_text { text = value; bold; italic; strikethrough; background } ->
         text ~key ~value
           ?font_weight:(if bold then Some 700 else None)
           ?font_style:(if italic then Some `italic else None)
+          ?text_decoration:(if strikethrough then Some "line-through" else None)
           ?background
           ?corner_radius:(if background <> None then Some 2 else None)
           []
@@ -1252,8 +1297,9 @@ let render_navigation ?(sidebar = false) dispatch nav =
   Ui_navigation.view ~sidebar ~nav ~on_select ?on_close ?on_reorder ~on_action
     ~close_label:(I18n.t "ui/close-tab") ()
 
-let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
+let rec render_node_in scope_path ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
   let open Plugin_ui in
+  let render_node = render_node_in scope_path in
   let render_sidebar_children () =
     let items tree = match Plugin_ui.unwrap_keyed tree with
       | Column c -> c.children
@@ -1268,7 +1314,7 @@ let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_
            let child = Logseq_el.own context (Signal.map snd entry) in
            render_node ~zoom ?navigation_deadline ~sidebar:true dispatch child [] (Signal.get child)))]
   in
-  let render_keyed_children container_kind initial_children =
+  let render_container_children container_kind initial_children =
     let items_of current_children =
       Array.to_list
         (Array.mapi
@@ -1306,11 +1352,11 @@ let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_
          | 0 -> String.compare fp_a fp_b
          | order -> order)
        ~mount:(fun entry ->
-         let segment, child = Signal.get entry in
-         render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s (path @ [segment]) (scale_node zoom child))]
-  in
-  let render_container_children container_kind children =
-    render_keyed_children container_kind children
+         scoped (fun context ->
+           let segment, child = Signal.get entry in
+           let child_s = Logseq_el.own context (Signal.map snd entry) in
+           render_node_in (scope_path @ path @ [segment]) ~zoom ?navigation_deadline
+             ~sidebar dispatch child_s [] (scale_node zoom child)))]
   in
   let render_scroll_child child =
     if sidebar && path = [] then
@@ -1329,11 +1375,16 @@ let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_
       let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
       let line_height = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.line_height in
       let font_family = if style.mono then Some "monospace" else None in
+      let text_decoration = if style.strikethrough then Some "line-through" else None in
+      let text_overflow = if style.ellipsis then Some `ellipsis else None in
+      let overflow = if style.ellipsis then Some `hidden else None in
       text
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Text text) -> text.content | _ -> content) tree_s)
         ?font_size ?font_weight:style.weight ?line_height ?foreground:style.color ?font_family
         ?text_alignment:(text_align_of style.align)
+        ?text_decoration ?white_space:(white_space_of style.white_space)
+        ?line_clamp:style.max_lines ?text_overflow ?overflow
         []
   | Navigation initial ->
       scoped (fun ctx ->
@@ -1469,26 +1520,32 @@ let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_
           fire (function Hoverable hoverable -> Some hoverable.on_hover | _ -> None)
             (json_bool "hovered" false))
         [render_node ~zoom ?navigation_deadline ~sidebar dispatch tree_s (path @ [Child_index 0]) child]
-  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
-      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+  | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
+      let grow, min_width, min_height =
+        resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
+      in
       with_panel_shadow shadow
         (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
            (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-              ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
+              ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
               (render_container_children `Column children)))
-  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
-      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
+  | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
+      let grow, min_width, min_height =
+        resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
+      in
       with_panel_shadow shadow
         (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
            (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
               ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-              ?width ?max_width ?height ?shrink ?grow ?min_width ?min_height
+              ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
               ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
               (render_container_children `Row children)))
-  | Grid { columns; gap; padding; children } ->
-      let grow, min_width, min_height = flex_fill (Array.exists subtree_has_canvas children) in
-      grid ~columns ~gap ~padding ?grow ?min_width ?min_height
+  | Grid { columns; gap; padding; cross; min_width; min_height; grow; children } ->
+      let grow, min_width, min_height =
+        resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
+      in
+      grid ~columns ~gap ~padding ?cross:(cross_align_of cross) ?grow ?min_width ?min_height
         (render_container_children `Grid children)
   | Scroll { child; viewport = Some (anchor, token); _ } ->
       (* Keep both viewport and sibling inputs mounted as messages arrive.
@@ -1777,10 +1834,10 @@ let rec render_node ~zoom ?navigation_deadline ?(sidebar = false) dispatch tree_
   | Block { uuid; editable } ->
       (* the embed is host state, not tree data: it survives structural
          remounts of sibling content keyed only by position in the tree *)
-      block_embed path uuid editable
+      block_embed (scope_path @ path) uuid editable
 
 let render_signaled ?navigation_deadline ?(sidebar = false) dispatch tree_s path node =
-  render_node ~zoom:1. ?navigation_deadline ~sidebar dispatch tree_s path node
+  render_node_in [] ~zoom:1. ?navigation_deadline ~sidebar dispatch tree_s path node
 
 (* static one-shot render for hosts without a signal channel *)
 let render dispatch node =
@@ -1792,9 +1849,14 @@ let render dispatch node =
         let font_size = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.size in
         let line_height = Option.map (fun n -> Printf.sprintf "%.6gpx" n) style.line_height in
         let font_family = if style.mono then Some "monospace" else None in
+        let text_decoration = if style.strikethrough then Some "line-through" else None in
+        let text_overflow = if style.ellipsis then Some `ellipsis else None in
+        let overflow = if style.ellipsis then Some `hidden else None in
         text ~value:content ?font_size ?font_weight:style.weight ?line_height
           ?foreground:style.color ?font_family
-          ?text_alignment:(text_align_of style.align) []
+          ?text_alignment:(text_align_of style.align)
+          ?text_decoration ?white_space:(white_space_of style.white_space)
+          ?line_clamp:style.max_lines ?text_overflow ?overflow []
     | Navigation nav ->
         scoped (fun ctx -> render_navigation dispatch (Signal.constant ctx.ui_scheduler nav))
     | Button { label; on_press; on_navigate; variant; icon; children; _ } ->
@@ -1846,23 +1908,33 @@ let render dispatch node =
           ~on_pointer_enter:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" true))
           ~on_pointer_leave:(fun () -> dispatch ~slot:on_hover ~args:(json_bool "hovered" false))
           [static child]
-    | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; children } ->
+    | Column { layout; gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; children } ->
+        let grow, min_width, min_height =
+          resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
+        in
         with_panel_shadow shadow
           (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
              (column ?data_attrs:(layout_attrs layout) ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
                 ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-                ?width ?max_width ?height ?shrink
+                ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
                 (List.map static (Array.to_list children))))
-    | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; max_width; height; width_viewport; height_viewport; shrink; flex_wrap; children } ->
+    | Row { gap; padding; padding_horizontal; padding_vertical; main; cross; background; border_color; border_width; corner_radius; shadow; width; min_width; max_width; height; min_height; max_height; width_viewport; height_viewport; grow; shrink; flex_basis; flex_wrap; children } ->
+        let grow, min_width, min_height =
+          resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
+        in
         with_panel_shadow shadow
           (Ui_components.with_props (viewport_size_props width_viewport height_viewport)
              (row ~gap ~padding ?padding_horizontal ?padding_vertical ?main:(main_align_of main) ?cross:(cross_align_of cross) ?background ?border_color
                 ?border_width:(optional_positive border_width) ?corner_radius:(optional_positive corner_radius)
-                ?width ?max_width ?height ?shrink
+                ?width ?min_width ?max_width ?height ?min_height ?max_height ?grow ?shrink ?flex_basis
                 ~flex_wrap:(if flex_wrap then `wrap else `nowrap)
                 (List.map static (Array.to_list children))))
-    | Grid { columns; gap; padding; children } ->
-        grid ~columns ~gap ~padding (List.map static (Array.to_list children))
+    | Grid { columns; gap; padding; cross; min_width; min_height; grow; children } ->
+        let grow, min_width, min_height =
+          resolve_flex_fill ~has_canvas:(Array.exists subtree_has_canvas children) ~grow ~min_width ~min_height
+        in
+        grid ~columns ~gap ~padding ?cross:(cross_align_of cross) ?grow ?min_width ?min_height
+          (List.map static (Array.to_list children))
     | Scroll { child; viewport = Some (anchor, _); _ } ->
         list ~scroll_end_pin:(anchor = `End) ~grow:1. ~min_height:0 [static child]
     | Scroll { child; orientation; viewport = None } -> scroll ~orientation:(match orientation with Plugin_ui.Scroll_vertical -> `vertical | Plugin_ui.Scroll_horizontal -> `horizontal) [static child]

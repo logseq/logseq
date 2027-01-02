@@ -128,6 +128,10 @@ test('keyed children keep stable handler slots across insertions and reorders', 
             } catch (error) {
               errors.push(String(error.message ?? error))
             }
+            const cycle = logseq.state(null)
+            cycle.value = cycle
+            await assert.rejects(logseq.UI.setTree('board', ui.column([ui.text({ key: cycle, content: 'x' })])), /Invalid_request/)
+            await assert.rejects(logseq.UI.setTree('board', ui.column([cycle])), /Invalid_request/)
             const badReactive = logseq.state('')
             try {
               await logseq.UI.setTree('board', ui.column([ui.text({ key: badReactive, content: 'x' })]))

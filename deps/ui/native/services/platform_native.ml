@@ -1,23 +1,9 @@
 (* Native persistence, appearance state, navigation, and scheduling services.
    This library contains no browser runtime emulation. *)
 
-(* Sys.os_type reports Unix on both macOS and Linux. Probe once and
-   retain the native system name for services that differ between them. *)
-let native_system =
-  if Sys.os_type <> "Unix" then Sys.os_type
-  else
-    let ic = Unix.open_process_args_in "uname" [| "uname"; "-s" |] in
-    let name =
-      Fun.protect
-        ~finally:(fun () ->
-          match Unix.close_process_in ic with
-          | Unix.WEXITED 0 -> ()
-          | _ -> failwith "Could not identify the native operating system")
-        (fun () -> In_channel.input_all ic |> String.trim)
-    in
-    if name = "" then
-      failwith "The native operating system name is empty";
-    name
+external unix_system_name : unit -> string = "logseq_native_unix_system_name"
+
+let native_system = if Sys.os_type = "Unix" then unix_system_name () else Sys.os_type
 
 let is_mac () = native_system = "Darwin"
 
@@ -348,12 +334,11 @@ let unmigrated_legacy_tokens () =
 let reduced_motion = ref (fun () -> true)
 let preferences_changed = ref (fun () -> ())
 
-let update_preferences update =
-  let result = with_state_lock (fun () ->
+let update_preference key value =
+  with_state_lock (fun () ->
     let previous = Hashtbl.copy ls and loaded = !ls_loaded in
     try
       reload_state_unlocked ();
-      let result = update () in
       (* Keep embedded legacy credentials untouched. Before credential
          storage is resolved on a fresh profile, creating ui-state.json
          would also hide an eligible CLI sign-in on the next launch. *)
@@ -362,23 +347,28 @@ let update_preferences update =
            || (not !auth_managed && not (state_exists ())) then
           deferred_preferences_file ()
         else state_file () in
-      write_state_unlocked path;
-      result
+      (* Compare with the locked snapshot. Another window can have changed
+         this key. Keep first writes, since file existence affects sign-in. *)
+      if Hashtbl.find_opt ls key <> value || not (file_exists path) then begin
+        (match value with
+         | Some text -> Hashtbl.replace ls key text
+         | None -> Hashtbl.remove ls key);
+        write_state_unlocked path
+      end
     with (Sys_error _ | Unix.Unix_error _) as error ->
       Hashtbl.clear ls;
       Hashtbl.iter (Hashtbl.replace ls) previous;
       ls_loaded := loaded;
-      raise error) in
-  !preferences_changed ();
-  result
+      raise error);
+  !preferences_changed ()
 
 let local_storage_set k v =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain storage";
-  update_preferences (fun () -> Hashtbl.replace ls k v)
+  update_preference k (Some v)
 
 let local_storage_remove k =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain removal";
-  update_preferences (fun () -> Hashtbl.remove ls k)
+  update_preference k None
 
 let content_zoom_key = "desktop-content-zoom"
 

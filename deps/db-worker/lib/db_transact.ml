@@ -311,66 +311,14 @@ let block_subtree_entities (root : entity) : entity list =
   in
   go [ root ] Int_set.empty []
 
-(* referrer title at datom level: only a journal-day-bearing referrer
-   pays an entity materialization for the is_journal tag check (the
-   cljs raw-title journal branch). *)
-let referrer_title db (eid : entity_id) : value option =
-  match
-    Seq.uncons (datoms db Eavt ~e:eid ~a:"block/journal-day" ())
-  with
-  | Some _ -> (
-      match Ldb.ent_of_id db eid with
-      | Some e -> Ldb.raw_title db e
-      | None -> None)
-  | None -> (
-      match Seq.uncons (datoms db Eavt ~e:eid ~a:"block/title" ()) with
-      | Some ({ v; _ }, _) -> Some v
-      | None -> None)
-
-(* delete-blocks/build-retracted-tx *)
 let build_retracted_tx ~title_db ?(extra_retract_ids : int list = [])
     (retracted_blocks : entity list) : Wire.t list =
-  let refs =
+  Delete_blocks.retracted_tx ~title_db ~extra_retract_ids:(Int_set.of_list extra_retract_ids)
+    ~retract:(fun id target ->
+      vec [ kw "db/retract"; Wire.Int id; kw "block/refs"; Wire.Int target ])
+    ~set_title:(fun id title ->
+      vec [ kw "db/add"; Wire.Int id; kw "block/title"; Wire.String title ])
     retracted_blocks
-    |> List.map (fun b ->
-           Ldb.reverse_attr_values b.db b.id "block/_refs"
-           |> List.filter_map (function Ref e -> Some (b.db, e) | _ -> None))
-    |> List.concat
-    |> List.filter_map (fun (db, id) ->
-           (* keep the old ent_of_id existence filter at probe cost *)
-           match Seq.uncons (datoms db Eavt ~e:id ()) with
-           | Some _ -> Some (db, id)
-           | None -> None)
-    (* cljs (common-util/distinct-by :db/id refs) *)
-    |> Common_util.distinct_by (fun (_, id) -> id)
-  in
-  let retract_ids =
-    List.fold_left
-      (fun s id -> Int_set.add id s)
-      Int_set.empty
-      (List.map (fun b -> b.id) retracted_blocks @ extra_retract_ids)
-  in
-  List.concat_map
-    (fun (_, id) ->
-       let replaced_title =
-         if Int_set.mem id retract_ids then None
-         else
-           referrer_title (Lazy.force title_db) id
-           |> Delete_blocks.rewritten_title retracted_blocks
-       in
-       let tx =
-         List.concat_map
-           (fun block ->
-              [ vec
-                  [ kw "db/retract"; Wire.Int id; kw "block/refs";
-                    Wire.Int block.id ] ])
-           retracted_blocks
-       in
-       match replaced_title with
-       | Some t -> tx @ [ vec [ kw "db/add"; Wire.Int id; kw "block/title";
-                                Wire.String t ] ]
-       | None -> tx)
-    refs
 
 (* reverse-ref scans: entities whose [a] points at e *)
 let reverse_refs (db : db) (attr : string) (target : entity_id) : entity list =
